@@ -424,9 +424,25 @@ class timed:
 
     def __enter__(self):
         self.t0 = time.perf_counter()
+        self.marker = None
+        if self.item and self.row:
+            # A marker while the step runs, so status can show it as running (removed on exit).
+            try:
+                d = main_tree(self.cwd) / ".factory" / "state" / "running"
+                d.mkdir(parents=True, exist_ok=True)
+                self.marker = d / f"{self.item}-{self.row}-{self.step}-{os.getpid()}.json"
+                self.marker.write_text(json.dumps({"time": now(), "step": self.step, "item": self.item,
+                                                   "row": self.row, "pid": os.getpid()}), encoding="utf-8")
+            except Exception:
+                self.marker = None
         return self
 
     def __exit__(self, *exc):
+        if self.marker:
+            try:
+                self.marker.unlink()
+            except Exception:
+                pass
         record_timing(self.step, round(time.perf_counter() - self.t0, 3), exc[0] is None, self.item, self.row,
                       cwd=self.cwd)
         return False

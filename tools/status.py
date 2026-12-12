@@ -213,6 +213,22 @@ def row_tasks(st, item, rid, evs):
     if open_ask:
         add("user decision", open_ask["time"], (now - _ts(open_ask["time"])).total_seconds(), "waiting",
             open_ask.get("note"))
+    names = {"dispatch.verify":"verify run", "dispatch.integrate":"integrate", "dispatch.look":"human look", "dispatch.start":"start packet"}
+    rdir = st.ctx.state / "running"
+    if rdir.exists():
+        for m in sorted(rdir.glob(f"{item}-{rid}-*.json")):
+            try:
+                mk = json.loads(fl.read_text(m))
+            except ValueError:
+                continue
+            at = _ts(mk.get("time"))
+            if mk.get("step") not in names or not at:
+                continue
+            age = (now - at).total_seconds()
+            if age > 2 * 3600:  # left behind by a killed run
+                continue
+            label = names[mk["step"]] + (f" {nv + 1}" if mk["step"] == "dispatch.verify" else "")
+            add(label, mk["time"], age, "running")
     tasks.sort(key=lambda x: _ts(x["start"]))
     return tasks
 
