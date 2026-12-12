@@ -71,3 +71,11 @@
 {"time": "2026-12-12T08:56:45-08:00", "item": "PF-2", "kind": "human-look", "row": "R4", "note": "User looked at /traffic live on the router after the PF-2 deploy and said: \"integrate R4 and mark PF-2 deployed.\""}
 {"time": "2026-12-12T08:56:46-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 53432, "note": "working level A0"}
 {"time": "2026-12-12T08:56:49-08:00", "item": "PF-2", "kind": "merged", "row": "R4"}
+{"time": "2026-12-12T08:56:57-08:00", "item": "PF-2", "kind": "item-status", "from": "in work", "to": "built"}
+{"time": "2026-12-12T09:05:20-08:00", "item": "PF-2", "kind": "item-status", "from": "built", "to": "in work"}
+{"time": "2026-12-12T09:05:21-08:00", "item": "PF-2", "kind": "row-added", "row": "R5", "note": "Capture privacy: trim cleartext, per-flow cap, socket group, first name wins"}
+{"time": "2026-12-12T09:05:51-08:00", "item": "PF-2", "kind": "packet-start", "row": "R5", "note": "open"}
+{"time": "2026-12-12T09:18:25-08:00", "item": "PF-2", "kind": "verdict", "row": "R5", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T09:18:38-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 68644, "note": "working level A0"}
+{"time": "2026-12-12T09:19:22-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 73352, "note": "working level A0"}
+{"time": "2026-12-12T09:19:26-08:00", "item": "PF-2", "kind": "merged", "row": "R5"}
