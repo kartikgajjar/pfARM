@@ -1,10 +1,11 @@
 //! Type of traffic: domain -> app and category through an embedded TOML list (overridable by
 //! /etc/pfarm/apps.toml), and protocol-and-port types for flows with no known name.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 
+use pfarm_classify::engine::Known;
 use serde::Deserialize;
 
 use crate::conntrack::{TCP, UDP};
@@ -19,6 +20,8 @@ const MAX_OVERRIDE: u64 = 256 * 1024;
 struct AppsFile {
     #[serde(default)]
     doh_resolvers: Vec<IpAddr>,
+    #[serde(default)]
+    doh_names: Vec<String>,
     #[serde(default)]
     app: Vec<AppEntry>,
 }
@@ -38,13 +41,19 @@ pub struct Apps {
     names: Vec<(String, String)>,
     /// domain suffix -> index into `names`.
     by_suffix: HashMap<String, usize>,
-    doh: HashSet<IpAddr>,
+    /// DoH resolver addresses and names, for the protocol engine.
+    known: Known,
 }
 
 impl Apps {
     fn add(&mut self, text: &str) -> Result<(), String> {
         let file: AppsFile = toml::from_str(text).map_err(|e| e.to_string())?;
-        self.doh.extend(file.doh_resolvers);
+        for ip in file.doh_resolvers {
+            self.known.add_doh_addr(ip);
+        }
+        for name in &file.doh_names {
+            self.known.add_doh_name(name);
+        }
         for entry in file.app {
             let i = self.names.len();
             self.names.push((entry.name, entry.category));
@@ -99,7 +108,12 @@ impl Apps {
     }
 
     pub fn is_doh_resolver(&self, ip: &IpAddr) -> bool {
-        self.doh.contains(ip)
+        self.known.is_doh_addr(ip)
+    }
+
+    /// The DoH resolvers the protocol engine tells DoH apart by.
+    pub fn known(&self) -> &Known {
+        &self.known
     }
 }
 
@@ -127,12 +141,19 @@ pub fn port_type(proto: u8, dport: Option<u16>) -> (&'static str, &'static str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn builtin_list_parses_without_duplicates() {
         let file: AppsFile = toml::from_str(BUILTIN).unwrap();
         assert!(file.app.len() >= 30);
         assert!(file.doh_resolvers.len() >= 10);
+        assert!(file.doh_names.len() >= 5);
+        let apps = Apps::builtin();
+        assert!(apps.known().is_doh_name("cloudflare-dns.com"));
+        assert!(apps.known().is_doh_name("mozilla.cloudflare-dns.com"));
+        assert!(!apps.known().is_doh_name("www.example.com"));
+        assert!(apps.known().is_doh_addr(&"1.1.1.1".parse().unwrap()));
         let mut seen = HashSet::new();
         for e in &file.app {
             for d in &e.domains {
@@ -182,7 +203,7 @@ mod tests {
         let path = dir.path().join("apps.toml");
         std::fs::write(
             &path,
-            "doh_resolvers = [\"203.0.113.53\"]\n\
+            "doh_resolvers = [\"203.0.113.53\"]\ndoh_names = [\"doh.example.net\"]\n\
              [[app]]\nname = \"Example TV\"\ncategory = \"streaming\"\ndomains = [\"example.com\"]\n\
              [[app]]\nname = \"Tube\"\ncategory = \"video\"\ndomains = [\"youtube.com\"]\n",
         )
@@ -197,6 +218,8 @@ mod tests {
         assert_eq!(a.classify("netflix.com"), Some(("Netflix", "streaming")));
         assert!(a.is_doh_resolver(&"203.0.113.53".parse().unwrap()));
         assert!(a.is_doh_resolver(&"1.1.1.1".parse().unwrap()));
+        assert!(a.known().is_doh_name("doh.example.net"));
+        assert!(a.known().is_doh_name("dns.google"));
         // A broken override keeps the built-in list and says so.
         std::fs::write(&path, "[[app]]\nname = 3\n").unwrap();
         let (a, note) = Apps::load(&path);

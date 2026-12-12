@@ -2,11 +2,12 @@
 //! packets (bit flips, random bytes, cuts, insertions, deletions, length fields set to edge
 //! values). A panic fails the test; the seed is fixed so a failure repeats.
 
+use crate::engine::{self, Flow, Known, Transport};
 use crate::fixtures::{
     self, crypto, hello, ipv4, ipv6, record, seal_initial, unhex, v6, Hello, Rng,
 };
 use crate::rfc_vectors::{CRYPTO_FRAME, V1_CLIENT_INITIAL, V2_CLIENT_INITIAL};
-use crate::{packet, quic, tls};
+use crate::{dissect, packet, quic, tls};
 
 /// Inputs per entry point.
 const RUNS: usize = 12_000;
@@ -168,4 +169,107 @@ fn packet_entry_point_never_panics() {
     run("packet::inspect", 7, &seeds, &|b| {
         let _ = packet::inspect(b);
     });
+    run("packet::split", 8, &seeds, &|b| {
+        let _ = packet::split(b);
+    });
+}
+
+/// First payloads of every protocol the engine knows, valid, to mutate.
+fn first_payloads() -> Vec<Vec<u8>> {
+    let mut wg_init = vec![1, 0, 0, 0];
+    wg_init.resize(148, 0x5a);
+    let mut wg_resp = vec![2, 0, 0, 0];
+    wg_resp.resize(92, 0x5a);
+    let ovpn = vec![0x38, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0];
+    let mut ovpn_tcp = (ovpn.len() as u16).to_be_bytes().to_vec();
+    ovpn_tcp.extend_from_slice(&ovpn);
+    let dns = fixtures::dns_query("www.example.com");
+    let mut dns_tcp = (dns.len() as u16).to_be_bytes().to_vec();
+    dns_tcp.extend_from_slice(&dns);
+    let mut ntp = vec![0x23];
+    ntp.resize(48, 0);
+    vec![
+        record(&hello(&Hello::named("www.example.com"))),
+        unhex(V1_CLIENT_INITIAL),
+        unhex(V2_CLIENT_INITIAL),
+        b"GET /index.html HTTP/1.1\r\nHost: www.example.com\r\n\r\n".to_vec(),
+        b"SSH-2.0-Example_1.0 comment\r\n".to_vec(),
+        wg_init,
+        wg_resp,
+        ovpn,
+        ovpn_tcp,
+        dns,
+        dns_tcp,
+        ntp,
+    ]
+}
+
+fn flows() -> Vec<Flow> {
+    let mut flows = Vec::new();
+    for transport in [Transport::Tcp, Transport::Udp] {
+        for port in [443, 80, 22, 53, 123, 853, 1194, 51820, 50000] {
+            for server in ["198.51.100.1", "2001:db8::1"] {
+                flows.push(Flow {
+                    transport,
+                    client_port: 50001,
+                    server_port: port,
+                    server: server.parse().unwrap(),
+                });
+            }
+        }
+    }
+    flows
+}
+
+fn known() -> Known {
+    let mut k = Known::default();
+    k.add_doh_addr("198.51.100.1".parse().unwrap());
+    k.add_doh_name("dns.example.com");
+    k
+}
+
+#[test]
+fn dissectors_never_panic() {
+    let seeds = first_payloads();
+    let flows = flows();
+    for (i, d) in dissect::DISSECTORS.iter().enumerate() {
+        let n = run(d.name, 100 + i as u64, &seeds, &|b| {
+            for f in &flows {
+                let _ = (d.detect)(f, b);
+            }
+        });
+        assert!(n >= 10_000);
+    }
+    run("engine::sender", 9, &seeds, &|b| {
+        let _ = engine::sender(Transport::Tcp, b);
+        let _ = engine::sender(Transport::Udp, b);
+    });
+}
+
+#[test]
+fn engine_never_panics() {
+    let seeds = first_payloads();
+    let flows = flows();
+    let known = known();
+    let mut rng = Rng::new(10);
+    for i in 0..RUNS {
+        // A flow with 0 to 6 random or mutated payloads (more than the engine reads).
+        let flow = &flows[rng.below(flows.len())];
+        let count = rng.below(7);
+        let payloads: Vec<Vec<u8>> = (0..count).map(|_| input(&mut rng, &seeds)).collect();
+        let refs: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
+        let name = match i % 3 {
+            0 => None,
+            1 => Some("dns.example.com"),
+            _ => Some("www.example.org"),
+        };
+        let _ = engine::classify(flow, &refs, name, &known);
+        let mut state = engine::FlowState::default();
+        for p in &refs {
+            let _ = state.feed(flow, p);
+            let _ = state.verdict(flow, name, &known);
+        }
+        assert!(state.payloads() <= engine::MAX_PAYLOADS);
+        let _ = engine::guess(flow, &known);
+    }
 }

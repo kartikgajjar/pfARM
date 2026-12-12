@@ -13,6 +13,13 @@ doh_resolvers = [
   "45.90.28.0", "45.90.30.0",
 ]
 
+# Public DNS-over-HTTPS server names: TLS or QUIC with one of these names (or a name ending in
+# "." followed by one) is DoH (RFC 8484), whatever the address.
+doh_names = [
+  "cloudflare-dns.com", "one.one.one.one", "dns.google", "dns.quad9.net",
+  "doh.opendns.com", "dns.adguard-dns.com", "dns.nextdns.io",
+]
+
 # Streaming
 [[app]]
 name = "YouTube"

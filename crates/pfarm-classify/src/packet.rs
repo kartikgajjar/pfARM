@@ -39,6 +39,16 @@ fn v6(b: &[u8]) -> IpAddr {
 
 /// The flow and server name of one captured IP packet.
 pub fn inspect(packet: &[u8]) -> Result<Seen, Error> {
+    let (flow, payload) = split(packet)?;
+    let name = match flow.proto {
+        TCP => tls::server_name(payload)?,
+        _ => quic::server_name(payload)?,
+    };
+    Ok(Seen { flow, name })
+}
+
+/// The flow of one captured IP packet and its TCP or UDP payload (empty when it has none).
+pub fn split(packet: &[u8]) -> Result<(FlowId, &[u8]), Error> {
     let mut c = Cur::open(packet);
     let first = *packet.first().ok_or(Error::Truncated)?;
     let (proto, src, dst, l4) = match first >> 4 {
@@ -78,31 +88,29 @@ pub fn inspect(packet: &[u8]) -> Result<Seen, Error> {
     let mut c = Cur::open(l4);
     let sport = c.u16()?;
     let dport = c.u16()?;
-    let name = match proto {
+    let payload = match proto {
         TCP => {
             c.take(8)?; // sequence and acknowledgement numbers
             let offset = usize::from(c.u8()? >> 4) * 4;
             if offset < 20 {
                 return Err(Error::Malformed);
             }
-            tls::server_name(l4.get(offset..).ok_or(Error::Truncated)?)?
+            l4.get(offset..).ok_or(Error::Truncated)?
         }
         UDP => {
             c.take(4)?; // length and checksum
-            quic::server_name(&l4[8..])?
+            &l4[8..]
         }
         _ => return Err(Error::Other),
     };
-    Ok(Seen {
-        flow: FlowId {
-            proto,
-            src,
-            dst,
-            sport,
-            dport,
-        },
-        name,
-    })
+    let flow = FlowId {
+        proto,
+        src,
+        dst,
+        sport,
+        dport,
+    };
+    Ok((flow, payload))
 }
 
 #[cfg(test)]
@@ -146,6 +154,38 @@ mod tests {
         assert_eq!(seen.flow.src, "2001:db8::a".parse::<IpAddr>().unwrap());
         assert_eq!(seen.flow.dst, "2001:db8::50".parse::<IpAddr>().unwrap());
         assert_eq!(seen.name, named("www.example.com"));
+    }
+
+    #[test]
+    fn split_gives_the_flow_and_payload() {
+        let banner = b"SSH-2.0-Example_1.0\r\n";
+        let p = ipv4(
+            fixtures::TCP,
+            [192, 0, 2, 10],
+            [203, 0, 113, 5],
+            2222,
+            51000,
+            banner,
+        );
+        let (flow, payload) = split(&p).unwrap();
+        assert_eq!(payload, banner);
+        assert_eq!((flow.proto, flow.sport, flow.dport), (TCP, 2222, 51000));
+        let p = ipv6(fixtures::UDP, addr6(0xa), addr6(0x50), 40000, 51820, &[]);
+        let (flow, payload) = split(&p).unwrap();
+        assert!(payload.is_empty());
+        assert_eq!(flow.dst, "2001:db8::50".parse::<IpAddr>().unwrap());
+        // A payload that is not TLS still splits; inspect refuses it.
+        let p = ipv4(
+            fixtures::TCP,
+            [192, 0, 2, 10],
+            [203, 0, 113, 5],
+            51000,
+            80,
+            b"GET / HTTP/1.1\r\n",
+        );
+        assert!(split(&p).is_ok());
+        assert!(inspect(&p).is_err());
+        assert_eq!(split(&[]), Err(Error::Truncated));
     }
 
     #[test]

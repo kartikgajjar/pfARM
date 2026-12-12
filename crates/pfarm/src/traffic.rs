@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use askama::Template;
+use pfarm_classify::engine::{self, Flow as EngineFlow, Known, Transport};
 
 use crate::apps::{self, Apps};
 use crate::conntrack::{self, Flow, FlowTracker};
@@ -121,6 +122,30 @@ fn in_prefix(ip: &Ipv6Addr, net: &Ipv6Addr, len: u8) -> bool {
         u128::MAX << (128 - u32::from(len.min(128)))
     };
     u128::from(*ip) & mask == u128::from(*net) & mask
+}
+
+/// Protocol name of flows the engine has no answer for (or that are not TCP or UDP).
+pub const UNKNOWN_PROTOCOL: &str = "Unknown";
+
+/// A counted flow's protocol: from its captured payloads when the capture saw it, else guessed
+/// from its server address and port (conntrack's original direction: the source is the
+/// client). A guess is counted under the same name as a detection.
+fn protocol_of(f: &Flow, entry: Option<&handshakes::Entry>, known: &Known) -> &'static str {
+    let verdict = match entry {
+        Some(e) => e.verdict(known),
+        None => {
+            let flow = Transport::from_ip(f.proto).and_then(|transport| {
+                Some(EngineFlow {
+                    transport,
+                    client_port: f.sport?,
+                    server_port: f.dport?,
+                    server: f.dst,
+                })
+            });
+            flow.and_then(|flow| engine::guess(&flow, known))
+        }
+    };
+    verdict.map_or(UNKNOWN_PROTOCOL, |v| v.protocol)
 }
 
 fn is_private(ip: &IpAddr) -> bool {
@@ -364,9 +389,11 @@ impl Core {
             self.rdns.insert(ip, name);
         }
         for (f, up, down) in &pending.counted {
-            let shake = handshakes::key(f.proto, f.src, f.dst, f.sport, f.dport)
+            let entry = handshakes::key(f.proto, f.src, f.dst, f.sport, f.dport)
                 .and_then(|k| self.names.touch(&k, now));
-            let (sni, outer) = match shake {
+            let protocol = protocol_of(f, entry, self.apps.known());
+            self.stats.record_protocol(now, protocol, *down, *up);
+            let (sni, outer) = match entry.and_then(handshakes::Entry::name) {
                 Some((n, false)) => (Some(n), None),
                 Some((n, true)) => (None, Some(n)),
                 None => (None, None),
@@ -568,7 +595,7 @@ impl Traffic {
         }
         if st.handshakes_dropped > 0 {
             notes.push(format!(
-                "{} handshake packet{} arrived faster than the helper's 512-packet buffer between \
+                "{} handshake packet{} arrived faster than the helper's 2048-packet buffer between \
                  two samples and {} not used for naming.",
                 st.handshakes_dropped,
                 if st.handshakes_dropped == 1 { "" } else { "s" },
@@ -1755,6 +1782,48 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         }
         assert!(doms.contains(&"rdns-203-0-113-80.example.net"));
         assert_eq!(asked.len(), 5);
+    }
+
+    #[test]
+    fn bytes_are_totalled_per_protocol() {
+        let now = T0 + 60;
+        let totals = |core: &Core| -> HashMap<String, [u64; 2]> {
+            core.stats
+                .protocols
+                .totals(now, HOUR)
+                .into_iter()
+                .map(|(k, t)| (k.map_or(OTHER.to_string(), String::clone), t))
+                .collect()
+        };
+        // Four TLS hellos and a QUIC Initial were captured; the fifth TLS flow (port 443) and
+        // the DNS flow (port 53) are guessed from their ports. Each flow grew 1000 down, 1 up.
+        let (core, _) = host_b_core(Some(host_b_handshakes()));
+        let t = totals(&core);
+        assert_eq!(t.get("TLS"), Some(&[5000, 5]), "{t:?}");
+        assert_eq!(t.get("QUIC"), Some(&[1000, 1]), "{t:?}");
+        assert_eq!(t.get("DNS"), Some(&[1000, 1]), "{t:?}");
+        assert_eq!(t.len(), 3, "{t:?}");
+        // Without a capture every flow is a port guess, under the same names.
+        let (core, _) = host_b_core(None);
+        assert_eq!(totals(&core), t);
+        // A flow the engine knows nothing of, and one without ports, are "Unknown".
+        let known = Known::default();
+        let flow = |proto: u8, dport: Option<u16>| Flow {
+            proto,
+            src: ip("192.0.2.11"),
+            dst: ip("203.0.113.5"),
+            sport: dport.map(|_| 40000),
+            dport,
+            orig_bytes: Some(1),
+            reply_bytes: Some(1),
+        };
+        assert_eq!(
+            protocol_of(&flow(6, Some(9999)), None, &known),
+            UNKNOWN_PROTOCOL
+        );
+        assert_eq!(protocol_of(&flow(1, None), None, &known), UNKNOWN_PROTOCOL);
+        assert_eq!(protocol_of(&flow(17, Some(123)), None, &known), "NTP");
+        assert_eq!(protocol_of(&flow(6, Some(22)), None, &known), "SSH");
     }
 
     #[test]

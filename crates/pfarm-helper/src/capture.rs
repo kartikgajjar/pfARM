@@ -1,6 +1,7 @@
 //! Handshake capture: a packet socket on one interface with a classic BPF filter, so the kernel
-//! passes only TLS and QUIC handshake-like packets to port 443, and a bounded ring of their
-//! bytes. The helper never parses or logs packet contents: it copies bytes into the ring and
+//! passes only the first-packet signatures pfarm's classifier reads (TLS ClientHellos, HTTP
+//! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers)
+//! and drops bulk data, and a bounded ring of their bytes. The helper never parses or logs packet contents: it copies bytes into the ring and
 //! hands them, hex-encoded, to pfarm, which parses them unprivileged (crate pfarm-classify).
 //!
 //! The socket, the filter attach and the reading thread exist on Linux only; the filter
@@ -10,7 +11,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Most packets held between two answers; when full, the oldest is dropped (and counted).
-pub const MAX_PACKETS: usize = 512;
+pub const MAX_PACKETS: usize = 2048;
 /// Most bytes kept of one packet (from the IP header on): one packet of a 1500-byte MTU.
 pub const MAX_PACKET: usize = 1500;
 /// Longest interface name (IFNAMSIZ without the final NUL).
@@ -134,20 +135,26 @@ pub struct Insn {
 pub mod op {
     pub const LD: u16 = 0x00;
     pub const LDX: u16 = 0x01;
+    pub const ST: u16 = 0x02;
     pub const ALU: u16 = 0x04;
     pub const JMP: u16 = 0x05;
     pub const RET: u16 = 0x06;
     pub const MISC: u16 = 0x07;
+    pub const W: u16 = 0x00;
     pub const H: u16 = 0x08;
     pub const B: u16 = 0x10;
+    pub const IMM: u16 = 0x00;
     pub const ABS: u16 = 0x20;
     pub const IND: u16 = 0x40;
+    pub const MEM: u16 = 0x60;
     pub const MSH: u16 = 0xa0;
     pub const ADD: u16 = 0x00;
     pub const AND: u16 = 0x50;
     pub const RSH: u16 = 0x70;
     pub const JA: u16 = 0x00;
     pub const JEQ: u16 = 0x10;
+    pub const JGT: u16 = 0x20;
+    pub const JGE: u16 = 0x30;
     pub const JSET: u16 = 0x40;
     pub const K: u16 = 0x00;
     pub const X: u16 = 0x08;
@@ -167,18 +174,55 @@ enum Line {
 /// Bytes the filter keeps of a packet it passes.
 const ACCEPT: u32 = MAX_PACKET as u32;
 
+/// HTTP/1.x request methods (RFC 9110 section 9), as the first 4 bytes of a request line.
+const HTTP_WORDS: [&[u8; 4]; 9] = [
+    b"GET ", b"POST", b"HEAD", b"PUT ", b"DELE", b"OPTI", b"PATC", b"CONN", b"TRAC",
+];
+/// An SSH identification string (RFC 4253 section 4.2).
+const SSH_WORD: &[u8; 4] = b"SSH-";
+/// QUIC versions with a known Initial (RFC 9000, RFC 9369).
+const QUIC_V1: u32 = 0x0000_0001;
+const QUIC_V2: u32 = 0x6b33_43cf;
+/// WireGuard handshake initiation and response: type byte, three zero bytes (little-endian
+/// type), and the UDP length of the exact message size (148 and 92 bytes plus 8).
+const WG_INITIATION: u32 = 0x0100_0000;
+const WG_RESPONSE: u32 = 0x0200_0000;
+const WG_INITIATION_UDP: u32 = 8 + 148;
+const WG_RESPONSE_UDP: u32 = 8 + 92;
+/// OpenVPN hard reset first bytes (opcode << 3, key ID 0): client v1, server v1, client v2,
+/// server v2, client v3.
+const OVPN_CLIENT_V1: u32 = 1 << 3;
+const OVPN_SERVER_V1: u32 = 2 << 3;
+const OVPN_CLIENT_V2: u32 = 7 << 3;
+const OVPN_SERVER_V2: u32 = 8 << 3;
+const OVPN_CLIENT_V3: u32 = 10 << 3;
+const OVPN_PORT: u32 = 1194;
+/// UDP lengths of an OpenVPN hard reset: 14 to 1024 bytes of payload.
+const OVPN_UDP_MIN: u32 = 8 + 14;
+const OVPN_UDP_MAX: u32 = 8 + 1024;
+
+fn word(w: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*w)
+}
+
 /// The kernel filter, for a packet socket of type SOCK_DGRAM (the packet starts at the IP
-/// header). It passes:
-/// - TCP to port 443 whose payload starts with a TLS handshake record (type 22, version 3.x)
-///   holding a ClientHello (handshake type 1);
-/// - UDP to port 443 whose payload starts with a QUIC long header (first bit set);
+/// header). In either direction, on any port, it passes:
+/// - TCP whose payload starts with a TLS handshake record (type 22, version 3.x) holding a
+///   ClientHello (handshake type 1), an HTTP/1.x request method, `SSH-`, or an OpenVPN hard
+///   reset (a 2-byte length that matches the IP length exactly, then a hard reset opcode);
+/// - UDP whose payload starts with a QUIC long header (first two bits set) of version 1 or 2,
+///   a WireGuard handshake initiation or response of its exact size, or an OpenVPN hard reset
+///   of 14 to 1024 bytes. The server v2 and client v3 opcodes (0x40, 0x50) are also QUIC
+///   short-header first bytes, so those pass only to or from port 1194;
 ///
 /// over IPv4 (first fragments only) and IPv6 (TCP or UDP right after the fixed header).
-/// Everything else, and any packet too short for a load, is dropped in the kernel.
+/// Everything else (TCP data mid-stream, QUIC short headers, WireGuard data), and any packet
+/// too short for a load, is dropped in the kernel. M[0] holds the end of the IP packet (from
+/// the IP length, not the frame, which may carry padding).
 pub fn filter() -> Vec<Insn> {
     use op::*;
     use Line::{Ja, I, J, L};
-    let src = [
+    let mut src = vec![
         // IP version from the first nibble.
         I(LD | B | ABS, 0),
         I(ALU | RSH | K, 4),
@@ -187,55 +231,104 @@ pub fn filter() -> Vec<Insn> {
         L("v4"),
         I(LD | H | ABS, 6),
         J(JMP | JSET | K, 0x1fff, "drop", ""), // a later fragment
+        I(LD | H | ABS, 2),
+        I(ST, 0), // M[0] = end of the packet
         I(LD | B | ABS, 9),
         J(JMP | JEQ | K, 6, "v4tcp", ""),
         J(JMP | JEQ | K, 17, "v4udp", "drop"),
         L("v4tcp"),
         I(LDX | B | MSH, 0), // X = IPv4 header length
-        I(LD | H | IND, 2),
-        J(JMP | JEQ | K, 443, "", "drop"),
         I(LD | B | IND, 12),
         I(ALU | AND | K, 0xf0),
         I(ALU | RSH | K, 2), // A = TCP header length
         I(ALU | ADD | X, 0),
         I(MISC | TAX, 0), // X = start of the TCP payload
-        Ja("tls"),
+        Ja("tcp"),
         L("v4udp"),
-        I(LDX | B | MSH, 0),
-        I(LD | H | IND, 2),
-        J(JMP | JEQ | K, 443, "", "drop"),
-        I(LD | B | IND, 8),
-        J(JMP | JSET | K, 0x80, "accept", "drop"),
+        I(LDX | B | MSH, 0), // X = start of the UDP header
+        Ja("udp"),
         L("v6"),
+        I(LD | H | ABS, 4),
+        I(ALU | ADD | K, 40),
+        I(ST, 0), // M[0] = end of the packet
         I(LD | B | ABS, 6),
         J(JMP | JEQ | K, 6, "v6tcp", ""),
         J(JMP | JEQ | K, 17, "v6udp", "drop"),
         L("v6tcp"),
-        I(LD | H | ABS, 42),
-        J(JMP | JEQ | K, 443, "", "drop"),
         I(LD | B | ABS, 52),
         I(ALU | AND | K, 0xf0),
         I(ALU | RSH | K, 2),
         I(ALU | ADD | K, 40),
         I(MISC | TAX, 0),
-        Ja("tls"),
+        Ja("tcp"),
         L("v6udp"),
-        I(LD | H | ABS, 42),
-        J(JMP | JEQ | K, 443, "", "drop"),
-        I(LD | B | ABS, 48),
-        J(JMP | JSET | K, 0x80, "accept", "drop"),
-        L("tls"),
+        I(LDX | IMM, 40),
+        Ja("udp"),
+        // TCP, X = start of the payload.
+        L("tcp"),
         I(LD | B | IND, 0),
-        J(JMP | JEQ | K, 22, "", "drop"), // handshake record
+        J(JMP | JEQ | K, 22, "tls", ""),
+        I(LD | W | IND, 0),
+    ];
+    for w in HTTP_WORDS.iter().copied().chain([SSH_WORD]) {
+        src.push(J(JMP | JEQ | K, word(w), "accept", ""));
+    }
+    src.extend([
+        I(LD | B | IND, 2),
+        J(JMP | JEQ | K, OVPN_CLIENT_V1, "ovtcp", ""),
+        J(JMP | JEQ | K, OVPN_SERVER_V1, "ovtcp", ""),
+        J(JMP | JEQ | K, OVPN_CLIENT_V2, "ovtcp", ""),
+        J(JMP | JEQ | K, OVPN_SERVER_V2, "ovtcp", ""),
+        J(JMP | JEQ | K, OVPN_CLIENT_V3, "ovtcp", "drop"),
+        L("ovtcp"),
+        I(LD | H | IND, 0), // the OpenVPN length prefix
+        I(ALU | ADD | K, 2),
+        I(ALU | ADD | X, 0), // where the packet ends if the prefix is right
+        I(LDX | MEM, 0),
+        J(JMP | JEQ | X, 0, "accept", "drop"),
+        L("tls"),
         I(LD | B | IND, 1),
         J(JMP | JEQ | K, 3, "", "drop"), // version 3.x
         I(LD | B | IND, 5),
         J(JMP | JEQ | K, 1, "accept", "drop"), // ClientHello
+        // UDP, X = start of the UDP header.
+        L("udp"),
+        I(LD | B | IND, 8),
+        I(ALU | AND | K, 0xc0),
+        J(JMP | JEQ | K, 0xc0, "quic", ""),
+        I(LD | W | IND, 8),
+        J(JMP | JEQ | K, WG_INITIATION, "wg1", ""),
+        J(JMP | JEQ | K, WG_RESPONSE, "wg2", ""),
+        I(LD | B | IND, 8),
+        J(JMP | JEQ | K, OVPN_CLIENT_V1, "ovudp", ""),
+        J(JMP | JEQ | K, OVPN_SERVER_V1, "ovudp", ""),
+        J(JMP | JEQ | K, OVPN_CLIENT_V2, "ovudp", ""),
+        J(JMP | JEQ | K, OVPN_SERVER_V2, "ov1194", ""),
+        J(JMP | JEQ | K, OVPN_CLIENT_V3, "ov1194", "drop"),
+        L("ov1194"),
+        I(LD | H | IND, 0),
+        J(JMP | JEQ | K, OVPN_PORT, "ovudp", ""),
+        I(LD | H | IND, 2),
+        J(JMP | JEQ | K, OVPN_PORT, "ovudp", "drop"),
+        L("ovudp"),
+        I(LD | H | IND, 4), // UDP length
+        J(JMP | JGE | K, OVPN_UDP_MIN, "", "drop"),
+        J(JMP | JGT | K, OVPN_UDP_MAX, "drop", "accept"),
+        L("wg1"),
+        I(LD | H | IND, 4),
+        J(JMP | JEQ | K, WG_INITIATION_UDP, "accept", "drop"),
+        L("wg2"),
+        I(LD | H | IND, 4),
+        J(JMP | JEQ | K, WG_RESPONSE_UDP, "accept", "drop"),
+        L("quic"),
+        I(LD | W | IND, 9),
+        J(JMP | JEQ | K, QUIC_V1, "accept", ""),
+        J(JMP | JEQ | K, QUIC_V2, "accept", "drop"),
         L("accept"),
         I(RET | K, ACCEPT),
         L("drop"),
         I(RET | K, 0),
-    ];
+    ]);
     assemble(&src)
 }
 
@@ -420,10 +513,12 @@ mod tests {
     use super::*;
 
     /// A small classic BPF interpreter with the kernel's rules: a load past the end of the
-    /// packet ends the program with 0 (drop), jumps go forward only.
+    /// packet ends the program with 0 (drop), jumps go forward only, and a scratch memory cell
+    /// is read only after it was written (the kernel's checker refuses the program otherwise).
     fn run_filter(prog: &[Insn], pkt: &[u8]) -> u32 {
         use op::*;
         let (mut a, mut x) = (0u32, 0u32);
+        let mut mem: [Option<u32>; 16] = [None; 16];
         let mut pc = 0usize;
         let load = |at: u32, size: u16| -> Option<u32> {
             let at = at as usize;
@@ -451,7 +546,8 @@ mod tests {
                             Some(v) => v,
                             None => return 0,
                         },
-                        0x00 => i.k, // IMM
+                        IMM => i.k,
+                        MEM => mem[i.k as usize].expect("memory read before written"),
                         m => panic!("load mode {m:#x}"),
                     };
                 }
@@ -461,10 +557,12 @@ mod tests {
                             Some(v) => (v & 0x0f) * 4,
                             None => return 0,
                         },
-                        0x00 => i.k,
+                        IMM => i.k,
+                        MEM => mem[i.k as usize].expect("memory read before written"),
                         m => panic!("ldx mode {m:#x}"),
                     };
                 }
+                ST => mem[i.k as usize] = Some(a),
                 ALU => {
                     let v = if i.code & X != 0 { x } else { i.k };
                     a = match i.code & 0xf0 {
@@ -480,9 +578,12 @@ mod tests {
                         pc += i.k as usize;
                         continue;
                     }
+                    let v = if i.code & X != 0 { x } else { i.k };
                     let taken = match op {
-                        JEQ => a == i.k,
-                        JSET => a & i.k != 0,
+                        JEQ => a == v,
+                        JGT => a > v,
+                        JGE => a >= v,
+                        JSET => a & v != 0,
                         o => panic!("jump op {o:#x}"),
                     };
                     pc += usize::from(if taken { i.jt } else { i.jf });
@@ -551,21 +652,103 @@ mod tests {
     const HELLO: &[u8] = &[22, 3, 1, 0, 200, 1, 0, 0, 196, 3, 3, 9, 9, 9];
     /// The first bytes of a QUIC v1 long-header Initial.
     const QUIC: &[u8] = &[0xc3, 0, 0, 0, 1, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0];
+    /// The same in QUIC v2.
+    const QUIC2: &[u8] = &[0xd3, 0x6b, 0x33, 0x43, 0xcf, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0];
+    const GET: &[u8] = b"GET /index.html HTTP/1.1\r\nHost: www.example.com\r\n\r\n";
+    const SSH: &[u8] = b"SSH-2.0-Example_1.0\r\n";
+
+    fn wg(kind: u8, len: usize) -> Vec<u8> {
+        let mut p = vec![kind, 0, 0, 0];
+        p.resize(len, 0x5a);
+        p
+    }
+
+    /// An OpenVPN hard reset with this first byte (opcode << 3, key ID 0).
+    fn ovpn(first: u8) -> Vec<u8> {
+        vec![first, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0]
+    }
+
+    fn framed(p: &[u8]) -> Vec<u8> {
+        let mut f = (p.len() as u16).to_be_bytes().to_vec();
+        f.extend_from_slice(p);
+        f
+    }
+
+    /// A test random source (xorshift), fixed seed.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn bytes(&mut self, n: usize) -> Vec<u8> {
+            (0..n).map(|_| self.next() as u8).collect()
+        }
+    }
 
     #[test]
-    fn filter_passes_only_handshakes_to_port_443() {
+    fn filter_passes_first_packet_signatures_on_any_port() {
         let prog = filter();
-        let pass = [
+        let mut passing = vec![
             ("v4 tls", v4(6, &tcp(51000, 443, HELLO), false)),
             ("v4 tls, ip options", v4(6, &tcp(51000, 443, HELLO), true)),
+            ("v4 tls to 8443", v4(6, &tcp(51000, 8443, HELLO), false)),
             ("v6 tls", v6(6, &tcp(51000, 443, HELLO))),
+            ("v6 tls to 993", v6(6, &tcp(51000, 993, HELLO))),
             ("v4 quic", v4(17, &udp(40000, 443, QUIC), false)),
             ("v4 quic, ip options", v4(17, &udp(40000, 443, QUIC), true)),
+            ("v4 quic to 4433", v4(17, &udp(40000, 4433, QUIC), false)),
             ("v6 quic", v6(17, &udp(40000, 443, QUIC))),
+            ("v6 quic v2 to 8443", v6(17, &udp(40000, 8443, QUIC2))),
+            ("v4 ssh server banner", v4(6, &tcp(22, 51000, SSH), false)),
+            ("v6 ssh on 2222", v6(6, &tcp(51000, 2222, SSH))),
+            (
+                "v4 wireguard initiation",
+                v4(17, &udp(40000, 51820, &wg(1, 148)), false),
+            ),
+            (
+                "v6 wireguard response on 4500",
+                v6(17, &udp(4500, 40000, &wg(2, 92))),
+            ),
+            (
+                "v4 openvpn udp server v2 reset",
+                v4(17, &udp(1194, 40000, &ovpn(8 << 3)), false),
+            ),
+            (
+                "v4 openvpn udp client v2 reset on 443",
+                v4(17, &udp(40000, 443, &ovpn(7 << 3)), false),
+            ),
+            (
+                "v6 openvpn udp client v3 reset",
+                v6(17, &udp(40000, 1194, &ovpn(10 << 3))),
+            ),
+            (
+                "v4 openvpn tcp client v2 reset on 443",
+                v4(6, &tcp(51000, 443, &framed(&ovpn(7 << 3))), true),
+            ),
+            (
+                "v6 openvpn tcp server v2 reset",
+                v6(6, &tcp(1194, 51000, &framed(&ovpn(8 << 3)))),
+            ),
         ];
-        for (what, p) in &pass {
+        for (i, w) in HTTP_WORDS.iter().enumerate() {
+            let mut line = w.to_vec();
+            line.extend_from_slice(b" / HTTP/1.1\r\n");
+            passing.push((
+                "v4 http request",
+                v4(6, &tcp(51000, 8000 + i as u16, &line), false),
+            ));
+            passing.push(("v6 http request", v6(6, &tcp(51000, 80, &line))));
+        }
+        passing.push(("v4 http GET on 80", v4(6, &tcp(51000, 80, GET), false)));
+        for (what, p) in &passing {
             assert_eq!(run_filter(&prog, p), ACCEPT, "{what}");
         }
+
         let mut frag = v4(6, &tcp(51000, 443, HELLO), false);
         frag[6] = 0x00;
         frag[7] = 0x10; // fragment offset 16
@@ -573,22 +756,28 @@ mod tests {
         server_hello[5] = 2;
         let mut short_header = QUIC.to_vec();
         short_header[0] = 0x43;
+        let mut quic_v0 = QUIC.to_vec();
+        quic_v0[4] = 0; // version negotiation
+        let mut wg_reserved = wg(1, 148);
+        wg_reserved[3] = 1;
+        let mut ovpn_tcp_long = framed(&ovpn(7 << 3));
+        ovpn_tcp_long[1] += 1;
+        // An OpenVPN reset in a frame padded past the IP length still matches the IP length.
+        let mut padded = v4(6, &tcp(51000, 443, &framed(&ovpn(7 << 3))), false);
+        padded.extend_from_slice(&[0; 6]);
+        assert_eq!(run_filter(&prog, &padded), ACCEPT, "padded frame");
         let drop = [
-            (
-                "v4 tls to port 8443",
-                v4(6, &tcp(51000, 8443, HELLO), false),
-            ),
-            (
-                "v4 tls from port 443",
-                v4(6, &tcp(443, 51000, HELLO), false),
-            ),
             (
                 "v4 tcp syn, no payload",
                 v4(6, &tcp(51000, 443, &[]), false),
             ),
             (
-                "v4 http",
-                v4(6, &tcp(51000, 443, b"GET / HTTP/1.1\r\n"), false),
+                "v4 http response",
+                v4(6, &tcp(80, 51000, b"HTTP/1.1 200 OK\r\n"), false),
+            ),
+            (
+                "v4 lower-case method",
+                v4(6, &tcp(51000, 80, b"get / HTTP/1.1\r\n"), false),
             ),
             (
                 "v4 application data",
@@ -603,13 +792,59 @@ mod tests {
                 "v4 quic short header",
                 v4(17, &udp(40000, 443, &short_header), false),
             ),
-            ("v4 quic to 4433", v4(17, &udp(40000, 4433, QUIC), false)),
+            (
+                "v4 quic version 0",
+                v4(17, &udp(40000, 443, &quic_v0), false),
+            ),
             ("v4 dns", v4(17, &udp(40000, 53, &[0x80; 20]), false)),
             ("v4 icmp", v4(1, &[8, 0, 0, 0, 0, 1, 0, 1], false)),
-            ("v6 tls to 80", v6(6, &tcp(51000, 80, HELLO))),
             (
-                "v6 quic short header",
-                v6(17, &udp(40000, 443, &short_header)),
+                "v4 wireguard data",
+                v4(17, &udp(40000, 51820, &wg(4, 148)), false),
+            ),
+            (
+                "v6 wireguard data",
+                v6(17, &udp(40000, 51820, &wg(4, 1200))),
+            ),
+            (
+                "v4 wireguard cookie",
+                v4(17, &udp(40000, 51820, &wg(3, 64)), false),
+            ),
+            (
+                "v4 wireguard 147 bytes",
+                v4(17, &udp(40000, 51820, &wg(1, 147)), false),
+            ),
+            (
+                "v4 wireguard reserved",
+                v4(17, &udp(40000, 51820, &wg_reserved), false),
+            ),
+            (
+                "v6 openvpn data (P_DATA_V2)",
+                v6(17, &udp(40000, 1194, &ovpn(9 << 3))),
+            ),
+            (
+                "v6 openvpn key id 1",
+                v6(17, &udp(40000, 1194, &ovpn((7 << 3) | 1))),
+            ),
+            (
+                "v6 openvpn short",
+                v6(17, &udp(40000, 1194, &ovpn(7 << 3)[..13])),
+            ),
+            (
+                "v4 0x40 short header off 1194",
+                v4(17, &udp(40000, 443, &ovpn(8 << 3)), false),
+            ),
+            (
+                "v4 0x50 short header off 1194",
+                v4(17, &udp(40000, 443, &ovpn(10 << 3)), false),
+            ),
+            (
+                "v4 openvpn tcp wrong length",
+                v4(6, &tcp(51000, 1194, &ovpn_tcp_long), false),
+            ),
+            (
+                "v4 openvpn tcp unframed",
+                v4(6, &tcp(51000, 1194, &ovpn(7 << 3)), false),
             ),
             ("v6 hop-by-hop header", v6(0, &tcp(51000, 443, HELLO))),
             ("v6 udp empty", v6(17, &udp(40000, 443, &[]))),
@@ -621,11 +856,48 @@ mod tests {
             assert_eq!(run_filter(&prog, p), 0, "{what}");
         }
         // Every truncation of a passing packet either passes whole or is dropped; none panic.
-        for (_, p) in &pass {
+        for (_, p) in &passing {
             for cut in 0..p.len() {
                 let r = run_filter(&prog, &p[..cut]);
                 assert!(r == 0 || r == ACCEPT);
             }
+        }
+    }
+
+    #[test]
+    fn filter_drops_bulk_data() {
+        let prog = filter();
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for i in 0..10_000u32 {
+            // TCP payload mid-stream: random bytes on random ports, both directions, v4 and v6.
+            let len = 1 + (rng.next() % 1400) as usize;
+            let payload = rng.bytes(len);
+            let (sport, dport) = (rng.next() as u16, rng.next() as u16);
+            let p = if i % 2 == 0 {
+                v4(6, &tcp(sport, dport, &payload), i % 4 == 0)
+            } else {
+                v6(6, &tcp(sport, dport, &payload))
+            };
+            assert_eq!(run_filter(&prog, &p), 0, "tcp payload {i}");
+            // WireGuard transport data: type 4, a receiver index, a counter, encrypted data.
+            let mut data = vec![4, 0, 0, 0];
+            let n = 12 + (rng.next() % 1400) as usize;
+            data.extend(rng.bytes(n));
+            let p = if i % 2 == 0 {
+                v4(17, &udp(51820, 40000, &data), false)
+            } else {
+                v6(17, &udp(40000, 51820, &data))
+            };
+            assert_eq!(run_filter(&prog, &p), 0, "wireguard data {i}");
+            // QUIC short-header packets (fixed bit set, long-header bit clear) to port 443.
+            let n = 20 + (rng.next() % 1300) as usize;
+            let mut short = rng.bytes(n);
+            short[0] = 0x40 | (short[0] & 0x3f);
+            assert_eq!(
+                run_filter(&prog, &v4(17, &udp(40000, 443, &short), false)),
+                0,
+                "quic short header {i}"
+            );
         }
     }
 
@@ -648,21 +920,23 @@ mod tests {
     }
 
     #[test]
-    fn ring_keeps_512_packets_of_1500_bytes_and_counts_drops() {
+    fn ring_keeps_2048_packets_of_1500_bytes_and_counts_drops() {
         let mut ring = Ring::default();
-        for i in 0..600u32 {
+        for i in 0..2100u32 {
             ring.push(&i.to_be_bytes());
         }
         ring.push(&[7u8; 4000]);
         let (packets, dropped) = ring.take();
         assert_eq!(packets.len(), MAX_PACKETS);
-        assert_eq!(dropped, 601 - 512);
+        assert_eq!(dropped, 2101 - 2048);
         // The oldest went first.
-        assert_eq!(packets[0], 89u32.to_be_bytes());
+        assert_eq!(packets[0], 53u32.to_be_bytes());
         assert_eq!(packets[MAX_PACKETS - 1].len(), MAX_PACKET);
+        // Memory stays bounded: at most 2048 x 1500 bytes of packets, however many arrive.
+        assert!(packets.iter().map(Vec::len).sum::<usize>() <= MAX_PACKETS * MAX_PACKET);
         // Taking empties the ring and resets the count.
         assert_eq!(ring.take(), (Vec::new(), 0));
-        assert_eq!(MAX_PACKETS, 512);
+        assert_eq!(MAX_PACKETS, 2048);
         assert_eq!(MAX_PACKET, 1500);
     }
 
@@ -687,8 +961,8 @@ mod tests {
         }
         let out = c.answer();
         assert!(out.len() < crate::MAX_ANSWER);
-        assert!(out.starts_with(b"handshakes capture=on packets=512 dropped=3\n"));
-        assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 513);
+        assert!(out.starts_with(b"handshakes capture=on packets=2048 dropped=3\n"));
+        assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 2049);
     }
 
     #[test]

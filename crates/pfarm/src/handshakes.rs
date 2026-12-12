@@ -1,25 +1,28 @@
-//! Website names from captured handshakes: the helper's `handshakes` answer (hex packets) is
-//! parsed here, unprivileged, with pfarm-classify, and each flow's server name is kept in a
-//! table of at most `MAX_NAMES` flows. A name expires `NAME_TTL` seconds after its flow was
-//! last seen (in a handshake or in a counted sample), so a long-lived flow keeps its name while
-//! it carries traffic. Packet bytes are dropped as soon as they are parsed; only the flow and
-//! its name are kept.
+//! Flows from captured handshakes: the helper's `handshakes` answer (hex packets) is parsed
+//! here, unprivileged, with pfarm-classify. Each flow the capture saw is kept in a table of at
+//! most `MAX_NAMES` flows with its protocol engine state (decided after at most
+//! `engine::MAX_PAYLOADS` payloads) and the server name of its TLS or QUIC handshake. An entry
+//! expires `NAME_TTL` seconds after its flow was last seen (in a handshake or in a counted
+//! sample), so a long-lived flow keeps its name and protocol while it carries traffic. Packet
+//! bytes are dropped as soon as they are parsed; only the flow, its engine state and its name
+//! are kept.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-use pfarm_classify::packet;
+use pfarm_classify::engine::{self, Flow, FlowState, Known, Side, Transport, Verdict};
+use pfarm_classify::{packet, quic, tls};
 
-/// Most flows with a handshake name.
+/// Most flows in the table.
 pub const MAX_NAMES: usize = 4096;
-/// Seconds a name is kept after its flow was last seen.
+/// Seconds an entry is kept after its flow was last seen.
 pub const NAME_TTL: u64 = 600;
-/// Most packets read from one answer (the helper holds at most 512).
-const MAX_PACKETS: usize = 512;
+/// Most packets read from one answer (the helper holds at most 2048).
+const MAX_PACKETS: usize = 2048;
 /// Longest packet line: 1500 bytes in hex.
 const MAX_LINE: usize = 3000;
 
-/// A flow as conntrack and the capture both see it: protocol, source, destination, ports.
+/// A flow as conntrack sees it (client first): protocol, source, destination, ports.
 pub type FlowKey = (u8, IpAddr, IpAddr, u16, u16);
 
 /// One `handshakes` answer.
@@ -65,19 +68,35 @@ pub fn parse_answer(text: &str) -> Option<Answer> {
     })
 }
 
+/// What is kept of one flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
-    name: String,
-    /// The hello offered ECH: the name is only the outer (public) name.
-    ech: bool,
+pub struct Entry {
+    /// The flow, client to server, as the engine reads it.
+    flow: Flow,
+    state: FlowState,
+    /// Server name and whether the hello offered ECH (then it is only the outer, public name).
+    name: Option<(String, bool)>,
     seen: u64,
 }
 
-/// Flow to server name, from handshakes.
+impl Entry {
+    /// The server name and its ECH mark.
+    pub fn name(&self) -> Option<(&str, bool)> {
+        self.name.as_ref().map(|(n, ech)| (n.as_str(), *ech))
+    }
+
+    /// The flow's protocol and how it is known (None: unknown).
+    pub fn verdict(&self, known: &Known) -> Option<Verdict> {
+        let name = self.name.as_ref().map(|(n, _)| n.as_str());
+        self.state.verdict(&self.flow, name, known)
+    }
+}
+
+/// Flows seen in handshakes: their protocol state and server name.
 #[derive(Debug, Default)]
 pub struct Names {
     map: HashMap<FlowKey, Entry>,
-    /// Names pushed out of the full table before they expired.
+    /// Entries pushed out of the full table before they expired.
     pub evicted: u64,
 }
 
@@ -87,54 +106,98 @@ impl Names {
         self.map.len()
     }
 
+    /// Which way a packet goes: true when the client sent it. An entry already in the table
+    /// decides; else the message itself (a ClientHello, an HTTP request, a WireGuard or
+    /// OpenVPN handshake); else the ports (the lower one is the server's).
+    fn sent_by_client(&self, fwd: &FlowKey, rev: &FlowKey, t: Transport, payload: &[u8]) -> bool {
+        if self.map.contains_key(fwd) {
+            return true;
+        }
+        if self.map.contains_key(rev) {
+            return false;
+        }
+        match engine::sender(t, payload) {
+            Some(side) => side == Side::Client,
+            None => fwd.3 >= fwd.4,
+        }
+    }
+
     /// Reads the packets of one answer into the table; returns how many named a flow.
     pub fn feed(&mut self, packets: &[Vec<u8>], now: u64) -> usize {
         self.expire(now);
         let mut named = 0;
         for p in packets {
-            let Ok(packet::Seen {
-                flow,
-                name: Some(name),
-            }) = packet::inspect(p)
-            else {
+            let Ok((f, payload)) = packet::split(p) else {
                 continue;
             };
-            let key = (flow.proto, flow.src, flow.dst, flow.sport, flow.dport);
+            let Some(transport) = Transport::from_ip(f.proto) else {
+                continue;
+            };
+            if payload.is_empty() {
+                continue;
+            }
+            let fwd = (f.proto, f.src, f.dst, f.sport, f.dport);
+            let rev = (f.proto, f.dst, f.src, f.dport, f.sport);
+            let client = self.sent_by_client(&fwd, &rev, transport, payload);
+            let key = if client { fwd } else { rev };
             if !self.map.contains_key(&key) && self.map.len() >= MAX_NAMES {
                 self.evict_oldest();
             }
-            self.map.insert(
-                key,
-                Entry {
-                    name: name.name,
-                    ech: name.ech,
-                    seen: now,
+            let e = self.map.entry(key).or_insert_with(|| Entry {
+                flow: Flow {
+                    transport,
+                    client_port: key.3,
+                    server_port: key.4,
+                    server: key.2,
                 },
-            );
-            named += 1;
+                state: FlowState::default(),
+                name: None,
+                seen: now,
+            });
+            e.seen = now;
+            e.state.feed(&e.flow, payload);
+            // The server name, from the client's TLS ClientHello or QUIC Initial.
+            let name = match (client, e.state.detected()) {
+                (true, Some(engine::TLS)) => tls::server_name(payload).ok().flatten(),
+                (true, Some(engine::QUIC)) => quic::server_name(payload).ok().flatten(),
+                _ => None,
+            };
+            if let Some(n) = name {
+                e.name = Some((n.name, n.ech));
+                named += 1;
+            }
         }
         named
     }
 
-    /// The flow's name and its ECH mark, without touching it.
-    pub fn get(&self, key: &FlowKey, now: u64) -> Option<(&str, bool)> {
+    fn live(&self, key: &FlowKey, now: u64) -> Option<&Entry> {
         self.map
             .get(key)
             .filter(|e| now.saturating_sub(e.seen) < NAME_TTL)
-            .map(|e| (e.name.as_str(), e.ech))
     }
 
-    /// Like `get`, and marks the flow as seen now.
-    pub fn touch(&mut self, key: &FlowKey, now: u64) -> Option<(&str, bool)> {
+    /// The flow's name and its ECH mark, without touching it.
+    pub fn get(&self, key: &FlowKey, now: u64) -> Option<(&str, bool)> {
+        self.live(key, now)?.name()
+    }
+
+    /// The flow's protocol, without touching it.
+    #[cfg(test)]
+    pub fn verdict(&self, key: &FlowKey, now: u64, known: &Known) -> Option<Verdict> {
+        self.live(key, now)?.verdict(known)
+    }
+
+    /// The flow's entry, and marks the flow as seen now.
+    pub fn touch(&mut self, key: &FlowKey, now: u64) -> Option<&Entry> {
         let e = self
             .map
             .get_mut(key)
             .filter(|e| now.saturating_sub(e.seen) < NAME_TTL)?;
         e.seen = now;
-        Some((e.name.as_str(), e.ech))
+        Some(e)
     }
 
-    /// Drops names not seen for `NAME_TTL` seconds.
+    /// Drops entries not seen for `NAME_TTL` seconds.
     pub fn expire(&mut self, now: u64) {
         self.map
             .retain(|_, e| now.saturating_sub(e.seen) < NAME_TTL);
@@ -211,12 +274,12 @@ mod tests {
         ] {
             assert_eq!(parse_answer(bad), None, "{bad:?}");
         }
-        // At most 512 packets are read from one answer.
-        let mut many = "handshakes capture=on packets=600 dropped=0\n".to_string();
-        for _ in 0..600 {
+        // At most 2048 packets are read from one answer.
+        let mut many = "handshakes capture=on packets=2100 dropped=0\n".to_string();
+        for _ in 0..2100 {
             many.push_str("45\n");
         }
-        assert_eq!(parse_answer(&many).unwrap().packets.len(), 512);
+        assert_eq!(parse_answer(&many).unwrap().packets.len(), 2048);
     }
 
     #[test]
@@ -248,7 +311,8 @@ mod tests {
         assert_eq!(names.get(&k, 100), Some(("www.example.com", false)));
         let k = (17, ip("192.0.2.11"), ip("203.0.113.6"), 40000, 443);
         assert_eq!(names.get(&k, 100), Some(("example.com", false)));
-        assert_eq!(names.len(), 2);
+        // The hello without a server name still opens a TLS flow, with no name.
+        assert_eq!(names.len(), 3);
         let ech = Hello {
             ech: true,
             ..Hello::named("public.example.net")
@@ -279,7 +343,7 @@ mod tests {
         assert!(names.touch(&b, 300).is_some());
         assert!(names.get(&a, 599).is_some());
         assert_eq!(names.get(&a, 600), None);
-        assert_eq!(names.touch(&a, 600), None);
+        assert!(names.touch(&a, 600).is_none());
         assert_eq!(names.get(&b, 899), Some(("b.example.com", false)));
         assert_eq!(names.get(&b, 900), None);
         names.expire(600);
@@ -310,6 +374,147 @@ mod tests {
         // The same flow again replaces its entry without evicting another.
         names.feed(&packets[4999..], 30);
         assert_eq!(names.evicted, 5000 - 4096);
+    }
+
+    fn known() -> Known {
+        let mut k = Known::default();
+        k.add_doh_addr(ip("198.51.100.53"));
+        k.add_doh_name("doh.example.net");
+        k
+    }
+
+    fn proto(names: &Names, key: &FlowKey, now: u64) -> Option<(&'static str, bool)> {
+        names
+            .verdict(key, now, &known())
+            .map(|v| (v.protocol, v.is_guess()))
+    }
+
+    fn wg(kind: u8, len: usize) -> Vec<u8> {
+        let mut p = vec![kind, 0, 0, 0];
+        p.resize(len, 0x5a);
+        p
+    }
+
+    #[test]
+    fn flows_keep_their_protocol_client_first() {
+        let mut names = Names::default();
+        let ovpn = vec![8 << 3, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0];
+        let packets = vec![
+            // A WireGuard response, then its initiation: both count for the initiator's flow.
+            fx::ipv4(
+                fx::UDP,
+                [203, 0, 113, 7],
+                [192, 0, 2, 10],
+                51820,
+                40000,
+                &wg(2, 92),
+            ),
+            fx::ipv4(
+                fx::UDP,
+                [192, 0, 2, 10],
+                [203, 0, 113, 7],
+                40000,
+                51820,
+                &wg(1, 148),
+            ),
+            // An SSH server banner on a non-standard port: the lower port is the server's.
+            fx::ipv4(
+                fx::TCP,
+                [203, 0, 113, 8],
+                [192, 0, 2, 10],
+                2222,
+                50000,
+                b"SSH-2.0-Example_1.0\r\n",
+            ),
+            // An HTTP request on port 8000.
+            fx::ipv6(
+                fx::TCP,
+                fx::v6(10),
+                fx::v6(0x50),
+                50001,
+                8000,
+                b"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n",
+            ),
+            // An OpenVPN server reset (from the server, on port 443).
+            fx::ipv4(
+                fx::UDP,
+                [203, 0, 113, 9],
+                [192, 0, 2, 10],
+                443,
+                40001,
+                &ovpn,
+            ),
+            // TLS to port 853, and TLS to a DoH name.
+            fx::ipv4(
+                fx::TCP,
+                [192, 0, 2, 10],
+                [203, 0, 113, 10],
+                50002,
+                853,
+                &fx::record(&fx::hello(&Hello::named("dot.example.net"))),
+            ),
+            tls_packet([192, 0, 2, 10], 50003, [203, 0, 113, 11], "doh.example.net"),
+            // QUIC to a DoH address.
+            fx::ipv4(
+                fx::UDP,
+                [192, 0, 2, 10],
+                [198, 51, 100, 53],
+                40002,
+                443,
+                &fx::unhex(pfarm_classify::rfc_vectors::V1_CLIENT_INITIAL),
+            ),
+        ];
+        assert_eq!(names.feed(&packets, 100), 3);
+        assert_eq!(names.len(), 7);
+        let wg_key = (17, ip("192.0.2.10"), ip("203.0.113.7"), 40000, 51820);
+        assert_eq!(proto(&names, &wg_key, 100), Some(("WireGuard", false)));
+        assert_eq!(names.get(&wg_key, 100), None);
+        let ssh = (6, ip("192.0.2.10"), ip("203.0.113.8"), 50000, 2222);
+        assert_eq!(proto(&names, &ssh, 100), Some(("SSH", false)));
+        let http = (6, ip("2001:db8::a"), ip("2001:db8::50"), 50001, 8000);
+        assert_eq!(proto(&names, &http, 100), Some(("HTTP", false)));
+        let vpn = (17, ip("192.0.2.10"), ip("203.0.113.9"), 40001, 443);
+        assert_eq!(proto(&names, &vpn, 100), Some(("OpenVPN", false)));
+        let dot = (6, ip("192.0.2.10"), ip("203.0.113.10"), 50002, 853);
+        assert_eq!(proto(&names, &dot, 100), Some(("DoT", false)));
+        assert_eq!(names.get(&dot, 100), Some(("dot.example.net", false)));
+        let doh = (6, ip("192.0.2.10"), ip("203.0.113.11"), 50003, 443);
+        assert_eq!(proto(&names, &doh, 100), Some(("DoH", false)));
+        let doh_addr = (17, ip("192.0.2.10"), ip("198.51.100.53"), 40002, 443);
+        assert_eq!(proto(&names, &doh_addr, 100), Some(("DoH", true)));
+        assert_eq!(names.get(&doh_addr, 100), Some(("example.com", false)));
+        // The protocol expires with the entry.
+        assert_eq!(proto(&names, &wg_key, 100 + NAME_TTL), None);
+        names.expire(100 + NAME_TTL);
+        assert_eq!(names.len(), 0);
+    }
+
+    #[test]
+    fn undecided_flows_stop_after_four_payloads() {
+        let mut names = Names::default();
+        // Unknown UDP payloads to port 53: never confirmed, still guessed from the port.
+        let p = fx::ipv4(
+            fx::UDP,
+            [192, 0, 2, 10],
+            [203, 0, 113, 5],
+            40000,
+            53,
+            &[0xc0; 9],
+        );
+        for _ in 0..10 {
+            names.feed(std::slice::from_ref(&p), 5);
+        }
+        let k = (17, ip("192.0.2.10"), ip("203.0.113.5"), 40000, 53);
+        assert_eq!(proto(&names, &k, 5), Some(("DNS", true)));
+        let e = names.touch(&k, 6).unwrap();
+        assert!(e.state.payloads() <= engine::MAX_PAYLOADS);
+        assert_eq!(e.name(), None);
+        // Packets with no payload or no ports open no entry.
+        let empty = fx::ipv4(fx::TCP, [192, 0, 2, 10], [203, 0, 113, 5], 1, 2, &[]);
+        let mut icmp = empty.clone();
+        icmp[9] = 1;
+        names.feed(&[empty, icmp], 7);
+        assert_eq!(names.len(), 1);
     }
 
     #[test]

@@ -12,10 +12,11 @@
 //!
 //! `handshakes` answer (text): a header line `handshakes capture=<on|off|failed> packets=<N>
 //! dropped=<D>`, then N lines, each one captured IP packet (at most 1500 bytes, from the IP
-//! header on) in lower-case hex, oldest first. At most 512 packets are held; when full, the
+//! header on) in lower-case hex, oldest first. At most 2048 packets are held; when full, the
 //! oldest is dropped and counted in D (drops since the last answer). Capture runs only with
 //! `--capture-if <IF>` (it needs CAP_NET_RAW): a packet socket on IF with a kernel filter that
-//! passes only TLS ClientHellos to TCP port 443 and QUIC long headers to UDP port 443 (see
+//! passes only the first-packet signatures pfarm's classifier reads (TLS ClientHellos, HTTP
+//! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers; see
 //! `capture.rs`). Without it the answer is always `capture=off` with no packets. The helper never
 //! parses or logs packet contents; pfarm parses them, unprivileged.
 

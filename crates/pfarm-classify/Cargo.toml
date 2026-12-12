@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 ring = "0.17.14"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
 
 [features]
 # Packet builders and RFC test vectors, for the tests of other crates only.

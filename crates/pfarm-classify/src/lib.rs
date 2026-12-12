@@ -5,13 +5,21 @@
 //! Written clean-room from the public specs: RFC 8446 (TLS 1.3 ClientHello), RFC 6066 (server
 //! name), RFC 9000 and RFC 9001 (QUIC v1 Initial packets), RFC 9369 (QUIC v2).
 //!
+//! The protocol engine ([`engine`]) and its dissectors ([`dissect`]) follow RFC 9112 (HTTP/1.1
+//! request line), RFC 4253 (SSH identification string), the WireGuard whitepaper (handshake
+//! messages), the OpenVPN protocol documentation (hard reset opcodes, TCP length prefix),
+//! RFC 1035 (DNS), RFC 5905 (NTP), RFC 7858 (DoT) and RFC 8484 (DoH).
+//!
 //! Entry points: [`tls::server_name`] (a TCP payload), [`tls::client_hello`] (one handshake
 //! message), [`quic::server_name`] (a UDP payload), [`quic::crypto_name`] (decrypted Initial
-//! frames) and [`packet::inspect`] (a whole IP packet).
+//! frames), [`packet::inspect`] and [`packet::split`] (a whole IP packet), and
+//! [`engine::classify`], [`engine::FlowState::feed`] and [`engine::sender`] (a flow's payloads).
 //! pfArm comes with ABSOLUTELY NO WARRANTY.
 
 #![forbid(unsafe_code)]
 
+pub mod dissect;
+pub mod engine;
 pub mod packet;
 pub mod quic;
 pub mod tls;
