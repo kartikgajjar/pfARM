@@ -4,6 +4,7 @@ description = "pfArm helper: answers three fixed read-only requests on a Unix so
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "pfarm-helper"

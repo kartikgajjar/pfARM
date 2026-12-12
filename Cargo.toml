@@ -6,6 +6,7 @@ members = ["crates/pfarm", "crates/pfarm-classify", "crates/pfarm-helper"]
 version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
+publish = false
 
 # Argon2 is far too slow unoptimised; keep tests quick.
 [profile.dev.package.argon2]

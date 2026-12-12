@@ -6,6 +6,10 @@
 //! - over UDP, a DHT message (BEP 5): one bencoded dictionary (BEP 3) filling the datagram,
 //!   with a `t` (transaction ID) string and a `y` of `q` (query), `r` (response) or `e` (error).
 //!
+//! The capture keeps only the first 20 bytes of a peer handshake (no info hash or peer ID) and
+//! the first 12 of a DHT query, [`DHT_QUERY_PREFIX`] (no node ID): exactly those 12 bytes are
+//! read as a DHT query.
+//!
 //! Encrypted peer connections (message stream encryption) show no fixed bytes and are not
 //! found. Piece data is never read: only the first payloads of a flow are.
 
@@ -123,10 +127,15 @@ pub fn is_dht(p: &[u8]) -> bool {
     end == Some(p.len()) && kind && transaction
 }
 
+/// What the capture keeps of a DHT query (pfarm-helper, `capture.rs`): the bytes before the
+/// querying node's ID. Every BEP 5 query starts with it (the arguments dictionary `a` comes
+/// first and its first key is `id`, a 20-byte string).
+pub const DHT_QUERY_PREFIX: &[u8; 12] = b"d1:ad2:id20:";
+
 pub fn detect(flow: &Flow, p: &[u8]) -> Answer {
     match flow.transport {
         Transport::Tcp => prefix(p, HANDSHAKE),
-        Transport::Udp if is_utp_syn(p) || is_dht(p) => Answer::Yes,
+        Transport::Udp if is_utp_syn(p) || is_dht(p) || p == DHT_QUERY_PREFIX => Answer::Yes,
         Transport::Udp => Answer::No,
     }
 }
@@ -162,6 +171,24 @@ mod tests {
         assert_eq!(detect(&udp, DHT_PONG), Answer::Yes);
         let error = b"d1:eli201e23:A Generic Error Ocurrede1:t2:aa1:y1:ee";
         assert_eq!(detect(&udp, error), Answer::Yes);
+    }
+
+    #[test]
+    fn the_trimmed_handshake_and_dht_query_are_bittorrent() {
+        let tcp = flow(Transport::Tcp);
+        let udp = flow(Transport::Udp);
+        // What the capture keeps: 20 bytes of the handshake, 12 of a DHT query.
+        let hs = bt_handshake();
+        assert_eq!(detect(&tcp, &hs[..20]), Answer::Yes);
+        assert!(!hs[..20].windows(7).any(|w| w == b"example"));
+        assert_eq!(&DHT_PING[..12], DHT_QUERY_PREFIX);
+        assert_eq!(detect(&udp, &DHT_PING[..12]), Answer::Yes);
+        // Any other cut of a DHT message is not.
+        for cut in [11, 13, 20] {
+            assert_eq!(detect(&udp, &DHT_PING[..cut]), Answer::No, "{cut}");
+        }
+        assert_eq!(detect(&udp, &DHT_PONG[..12]), Answer::No);
+        assert_eq!(detect(&tcp, DHT_QUERY_PREFIX), Answer::No);
     }
 
     #[test]

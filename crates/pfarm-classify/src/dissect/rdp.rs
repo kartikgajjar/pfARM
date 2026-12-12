@@ -5,6 +5,10 @@
 //! a `Cookie: ` line (a user hint or a routing token), or the 8-byte RDP negotiation request
 //! (type 1, length 8). Other protocols that use TPKT and X.224 (ISO transport on port 102)
 //! carry other parameters there and are not RDP.
+//!
+//! The capture keeps only the TPKT header and the X.224 fixed part of a request (pfarm-helper,
+//! `capture.rs`: the cookie is a user name). Exactly those 11 bytes, with a TPKT length longer
+//! than them and valid fixed fields, are read as RDP; the part after them is not checked then.
 
 use super::{prefix, Answer, Dissector};
 use crate::engine::{Flow, Transport};
@@ -34,15 +38,21 @@ pub fn detect(_flow: &Flow, p: &[u8]) -> Answer {
     if len < FIXED {
         return Answer::No;
     }
+    if p.len() < FIXED {
+        return Answer::More; // the rest is in the next segment
+    }
+    let fixed_ok = usize::from(p[4]) == len - 5
+        && p[5] == CONNECTION_REQUEST
+        && p[6..8] == [0, 0]
+        && p[10] == 0;
+    if p.len() == FIXED && len > FIXED {
+        // The capture's trimmed form: the helper keeps only the fixed part (no cookie).
+        return if fixed_ok { Answer::Yes } else { Answer::No };
+    }
     if p.len() < len {
         return Answer::More; // the rest is in the next segment
     }
-    if p.len() != len
-        || usize::from(p[4]) != len - 5
-        || p[5] != CONNECTION_REQUEST
-        || p[6..8] != [0, 0]
-        || p[10] != 0
-    {
+    if p.len() != len || !fixed_ok {
         return Answer::No;
     }
     let rest = &p[FIXED..];
@@ -80,6 +90,27 @@ mod tests {
         // Split across segments.
         assert_eq!(detect(&flow(), &rdp_request(true)[..1]), Answer::More);
         assert_eq!(detect(&flow(), &rdp_request(true)[..20]), Answer::More);
+    }
+
+    #[test]
+    fn the_trimmed_request_is_rdp() {
+        // What the capture keeps: TPKT and the X.224 fixed part, without the cookie.
+        for cookie in [true, false] {
+            let full = rdp_request(cookie);
+            let trimmed = &full[..FIXED];
+            assert!(!trimmed.windows(8).any(|w| w == b"mstshash"));
+            assert_eq!(detect(&flow(), trimmed), Answer::Yes, "{cookie}");
+        }
+        // The same checks on the fixed part still hold.
+        let good = rdp_request(true);
+        for (at, v) in [(4, good[4] - 1), (5, 0xd0), (7, 1), (10, 0x20)] {
+            let mut bad = good[..FIXED].to_vec();
+            bad[at] = v;
+            assert_eq!(detect(&flow(), &bad), Answer::No, "{at}");
+        }
+        // Shorter than the fixed part, or longer but cut: another segment is needed.
+        assert_eq!(detect(&flow(), &good[..FIXED - 1]), Answer::More);
+        assert_eq!(detect(&flow(), &good[..FIXED + 1]), Answer::More);
     }
 
     #[test]
