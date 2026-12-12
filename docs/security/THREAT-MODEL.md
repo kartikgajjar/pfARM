@@ -26,7 +26,7 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Information disclosure: cleartext payloads are trimmed in the helper before they reach pfarm (PF2-S1); website
   names per device stay on the router (U31); the helper socket is 0660 with the service's group only.
 - Denial of service: bounded ring, name table and per-flow payload count; a per-flow cap stops one flow filling
-  the ring (PF2-S2); fuzzed dissectors.
+  the ring (PF2-S2; many flows from one host can still fill it, PF2-S6, counted and shown); fuzzed dissectors.
 - Elevation: the root helper only copies bytes (CAP_NET_RAW for the packet socket); parsing runs unprivileged in
   pfarm; no unsafe code in pfarm-classify.
 - Review: docs/security/reviews/PF-2.md. Rollback: docs/prd/rollback/PF-2.md.

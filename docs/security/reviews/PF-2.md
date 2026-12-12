@@ -15,10 +15,14 @@ Verdict: ship, after PF2-S1 is fixed (the user chose to fix S1 to S3 first, row 
 
 | Id | Severity | Where | Finding | Status |
 |---|---|---|---|---|
-| PF2-S1 | Medium | crates/pfarm-helper/src/capture.rs | Every filter branch kept up to 1500 bytes, so the first cleartext packet of a flow (HTTP Cookie and Authorization headers, MQTT CONNECT credentials, the RDP mstshash cookie, BitTorrent and DHT ids) sat in the root helper's ring and was handed to pfarm. | Fix: PF-2 R5 (trim cleartext payloads to what the dissector needs). |
-| PF2-S2 | Low-Medium | crates/pfarm-helper/src/capture.rs | The stateless filter let any LAN host flood the ring with matching packets and push real handshakes out. | Fix: PF-2 R5 (per-flow cap in the helper, evictions counted). |
-| PF2-S3 | Low | crates/pfarm/src/handshakes.rs | A forged packet on a flow's addresses and ports could replace that flow's website name. | Fix: PF-2 R5 (the first fresh name wins). |
+| PF2-S1 | Medium | crates/pfarm-helper/src/capture.rs | Every filter branch kept up to 1500 bytes, so the first cleartext packet of a flow (HTTP Cookie and Authorization headers, MQTT CONNECT credentials, the RDP mstshash cookie, BitTorrent and DHT ids) sat in the root helper's ring and was handed to pfarm. | Fixed in PF-2 R5 (trim cleartext payloads to what the dissector needs). |
+| PF2-S2 | Low-Medium | crates/pfarm-helper/src/capture.rs | The stateless filter let any LAN host flood the ring with matching packets and push real handshakes out. | Fixed in PF-2 R5 (per-flow cap in the helper, evictions counted). |
+| PF2-S3 | Low | crates/pfarm/src/handshakes.rs | A forged packet on a flow's addresses and ports could replace that flow's website name. | Fixed in PF-2 R5 (the first fresh name wins). |
 | PF2-S4 | Low | crates/pfarm/src/handshakes.rs | Inserting into a full name table scans the table (4096 entries) to evict, a CPU cost under a flood. | Accepted: bounded (4096), and S2 limits the input rate. |
+| PF2-S5 | Low | crates/pfarm-helper/src/capture.rs | After R5: an HTTP request line with no line end in the packet is kept whole (up to 1500 bytes) and can carry query-string values. | Accepted: rare; the page never shows payloads. |
+| PF2-S6 | Low | crates/pfarm-helper/src/capture.rs | After R5: S2 is only partly mitigated. A LAN host that varies its source port (2048 or more flows of up to 4 packets each) can still push other flows' handshakes out of the ring or fill the flow table until the next answer. | Accepted: drops and evictions are counted and shown on the Traffic page. |
+| PF2-S7 | Low | crates/pfarm/src/handshakes.rs | After R5: first-name-wins means a forged hello that arrives before the real one fixes the wrong name until it expires. | Accepted under S3's Low rating: names are labels only. |
+| PF2-S8 | Info | crates/pfarm-classify/src/dissect/rdp.rs | After R5: RDP is judged from the 11-byte trimmed header, so other ISO transport (RFC 1006) connection requests are labelled RDP. | Follow-up: keep one more non-personal byte, or exclude port 102. |
 | Info | Info | various | Five minor points, none reachable as a fault. | Noted. |
 
 ## STRIDE (PF-2)
