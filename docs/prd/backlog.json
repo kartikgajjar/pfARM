@@ -39,14 +39,15 @@
           "human_look": false,
           "brief": "docs/briefs/PF-1-R1.md",
           "timing": {
-            "wall_s": 729,
+            "wall_s": 900,
             "first": "2026-12-12T05:25:25Z",
-            "last": "2026-12-11T21:37:34-08:00",
+            "last": "2026-12-11T21:40:25-08:00",
             "steps": {
               "start.worktree_add": 0.2,
               "verify.proof": 55.4,
               "verify.verifier_call": 109.6,
-              "dispatch.verify": 169.0
+              "dispatch.verify": 169.0,
+              "integrate.gate": 8.8
             },
             "marks": [
               "lead.brief_ready",
@@ -55,7 +56,8 @@
               "lead.dev_returned",
               "lead.dev_spawned",
               "lead.dev_done",
-              "lead.user_asked"
+              "lead.user_asked",
+              "lead.user_answered"
             ]
           }
         },
@@ -76,12 +78,22 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R2.md",
           "timing": {
-            "wall_s": 0,
+            "wall_s": 2121,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-12T05:26:19Z",
-            "steps": {},
+            "last": "2026-12-11T22:01:40-08:00",
+            "steps": {
+              "status.ready": 0.2,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.7,
+              "verify.proof": 10.1,
+              "verify.verifier_call": 34.5,
+              "dispatch.verify": 46.2
+            },
             "marks": [
-              "lead.brief_ready"
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_asked"
             ]
           }
         },
@@ -101,12 +113,25 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R3.md",
           "timing": {
-            "wall_s": 0,
+            "wall_s": 2121,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-12T05:26:19Z",
-            "steps": {},
+            "last": "2026-12-11T22:01:40-08:00",
+            "steps": {
+              "status.ready": 0.2,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.7,
+              "verify.proof": 31.8,
+              "verify.verifier_call": 122.3,
+              "dispatch.verify": 158.2
+            },
             "marks": [
-              "lead.brief_ready"
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_asked"
             ]
           }
         },
@@ -126,12 +151,22 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R4.md",
           "timing": {
-            "wall_s": 0,
+            "wall_s": 2122,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-12T05:26:19Z",
-            "steps": {},
+            "last": "2026-12-11T22:01:41-08:00",
+            "steps": {
+              "status.ready": 0.2,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.7,
+              "verify.proof": 16.3,
+              "verify.verifier_call": 44.4,
+              "dispatch.verify": 62.7
+            },
             "marks": [
-              "lead.brief_ready"
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_asked"
             ]
           }
         }
@@ -146,6 +181,99 @@
         "U25",
         "U26",
         "U27"
+      ],
+      "harness_findings": [
+        {
+          "date": "2026-12-11",
+          "step": "lead.dev (pf-dev author)",
+          "seconds": 430.0,
+          "finding": "Writing the packet is the largest step: R1 took 430 s (50 tool uses) for about 2,500 lines plus Context7 lookups. A fix round took 89 s.",
+          "action": "Expected cost of the work. Keep rows small; put exact API notes (crate versions, deprecated calls) in the brief so the author spends less time on lookups."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify.verifier_call",
+          "seconds": 110.0,
+          "finding": "The headless verifier takes about 55 s per run, the same on the second run even though only 3 files changed.",
+          "action": "Give the verifier on run 2+ the diff since its last verdict plus the earlier findings, so it re-reads less. Try the standard model for re-runs."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify (FAIL loop)",
+          "seconds": 273.0,
+          "finding": "One verifier FAIL (concurrent logins bypassing the rate limit) cost a full loop: verify 103 s + fix 89 s + re-verify 66 s + lead time.",
+          "action": "Briefs for security rows name the concurrency and table-full cases as Bar lines, so the author tests them before verify."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify.proof",
+          "seconds": 47.6,
+          "finding": "Proof was 47.6 s cold (test 25 s, clippy 22 s) and 8 s warm on the second run: the shared CARGO_TARGET_DIR works.",
+          "action": "Keep the shared target dir. Warm the target dir on main after each integrate, so the first verify of the next rows starts warm."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "integrate.gate",
+          "seconds": 8.8,
+          "finding": "The integrate gate re-ran the proof (8.8 s) because the merge result tree differs from the verified packet tree (main had moved by timing and backlog commits).",
+          "action": "Acceptable while warm. To reuse the proof, avoid committing on main between verify and integrate, or reuse it when the merge changes only non-code files."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verifier notes (cross-build)",
+          "seconds": 0.0,
+          "finding": "Both verifier runs noted that the aarch64 cross-build is not in the proof, so the Bar line about it is met by inspection only; the lead ran it by hand (1.6 MB static binary).",
+          "action": "Add packaging/cross-build.py to the proof commands (config/factory-profile.yaml is high risk: needs a user approval record)."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "timing records",
+          "seconds": 0.0,
+          "finding": "Gate runs were recorded under the commit sha as the step name, and the lead steps were invisible to the scripts.",
+          "action": "Fixed: run_main names steps by subcommand only; the lead marks its steps with timing.py mark; row timings sync into backlog.json."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify.proof (Linux gap)",
+          "seconds": 100.0,
+          "finding": "R3 failed verify (100 s) because the proof runs only on Windows, so cfg(unix) code (the helper, the socket client) is never compiled or tested. A lead-side check with cargo-zigbuild clippy for aarch64-unknown-linux-musl took 18 s and passed.",
+          "action": "Add a Linux step to the proof: zigbuild clippy for the router target, plus Linux test binaries (x86_64-unknown-linux-musl, built with zig) run in WSL. Needs the user to approve the target install and the profile change."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "parallel rows",
+          "seconds": 536.0,
+          "finding": "Three authors in parallel took 362 s (R4), 378 s (R2) and 536 s (R3) of wall time, against about 430 s for R1 alone. R2 and R4 verified side by side (65 s and 48 s) with no cargo lock wait seen.",
+          "action": "Keep running independent rows in parallel (max 3); the slowest row sets the pace."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify.proof.linux_proof",
+          "seconds": 91.0,
+          "finding": "The new Linux check took 91 s cold (router clippy plus Linux test build). On R3 it ran 57 Linux tests and found one failure the Windows proof cannot see: a test reads files through env!(\"CARGO_MANIFEST_DIR\"), which holds the Windows path inside WSL.",
+          "action": "Tests read the manifest dir with std::env::var at run time (linux_proof sets it). Expect the warm run to be much faster; measure it on the next verify."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "integrate (all rows at once)",
+          "seconds": 855.0,
+          "finding": "R2 and R4 passed at about 05:48 but waited about 14 min for R3 (FAIL, Linux check added, fix round, re-verify), because integrate merges every started row of the item together. The warm Linux check then took 8.3 s, against 91 s cold.",
+          "action": "Let integrate take only the rows that are done (dispatch.py integrate ITEM --rows R2,R4), so one failing row does not hold back the others."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "integrate (parallel rows conflict)",
+          "seconds": 100.0,
+          "finding": "Integrating R2-R4 together failed twice: first the gate (R2 alone lacked the Linux test fix that R3 carried), then a merge conflict in main.rs and web.rs, because all three rows edited the same router and AppState lines even with the instruction to keep edits small. R3 went in alone; R2 and R4 each need a merge round, then a re-verify and a re-look.",
+          "action": "Before starting parallel rows that add pages, the lead lands a small shared seam on main first (a page registry: one module per page, with no shared lines to edit), or runs page rows one after another. Implemented: integrate --rows to pick and order rows."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "status.py show",
+          "seconds": 0.0,
+          "finding": "status show printed only done/todo per row: it hid that R2 and R4 were verified but not on main, 10 commits behind, and in conflict. The user saw four rows done while two could not be integrated.",
+          "action": "status show now prints per item: rows on main, verify runs and FAILs, row time, findings; per row: verdict history, look (current/stale), commits behind main, conflicting files (git merge-tree) and the next step."
+        }
       ]
     }
   ]

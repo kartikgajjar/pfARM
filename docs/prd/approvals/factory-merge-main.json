@@ -1,0 +1,10 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-11",
+  "decision": "Allow `git merge main` (and --continue/--abort) in packet worktrees so a packet can bring in main and resolve conflicts before integrate. All other packet git rules unchanged.",
+  "user_words": "yes allow git merge main and integrate R2 and R4",
+  "paths": [
+    "tools/hooks/guard.py",
+    ".claude/hooks/guard.py"
+  ]
+}

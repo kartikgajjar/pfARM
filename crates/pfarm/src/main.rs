@@ -3,6 +3,8 @@
 mod config;
 mod cred;
 mod health;
+mod helper_client;
+mod rules;
 mod server;
 mod tls;
 mod web;

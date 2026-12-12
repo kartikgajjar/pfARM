@@ -14,6 +14,8 @@ pub struct Config {
     pub state_dir: PathBuf,
     /// File holding the Argon2id PHC string of the admin password.
     pub hash_file: PathBuf,
+    /// Unix socket of pfarm-helper.
+    pub helper_socket: PathBuf,
 }
 
 impl Default for Config {
@@ -22,6 +24,7 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8443)),
             state_dir: PathBuf::from("/var/lib/pfarm"),
             hash_file: PathBuf::from(DEFAULT_HASH_FILE),
+            helper_socket: PathBuf::from(crate::rules::DEFAULT_HELPER_SOCKET),
         }
     }
 }

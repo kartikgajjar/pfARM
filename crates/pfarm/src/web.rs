@@ -122,6 +122,7 @@ struct Inner {
     check_gate: tokio::sync::Semaphore,
     /// Root of the OS files the Health page reads (`/`; a fixture tree in tests).
     sysroot: std::path::PathBuf,
+    rules: crate::rules::RulesSource,
 }
 
 #[derive(Clone)]
@@ -136,6 +137,7 @@ impl AppState {
             limiter: Mutex::default(),
             check_gate: tokio::sync::Semaphore::new(1),
             sysroot: std::path::PathBuf::from("/"),
+            rules: crate::rules::RulesSource::default(),
         }))
     }
 
@@ -148,7 +150,20 @@ impl AppState {
             limiter: Mutex::default(),
             check_gate: tokio::sync::Semaphore::new(1),
             sysroot,
+            rules: crate::rules::RulesSource::default(),
         }))
+    }
+
+    pub fn set_helper_socket(&self, path: &std::path::Path) {
+        self.0.rules.set_socket(path);
+    }
+
+    #[cfg(test)]
+    pub fn seed_rules(&self, json: &str) {
+        let _ = self
+            .0
+            .rules
+            .fetch_with(Instant::now(), || Ok(json.to_string()));
     }
 
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
@@ -205,7 +220,9 @@ struct LoginPage {
 
 #[derive(Template)]
 #[template(path = "rules.html")]
-struct RulesPage;
+struct RulesPage {
+    view: crate::rules::RulesView,
+}
 
 #[derive(Template)]
 #[template(path = "devices.html")]
@@ -242,7 +259,16 @@ async fn health(State(s): State<AppState>, h: HeaderMap) -> Response {
 }
 
 async fn rules(State(s): State<AppState>, h: HeaderMap) -> Response {
-    protected(&s, &h, &RulesPage)
+    if !s.has_session(&h) {
+        return Redirect::to("/login").into_response();
+    }
+    // The helper call blocks (up to 5 s), so it runs off the async threads.
+    let source = s.clone();
+    let answer = tokio::task::spawn_blocking(move || source.0.rules.fetch())
+        .await
+        .unwrap_or_else(|_| Err("the helper request failed".to_string()));
+    let view = crate::rules::view_of(answer);
+    protected(&s, &h, &RulesPage { view })
 }
 
 async fn devices(State(s): State<AppState>, h: HeaderMap) -> Response {
@@ -628,7 +654,10 @@ mod tests {
 
     #[test]
     fn no_template_or_served_file_contains_script() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // Read at run time: a test binary built on one OS may run on another (WSL).
+        let dir = std::env::var("CARGO_MANIFEST_DIR")
+            .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let root = std::path::Path::new(&dir);
         let mut files = Vec::new();
         files_under(&root.join("templates"), &mut files);
         files_under(&root.join("static"), &mut files);
