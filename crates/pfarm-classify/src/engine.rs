@@ -5,7 +5,11 @@
 //!
 //! Each dissector (`crate::dissect`) answers yes, no or "need another payload" for one payload.
 //! A flow is decided at the first yes; after `MAX_PAYLOADS` payloads, or once every dissector of
-//! its transport said no, it is done and costs nothing more. The protocol list (name, category,
+//! its transport said no, it is done and costs nothing more. Two protocols are decided across
+//! payloads: RTP (two headers of one stream, `dissect::rtp`) and WebRTC (STUN, then media on
+//! the same flow, `dissect::stun`; after the STUN yes the engine reads up to `MAX_MEDIA_WAIT`
+//! more payloads for the media). ESP and AH have no ports and no payload to read: conntrack's
+//! IP protocol number names them ([`by_ip_protocol`]). The protocol list (name, category,
 //! transport, usual ports) is the embedded `protocols.toml`.
 
 use std::collections::HashSet;
@@ -14,15 +18,22 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::dissect::{self, Answer, DISSECTORS};
+use crate::dissect::{self, ipsec, rtp, stun, Answer, DISSECTORS};
 
 /// Most payloads of one flow the dissectors read.
 pub const MAX_PAYLOADS: usize = 4;
+/// Most payloads read after a STUN yes while waiting for media (STUN checks and the DTLS
+/// handshake come first). Only their first byte is looked at.
+pub const MAX_MEDIA_WAIT: usize = 16;
 
 pub const TLS: &str = "TLS";
 pub const QUIC: &str = "QUIC";
 pub const DOT: &str = "DoT";
 pub const DOH: &str = "DoH";
+pub const STUN: &str = "STUN";
+pub const WEBRTC: &str = "WebRTC";
+pub const RTP: &str = "RTP";
+pub const IPSEC: &str = "IPsec";
 /// The DNS-over-TLS port (RFC 7858).
 pub const DOT_PORT: u16 = 853;
 /// The port DNS-over-HTTPS resolvers serve on (RFC 8484 uses HTTPS).
@@ -74,11 +85,15 @@ pub enum How {
     Port,
     /// Guessed from the server address (a known resolver).
     Address,
+    /// Guessed from the shape of a payload that proves little alone (one RTP-looking header).
+    Shape,
+    /// The IP protocol number names it (ESP and AH, which carry no ports).
+    IpProtocol,
 }
 
 impl How {
     pub fn is_guess(self) -> bool {
-        self != How::Payload
+        !matches!(self, How::Payload | How::IpProtocol)
     }
 }
 
@@ -170,8 +185,9 @@ impl Known {
     }
 }
 
-/// What the engine keeps of one flow between payloads: no payload bytes, only counts and which
-/// dissectors are still in the running.
+/// What the engine keeps of one flow between payloads: no payload bytes, only counts, which
+/// dissectors are still in the running, and a few header fields (an RTP header's SSRC, sequence
+/// number and payload type; whether media followed STUN).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlowState {
     payloads: u8,
@@ -179,10 +195,28 @@ pub struct FlowState {
     ruled_out: u32,
     /// Index of the dissector that said yes.
     found: Option<u8>,
+    /// The first RTP-looking header of the flow.
+    rtp: Option<rtp::Header>,
+    /// After STUN: whether the first payload that was neither STUN nor DTLS was media.
+    media: Option<bool>,
+    /// Payloads read after the STUN yes.
+    waited: u8,
 }
 
 fn applies(i: usize, flow: &Flow) -> bool {
     DISSECTORS[i].transport.contains(&flow.transport)
+}
+
+fn index_of(name: &str) -> Option<usize> {
+    DISSECTORS.iter().position(|d| d.name == name)
+}
+
+/// ESP (50) and AH (51) flows, named by their IP protocol number alone (RFC 4303, RFC 4302).
+pub fn by_ip_protocol(proto: u8) -> Option<Verdict> {
+    matches!(proto, ipsec::ESP | ipsec::AH).then_some(Verdict {
+        protocol: IPSEC,
+        how: How::IpProtocol,
+    })
 }
 
 impl FlowState {
@@ -191,10 +225,19 @@ impl FlowState {
         usize::from(self.payloads)
     }
 
+    /// A STUN flow still waiting to see whether media follows.
+    fn awaits_media(&self) -> bool {
+        self.detected() == Some(STUN)
+            && self.media.is_none()
+            && usize::from(self.waited) < MAX_MEDIA_WAIT
+    }
+
     /// Decided, or nothing more to learn: further payloads are ignored.
     pub fn is_done(&self, flow: &Flow) -> bool {
-        self.found.is_some()
-            || self.payloads() >= MAX_PAYLOADS
+        if self.found.is_some() {
+            return !self.awaits_media();
+        }
+        self.payloads() >= MAX_PAYLOADS
             || (0..DISSECTORS.len()).all(|i| !applies(i, flow) || self.ruled_out & (1 << i) != 0)
     }
 
@@ -204,6 +247,14 @@ impl FlowState {
         if payload.is_empty() || self.is_done(flow) {
             return false;
         }
+        if self.found.is_some() {
+            // A STUN flow waiting for media: skip STUN and DTLS, decide on the next payload.
+            self.waited += 1;
+            if !stun::is_message(payload) && !stun::is_dtls(payload) {
+                self.media = Some(stun::is_media(payload));
+            }
+            return true;
+        }
         self.payloads += 1;
         for (i, d) in DISSECTORS.iter().enumerate() {
             if !applies(i, flow) || self.ruled_out & (1 << i) != 0 {
@@ -212,13 +263,27 @@ impl FlowState {
             match (d.detect)(flow, payload) {
                 Answer::Yes => {
                     self.found = Some(i as u8);
-                    break;
+                    return true;
                 }
                 Answer::No => self.ruled_out |= 1 << i,
                 Answer::More => {}
             }
         }
+        if let Some(i) = self.rtp_index(flow) {
+            if let Some(h) = rtp::header(payload) {
+                match self.rtp {
+                    None => self.rtp = Some(h),
+                    Some(first) if rtp::follows(&first, &h) => self.found = Some(i as u8),
+                    Some(_) => {}
+                }
+            }
+        }
         true
+    }
+
+    /// The RTP dissector's index, while it is still in the running for this flow.
+    fn rtp_index(&self, flow: &Flow) -> Option<usize> {
+        index_of(RTP).filter(|&i| applies(i, flow) && self.ruled_out & (1 << i) == 0)
     }
 
     /// The protocol a dissector detected, before DoT and DoH are told apart from TLS and QUIC.
@@ -239,12 +304,17 @@ impl FlowState {
                 v(DOH, How::Payload)
             } else if tls_or_quic && known.is_doh_addr(&flow.server) {
                 v(DOH, How::Address)
+            } else if p == STUN && self.media == Some(true) {
+                v(WEBRTC, How::Payload)
             } else {
                 v(p, How::Payload)
             };
         }
         if flow.server_port == HTTPS_PORT && known.is_doh_addr(&flow.server) {
             return v(DOH, How::Address);
+        }
+        if self.rtp.is_some() && self.rtp_index(flow).is_some() {
+            return v(RTP, How::Shape);
         }
         protocols()
             .iter()
@@ -256,7 +326,9 @@ impl FlowState {
     }
 }
 
-/// The protocol of a flow from up to its first `MAX_PAYLOADS` payloads (more are ignored).
+/// The protocol of a flow from its first payloads: up to `MAX_PAYLOADS` read by the
+/// dissectors, and after a STUN yes up to `MAX_MEDIA_WAIT` more looked at for media. Payloads
+/// after the flow is done are ignored.
 pub fn classify(
     flow: &Flow,
     payloads: &[&[u8]],
@@ -264,7 +336,10 @@ pub fn classify(
     known: &Known,
 ) -> Option<Verdict> {
     let mut state = FlowState::default();
-    for p in payloads.iter().take(MAX_PAYLOADS) {
+    for p in payloads {
+        if state.is_done(flow) {
+            break;
+        }
         state.feed(flow, p);
     }
     state.verdict(flow, name, known)
@@ -325,12 +400,13 @@ mod tests {
                 assert!(entry.transport.contains(t), "{} {t:?}", d.name);
             }
         }
-        for derived in [DOT, DOH, "DNS", "NTP"] {
+        for derived in [DOT, DOH, "DNS", "NTP", WEBRTC, IPSEC] {
             assert!(protocol(derived).is_some(), "{derived}");
         }
-        // The first ten protocols (U30), and room in the bit set for R3's ten.
-        assert_eq!(list.len(), 10);
-        assert!(DISSECTORS.len() + 10 <= 32);
+        // The twenty protocols (U30; STUN and WebRTC are two entries for one of them), and
+        // every dissector has a bit in the set.
+        assert_eq!(list.len(), 21);
+        assert!(DISSECTORS.len() <= 32);
         // A broken list is an error, not a panic.
         assert!(parse_list("[[protocol]]\nname = 3\n").is_err());
         assert!(parse_list(
@@ -405,6 +481,19 @@ mod tests {
             (Transport::Tcp, 22, "SSH"),
             (Transport::Udp, 51820, "WireGuard"),
             (Transport::Udp, 1194, "OpenVPN"),
+            (Transport::Udp, 500, IPSEC),
+            (Transport::Udp, 4500, IPSEC),
+            (Transport::Udp, 3478, STUN),
+            (Transport::Udp, 5353, "mDNS"),
+            (Transport::Udp, 1900, "SSDP"),
+            (Transport::Udp, 67, "DHCP"),
+            (Transport::Udp, 68, "DHCP"),
+            (Transport::Tcp, 6881, "BitTorrent"),
+            (Transport::Udp, 6881, "BitTorrent"),
+            (Transport::Tcp, 3389, "RDP"),
+            (Transport::Tcp, 445, "SMB"),
+            (Transport::Tcp, 139, "SMB"),
+            (Transport::Tcp, 1883, "MQTT"),
         ] {
             let v = g(t, port, "198.51.100.1").unwrap();
             assert_eq!(v.protocol, name, "{t:?} {port}");
@@ -444,9 +533,12 @@ mod tests {
         let query = crate::fixtures::dns_query("www.example.com");
         let v = classify(&dns, &[&query], None, &k).unwrap();
         assert_eq!((v.protocol, v.how), ("DNS", How::Payload));
-        // A DNS-looking payload on another port is not DNS.
-        let other = flow(Transport::Udp, 5353, "198.51.100.53");
+        // A DNS-looking payload on another port is not DNS; on 5353 it is mDNS.
+        let other = flow(Transport::Udp, 5300, "198.51.100.53");
         assert_eq!(classify(&other, &[&query], None, &k), None);
+        let mdns = flow(Transport::Udp, 5353, "198.51.100.53");
+        let v = classify(&mdns, &[&query], None, &k).unwrap();
+        assert_eq!((v.protocol, v.how), ("mDNS", How::Payload));
         let ntp = flow(Transport::Udp, 123, "198.51.100.123");
         assert!(guess(&ntp, &k).unwrap().is_guess());
         let mut req = vec![0x23];
@@ -576,6 +668,35 @@ mod tests {
         assert_eq!(sender(Transport::Udp, &resp), Some(Side::Server));
         assert_eq!(sender(Transport::Tcp, b"SSH-2.0-x\r\n"), None);
         assert_eq!(sender(Transport::Udp, &[]), None);
+    }
+
+    #[test]
+    fn esp_and_ah_by_ip_protocol() {
+        for proto in [50, 51] {
+            let v = by_ip_protocol(proto).unwrap();
+            assert_eq!((v.protocol, v.how), (IPSEC, How::IpProtocol));
+            assert!(!v.is_guess());
+        }
+        for proto in [0, 1, 6, 17, 47, 52, 255] {
+            assert_eq!(by_ip_protocol(proto), None);
+        }
+    }
+
+    #[test]
+    fn a_stun_flow_waits_a_bounded_number_of_payloads_for_media() {
+        let k = known();
+        let f = flow(Transport::Udp, 3478, "203.0.113.9");
+        let stun = crate::fixtures::stun_binding();
+        let mut s = FlowState::default();
+        assert!(s.feed(&f, &stun));
+        assert!(!s.is_done(&f));
+        for _ in 0..MAX_MEDIA_WAIT {
+            assert!(s.feed(&f, &stun));
+        }
+        assert!(s.is_done(&f));
+        assert!(!s.feed(&f, &crate::fixtures::rtp(1, 1, 0)));
+        assert_eq!(s.payloads(), 1);
+        assert_eq!(s.verdict(&f, None, &k).unwrap().protocol, STUN);
     }
 
     #[test]

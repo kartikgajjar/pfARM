@@ -16,9 +16,12 @@
 //! oldest is dropped and counted in D (drops since the last answer). Capture runs only with
 //! `--capture-if <IF>` (it needs CAP_NET_RAW): a packet socket on IF with a kernel filter that
 //! passes only the first-packet signatures pfarm's classifier reads (TLS ClientHellos, HTTP
-//! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers; see
-//! `capture.rs`). Without it the answer is always `capture=off` with no packets. The helper never
-//! parses or logs packet contents; pfarm parses them, unprivileged.
+//! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers,
+//! IKEv2, STUN, one RTP header in 256, BitTorrent handshakes, uTP SYNs and DHT queries, RDP
+//! connection requests, SMB negotiation, MQTT CONNECT; see `capture.rs`). Without it the answer
+//! is always `capture=off` with no packets. A full answer is at most about 6.2 MB, under
+//! `MAX_ANSWER` (a test checks it). The helper never parses or logs packet contents; pfarm
+//! parses them, unprivileged.
 
 // On non-Unix targets only the pure parts are built (so the laptop can test them).
 #![cfg_attr(not(unix), allow(dead_code))]

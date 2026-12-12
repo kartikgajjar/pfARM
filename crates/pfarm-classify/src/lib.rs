@@ -8,12 +8,19 @@
 //! The protocol engine ([`engine`]) and its dissectors ([`dissect`]) follow RFC 9112 (HTTP/1.1
 //! request line), RFC 4253 (SSH identification string), the WireGuard whitepaper (handshake
 //! messages), the OpenVPN protocol documentation (hard reset opcodes, TCP length prefix),
-//! RFC 1035 (DNS), RFC 5905 (NTP), RFC 7858 (DoT) and RFC 8484 (DoH).
+//! RFC 1035 (DNS), RFC 5905 (NTP), RFC 7858 (DoT) and RFC 8484 (DoH); and RFC 7296 and RFC 3948
+//! (IKEv2, UDP encapsulation), RFC 8489, RFC 8445 and RFC 7983 (STUN, ICE, demultiplexing),
+//! RFC 3550, RFC 3551 and RFC 5761 (RTP), RFC 6762 (mDNS), UPnP Device Architecture 1.1
+//! (SSDP), RFC 2131 and RFC 2132 (DHCP), BEP 3, BEP 5 and BEP 29 (BitTorrent, DHT, uTP),
+//! MS-RDPBCGR (TPKT, X.224 connection request), MS-SMB2 (SMB2 and the SMB1 magic) and MQTT
+//! 3.1.1 and 5.0 (CONNECT).
 //!
 //! Entry points: [`tls::server_name`] (a TCP payload), [`tls::client_hello`] (one handshake
 //! message), [`quic::server_name`] (a UDP payload), [`quic::crypto_name`] (decrypted Initial
-//! frames), [`packet::inspect`] and [`packet::split`] (a whole IP packet), and
-//! [`engine::classify`], [`engine::FlowState::feed`] and [`engine::sender`] (a flow's payloads).
+//! frames), [`packet::inspect`] and [`packet::split`] (a whole IP packet),
+//! [`engine::classify`], [`engine::FlowState::feed`] and [`engine::sender`] (a flow's payloads),
+//! [`engine::by_ip_protocol`] (a flow's IP protocol number), and the public helpers of the
+//! dissectors (for example [`dissect::ipsec::is_ike`], [`dissect::rtp::header`]).
 //! pfArm comes with ABSOLUTELY NO WARRANTY.
 
 #![forbid(unsafe_code)]

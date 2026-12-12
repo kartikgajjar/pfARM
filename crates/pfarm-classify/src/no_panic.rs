@@ -201,13 +201,37 @@ fn first_payloads() -> Vec<Vec<u8>> {
         dns,
         dns_tcp,
         ntp,
+        fixtures::ike_sa_init(),
+        fixtures::non_esp(&fixtures::ike_sa_init()),
+        fixtures::stun_binding(),
+        fixtures::rtp(0x1234_5678, 100, 0),
+        fixtures::rtp(0x1234_5678, 101, 111),
+        fixtures::dtls_hello(),
+        fixtures::mdns_query("_ipp._tcp.local"),
+        fixtures::mdns_answer("printer.local"),
+        fixtures::SSDP_SEARCH.to_vec(),
+        fixtures::SSDP_NOTIFY.to_vec(),
+        fixtures::dhcp_discover(),
+        fixtures::bt_handshake(),
+        fixtures::utp_syn(),
+        fixtures::DHT_PING.to_vec(),
+        fixtures::DHT_PONG.to_vec(),
+        fixtures::rdp_request(true),
+        fixtures::rdp_request(false),
+        fixtures::smb2_negotiate(),
+        fixtures::smb1_negotiate(),
+        fixtures::mqtt_connect(4),
+        fixtures::mqtt_connect(5),
     ]
 }
 
 fn flows() -> Vec<Flow> {
     let mut flows = Vec::new();
     for transport in [Transport::Tcp, Transport::Udp] {
-        for port in [443, 80, 22, 53, 123, 853, 1194, 51820, 50000] {
+        for port in [
+            443, 80, 22, 53, 123, 853, 1194, 51820, 50000, 500, 4500, 3478, 5353, 1900, 67, 68,
+            3389, 445, 139, 1883, 6881, 40002,
+        ] {
             for server in ["198.51.100.1", "2001:db8::1"] {
                 flows.push(Flow {
                     transport,
@@ -217,6 +241,13 @@ fn flows() -> Vec<Flow> {
                 });
             }
         }
+        // DHCP: both ports are 67 or 68.
+        flows.push(Flow {
+            transport,
+            client_port: 68,
+            server_port: 67,
+            server: "255.255.255.255".parse().unwrap(),
+        });
     }
     flows
 }
@@ -247,15 +278,50 @@ fn dissectors_never_panic() {
 }
 
 #[test]
+fn r3_entry_points_never_panic() {
+    use dissect::{bittorrent, dhcp, ipsec, mdns, rtp, stun};
+    let seeds = first_payloads();
+    run("ipsec::is_ike", 20, &seeds, &|b| {
+        let _ = ipsec::is_ike(b);
+    });
+    run("stun::is_message, is_dtls, is_media", 21, &seeds, &|b| {
+        let _ = (stun::is_message(b), stun::is_dtls(b), stun::is_media(b));
+    });
+    let first = rtp::header(&fixtures::rtp(0x1234_5678, 100, 0)).unwrap();
+    run("rtp::header, follows", 22, &seeds, &|b| {
+        if let Some(h) = rtp::header(b) {
+            let _ = rtp::follows(&first, &h);
+            let _ = rtp::follows(&h, &first);
+        }
+    });
+    run("mdns::is_message", 23, &seeds, &|b| {
+        let _ = mdns::is_message(b);
+    });
+    run("dhcp::is_message", 24, &seeds, &|b| {
+        let _ = dhcp::is_message(b);
+    });
+    run("bittorrent::is_utp_syn, is_dht", 25, &seeds, &|b| {
+        let _ = (bittorrent::is_utp_syn(b), bittorrent::is_dht(b));
+    });
+    // Deeply nested bencoding is refused at a fixed depth, not recursed into.
+    let deep = [&b"d1:t2:aa1:y1:q1:x"[..], &[b'l'; 100_000]].concat();
+    assert!(!bittorrent::is_dht(&deep));
+    for proto in 0..=u8::MAX {
+        let _ = engine::by_ip_protocol(proto);
+    }
+}
+
+#[test]
 fn engine_never_panics() {
     let seeds = first_payloads();
     let flows = flows();
     let known = known();
     let mut rng = Rng::new(10);
     for i in 0..RUNS {
-        // A flow with 0 to 6 random or mutated payloads (more than the engine reads).
+        // A flow with 0 to 24 random or mutated payloads (more than the engine reads, also
+        // after a STUN yes).
         let flow = &flows[rng.below(flows.len())];
-        let count = rng.below(7);
+        let count = rng.below(25);
         let payloads: Vec<Vec<u8>> = (0..count).map(|_| input(&mut rng, &seeds)).collect();
         let refs: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
         let name = match i % 3 {
