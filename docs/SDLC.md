@@ -197,8 +197,8 @@ the repository: it receives the built files, checks their sums and uploads them.
 ## Repository settings
 
 In `tools/repo_settings.py`. Applying them needs the admin role and the maintainer's go-ahead. All four sections
-were applied on 2026-12-12 on the maintainer's word (U37). U38 changed three of them in the script; **those
-changes wait for the maintainer** (`python tools/repo_settings.py --apply labels repo rulesets`): three labels
+were applied on 2026-12-12 on the maintainer's word (U37). U38 changed three of them in the script; those
+changes were applied on 2026-12-12 on the maintainer's word, after pull request #2 was merged: three labels
 (`priority: high`, `breaking`, `restricted`) and a new description for `accepted`; squash as the only merge
 method, named by the pull request; reviews dismissed when new commits are pushed. To change a setting, edit the
 script and apply that section again:
@@ -270,8 +270,8 @@ lands. Waiting: needs the maintainer or an event that has not happened.
 | `tools/reconcile.py` | locally validated | reports the two backlog items without an issue (true), exit 1 |
 | Issue forms, pull request template | configured | they parse as YAML and are self-tested; GitHub reads forms from `main`, so first use is after the merge |
 | Release: generated notes, `verify`, `announce` | configured | parse and self-test only; first real run is the next release tag |
-| Labels, squash-only merges, stale-review dismissal | waiting | in `tools/repo_settings.py`; the comparison lists them as different until the maintainer applies |
-| Issues for PF-1 and R020-1 | waiting | only the maintainer opens and accepts issues |
+| Labels, squash-only merges, stale-review dismissal | end to end | applied after the merge on the maintainer's word; the comparison reports all four sections in sync |
+| Issues for PF-1 and R020-1 | end to end | #3 and #4 opened on the maintainer's word, labelled `accepted`; the item titles end with the issue numbers and `reconcile.py` agrees |
 
 Found by running it, fixed on the pull request:
 
