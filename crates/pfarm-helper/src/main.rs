@@ -21,6 +21,8 @@ const DEFAULT_SOCKET: &str = "/run/pfarm/helper.sock";
 const ERROR_PREFIX: &str = "error: ";
 
 const NFT: &str = "/usr/sbin/nft";
+/// Byte counters in this output need `net.netfilter.nf_conntrack_acct=1` on the router;
+/// the helper never changes that setting.
 const CONNTRACK: &str = "/usr/sbin/conntrack";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,10 +183,17 @@ mod unix {
         Ok(listener)
     }
 
-    /// Serves one connection at a time, forever.
+    /// Serves one connection at a time, forever. An accept error is logged and
+    /// followed by a short pause, so a persistent one (EMFILE) cannot spin the CPU.
     pub fn serve(listener: &UnixListener) {
-        for mut stream in listener.incoming().flatten() {
-            serve_connection(&mut stream, &run_request);
+        for incoming in listener.incoming() {
+            match incoming {
+                Ok(mut stream) => serve_connection(&mut stream, &run_request),
+                Err(e) => {
+                    eprintln!("pfarm-helper: accept failed: {e}");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
         }
     }
 

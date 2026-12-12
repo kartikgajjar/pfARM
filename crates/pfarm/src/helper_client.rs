@@ -24,10 +24,30 @@ fn decode(bytes: Vec<u8>) -> Result<String, String> {
 
 #[cfg(unix)]
 pub fn request(socket: &Path, word: &str) -> Result<String, String> {
+    let start = std::time::Instant::now();
+    let mut stream = connect_within(socket, TIMEOUT)?;
+    let left = TIMEOUT.saturating_sub(start.elapsed());
+    exchange(&mut stream, word, left, MAX_ANSWER)
+}
+
+/// Connects under a deadline: connect() on a full backlog can block, so it runs in
+/// a thread and the caller stops waiting after `timeout`.
+#[cfg(unix)]
+fn connect_within(
+    socket: &Path,
+    timeout: Duration,
+) -> Result<std::os::unix::net::UnixStream, String> {
     use std::os::unix::net::UnixStream;
-    let mut stream = UnixStream::connect(socket)
-        .map_err(|e| format!("cannot reach the helper ({})", e.kind()))?;
-    exchange(&mut stream, word, TIMEOUT, MAX_ANSWER)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = socket.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(UnixStream::connect(path));
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(e)) => Err(format!("cannot reach the helper ({})", e.kind())),
+        Err(_) => Err("the helper did not answer in time".to_string()),
+    }
 }
 
 #[cfg(not(unix))]

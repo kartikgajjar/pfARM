@@ -636,7 +636,10 @@ mod tests {
 
     #[test]
     fn no_template_or_served_file_contains_script() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // Read at run time: a test binary built on one OS may run on another (WSL).
+        let dir = std::env::var("CARGO_MANIFEST_DIR")
+            .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let root = std::path::Path::new(&dir);
         let mut files = Vec::new();
         files_under(&root.join("templates"), &mut files);
         files_under(&root.join("static"), &mut files);
