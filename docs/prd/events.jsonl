@@ -30,3 +30,10 @@
 {"time": "2026-12-11T22:26:29-08:00", "item": "PF-1", "kind": "human-look", "row": "R4", "note": "merge round only (main brought in, conflicts resolved); user approved integrate: yes allow git merge main and integrate R2 and R4"}
 {"time": "2026-12-11T22:26:33-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 36192, "note": "working level A0"}
 {"time": "2026-12-11T22:27:03-08:00", "item": "PF-1", "kind": "merged", "row": "R4"}
+{"time": "2026-12-11T22:45:18-08:00", "item": "PF-1", "kind": "row-added", "row": "R5", "note": "Traffic page"}
+{"time": "2026-12-11T22:45:19-08:00", "item": "PF-1", "kind": "row-added", "row": "R6", "note": "Certificate that iPhones accept"}
+{"time": "2026-12-11T22:45:51-08:00", "item": "PF-1", "kind": "packet-start", "row": "R5", "note": "open"}
+{"time": "2026-12-11T22:45:53-08:00", "item": "PF-1", "kind": "packet-start", "row": "R6", "note": "open"}
+{"time": "2026-12-11T22:50:30-08:00", "item": "PF-1", "kind": "verdict", "row": "R6", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-11T22:52:26-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 62488, "note": "working level A0"}
+{"time": "2026-12-11T22:53:01-08:00", "item": "PF-1", "kind": "merged", "row": "R6"}
