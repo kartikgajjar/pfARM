@@ -1,13 +1,20 @@
 //! pfArm: read-only router console. Comes with ABSOLUTELY NO WARRANTY.
 
+mod apps;
 mod config;
+mod conntrack;
 mod cred;
 mod devices;
+mod dnslog;
 mod health;
 mod helper_client;
+mod history;
+mod netdev;
+mod rdns;
 mod rules;
 mod server;
 mod tls;
+mod traffic;
 mod web;
 
 use std::path::PathBuf;

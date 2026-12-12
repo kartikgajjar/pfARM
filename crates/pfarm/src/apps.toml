@@ -1,0 +1,288 @@
+# pfArm domain-to-app list. A domain matches an entry when it equals one of the entry's
+# domains or ends with "." followed by one. The longest match wins.
+# /etc/pfarm/apps.toml on the router, in the same format, adds entries and overrides these.
+
+# Public DNS-over-HTTPS resolvers: a device that talks to one of these addresses
+# is marked "uses outside DNS".
+doh_resolvers = [
+  "1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001",
+  "8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844",
+  "9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9",
+  "208.67.222.222", "208.67.220.220", "2620:119:35::35", "2620:119:53::53",
+  "94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff",
+  "45.90.28.0", "45.90.30.0",
+]
+
+# Streaming
+[[app]]
+name = "YouTube"
+category = "streaming"
+domains = ["youtube.com", "googlevideo.com", "ytimg.com", "youtu.be", "youtube-nocookie.com", "youtubei.googleapis.com"]
+
+[[app]]
+name = "Netflix"
+category = "streaming"
+domains = ["netflix.com", "netflix.net", "nflxvideo.net", "nflximg.net", "nflximg.com", "nflxext.com", "nflxso.net"]
+
+[[app]]
+name = "Prime Video"
+category = "streaming"
+domains = ["primevideo.com", "aiv-cdn.net", "aiv-delivery.net", "amazonvideo.com", "pv-cdn.net"]
+
+[[app]]
+name = "Disney+"
+category = "streaming"
+domains = ["disneyplus.com", "disney-plus.net", "bamgrid.com", "dssott.com"]
+
+[[app]]
+name = "Twitch"
+category = "streaming"
+domains = ["twitch.tv", "ttvnw.net", "jtvnw.net", "twitchcdn.net"]
+
+[[app]]
+name = "Hulu"
+category = "streaming"
+domains = ["hulu.com", "hulustream.com", "huluim.com"]
+
+[[app]]
+name = "Apple TV"
+category = "streaming"
+domains = ["tv.apple.com", "hls.itunes.apple.com"]
+
+[[app]]
+name = "Spotify"
+category = "music"
+domains = ["spotify.com", "scdn.co", "spotifycdn.com", "spotifycdn.net", "spotify.design"]
+
+[[app]]
+name = "Apple Music"
+category = "music"
+domains = ["music.apple.com", "aod.itunes.apple.com"]
+
+# Video calls
+[[app]]
+name = "Zoom"
+category = "video calls"
+domains = ["zoom.us", "zoom.com", "zoomgov.com"]
+
+[[app]]
+name = "Microsoft Teams"
+category = "video calls"
+domains = ["teams.microsoft.com", "teams.live.com", "teams.cdn.office.net", "skype.com", "skype.net"]
+
+[[app]]
+name = "Google Meet"
+category = "video calls"
+domains = ["meet.google.com", "meet.googleapis.com"]
+
+[[app]]
+name = "FaceTime"
+category = "video calls"
+domains = ["facetime.apple.com"]
+
+[[app]]
+name = "Webex"
+category = "video calls"
+domains = ["webex.com", "wbx2.com"]
+
+# Messaging
+[[app]]
+name = "WhatsApp"
+category = "messaging"
+domains = ["whatsapp.com", "whatsapp.net", "wa.me"]
+
+[[app]]
+name = "Telegram"
+category = "messaging"
+domains = ["telegram.org", "t.me", "telegram.me"]
+
+[[app]]
+name = "Signal"
+category = "messaging"
+domains = ["signal.org", "whispersystems.org"]
+
+[[app]]
+name = "Discord"
+category = "messaging"
+domains = ["discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media"]
+
+# Gaming
+[[app]]
+name = "Steam"
+category = "gaming"
+domains = ["steampowered.com", "steamcommunity.com", "steamcontent.com", "steamserver.net", "steamstatic.com", "steamusercontent.com"]
+
+[[app]]
+name = "Xbox"
+category = "gaming"
+domains = ["xboxlive.com", "xbox.com", "xboxservices.com", "gamepass.com"]
+
+[[app]]
+name = "PlayStation"
+category = "gaming"
+domains = ["playstation.net", "playstation.com", "sonyentertainmentnetwork.com"]
+
+[[app]]
+name = "Nintendo"
+category = "gaming"
+domains = ["nintendo.net", "nintendo.com", "nintendo.co.jp"]
+
+[[app]]
+name = "Epic Games"
+category = "gaming"
+domains = ["epicgames.com", "epicgames.dev", "unrealengine.com", "fortnite.com"]
+
+[[app]]
+name = "Roblox"
+category = "gaming"
+domains = ["roblox.com", "rbxcdn.com", "roblox.qq.com"]
+
+[[app]]
+name = "Riot Games"
+category = "gaming"
+domains = ["riotgames.com", "riotcdn.net", "leagueoflegends.com"]
+
+[[app]]
+name = "Minecraft"
+category = "gaming"
+domains = ["minecraft.net", "mojang.com", "minecraftservices.com"]
+
+[[app]]
+name = "Battle.net"
+category = "gaming"
+domains = ["battle.net", "blizzard.com", "blzstatic.cn"]
+
+# Social
+[[app]]
+name = "Facebook"
+category = "social"
+domains = ["facebook.com", "facebook.net", "fbcdn.net", "fb.com", "messenger.com"]
+
+[[app]]
+name = "Instagram"
+category = "social"
+domains = ["instagram.com", "cdninstagram.com"]
+
+[[app]]
+name = "TikTok"
+category = "social"
+domains = ["tiktok.com", "tiktokcdn.com", "tiktokv.com", "tiktokcdn-us.com", "byteoversea.com", "ibytedtos.com", "ibyteimg.com"]
+
+[[app]]
+name = "X"
+category = "social"
+domains = ["twitter.com", "x.com", "twimg.com", "t.co"]
+
+[[app]]
+name = "Snapchat"
+category = "social"
+domains = ["snapchat.com", "sc-cdn.net", "snapkit.com", "snap-dev.net"]
+
+[[app]]
+name = "Reddit"
+category = "social"
+domains = ["reddit.com", "redd.it", "redditmedia.com", "redditstatic.com"]
+
+[[app]]
+name = "LinkedIn"
+category = "social"
+domains = ["linkedin.com", "licdn.com"]
+
+[[app]]
+name = "Pinterest"
+category = "social"
+domains = ["pinterest.com", "pinimg.com"]
+
+# Cloud storage and services
+[[app]]
+name = "iCloud"
+category = "cloud"
+domains = ["icloud.com", "icloud-content.com", "apple-cloudkit.com"]
+
+[[app]]
+name = "Google Drive"
+category = "cloud"
+domains = ["drive.google.com", "docs.google.com", "googleusercontent.com"]
+
+[[app]]
+name = "OneDrive"
+category = "cloud"
+domains = ["onedrive.com", "onedrive.live.com", "sharepoint.com", "1drv.com"]
+
+[[app]]
+name = "Dropbox"
+category = "cloud"
+domains = ["dropbox.com", "dropboxusercontent.com", "dropboxstatic.com"]
+
+[[app]]
+name = "Amazon Web Services"
+category = "cloud"
+domains = ["amazonaws.com", "cloudfront.net"]
+
+# Software updates
+[[app]]
+name = "Apple updates"
+category = "updates"
+domains = ["swcdn.apple.com", "mesu.apple.com", "updates.cdn-apple.com", "swdist.apple.com", "appldnld.apple.com"]
+
+[[app]]
+name = "Windows Update"
+category = "updates"
+domains = ["windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "dl.delivery.mp.microsoft.com"]
+
+[[app]]
+name = "App stores"
+category = "updates"
+domains = ["play.googleapis.com", "android.clients.google.com", "gvt1.com", "itunes.apple.com", "apps.apple.com", "mzstatic.com"]
+
+[[app]]
+name = "Linux updates"
+category = "updates"
+domains = ["ubuntu.com", "debian.org", "fedoraproject.org", "archlinux.org", "raspberrypi.com"]
+
+# Web and general services
+[[app]]
+name = "Google"
+category = "web"
+domains = ["google.com", "gstatic.com", "googleapis.com", "1e100.net", "googlesyndication.com", "doubleclick.net"]
+
+[[app]]
+name = "Microsoft"
+category = "web"
+domains = ["microsoft.com", "live.com", "office.com", "office.net", "msn.com", "bing.com", "microsoftonline.com", "outlook.com"]
+
+[[app]]
+name = "Apple"
+category = "web"
+domains = ["apple.com", "cdn-apple.com", "aaplimg.com"]
+
+[[app]]
+name = "Amazon"
+category = "shopping"
+domains = ["amazon.com", "media-amazon.com", "ssl-images-amazon.com", "amazon.co.uk", "amazon.de"]
+
+[[app]]
+name = "Wikipedia"
+category = "web"
+domains = ["wikipedia.org", "wikimedia.org"]
+
+[[app]]
+name = "Akamai CDN"
+category = "web"
+domains = ["akamaiedge.net", "akamai.net", "akamaized.net", "akamaihd.net"]
+
+[[app]]
+name = "Cloudflare"
+category = "web"
+domains = ["cloudflare.com", "cloudflare.net"]
+
+[[app]]
+name = "Fastly CDN"
+category = "web"
+domains = ["fastly.net", "fastlylb.net"]
+
+# DNS services (reaching these by name means DNS outside the router)
+[[app]]
+name = "Outside DNS"
+category = "dns"
+domains = ["cloudflare-dns.com", "one.one.one.one", "dns.google", "dns.quad9.net", "nextdns.io", "dns.adguard-dns.com", "doh.opendns.com"]

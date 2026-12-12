@@ -124,6 +124,7 @@ struct Inner {
     /// Root of the OS files the Health page reads (`/`; a fixture tree in tests).
     sysroot: std::path::PathBuf,
     rules: crate::rules::RulesSource,
+    traffic: crate::traffic::Traffic,
 }
 
 #[derive(Clone)]
@@ -143,6 +144,7 @@ impl AppState {
             ),
             sysroot: std::path::PathBuf::from("/"),
             rules: crate::rules::RulesSource::default(),
+            traffic: crate::traffic::Traffic::new(Default::default()),
         }))
     }
 
@@ -150,6 +152,14 @@ impl AppState {
     pub fn with_devices(mut self, devices: crate::devices::DevicesState) -> AppState {
         if let Some(inner) = Arc::get_mut(&mut self.0) {
             inner.devices = devices;
+        }
+        self
+    }
+
+    /// Sets the Traffic page state (shared with the sampler). Call before the state is cloned.
+    pub fn with_traffic(mut self, traffic: crate::traffic::Traffic) -> AppState {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.traffic = traffic;
         }
         self
     }
@@ -168,6 +178,7 @@ impl AppState {
             ),
             sysroot,
             rules: crate::rules::RulesSource::default(),
+            traffic: crate::traffic::Traffic::new(Default::default()),
         }))
     }
 
@@ -241,10 +252,6 @@ struct RulesPage {
     view: crate::rules::RulesView,
 }
 
-#[derive(Template)]
-#[template(path = "traffic.html")]
-struct TrafficPage;
-
 fn render<T: Template>(status: StatusCode, page: &T) -> Response {
     match page.render() {
         Ok(body) => (status, [(CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response(),
@@ -295,8 +302,16 @@ async fn devices(State(s): State<AppState>, h: HeaderMap) -> Response {
     }
 }
 
-async fn traffic(State(s): State<AppState>, h: HeaderMap) -> Response {
-    protected(&s, &h, &TrafficPage)
+async fn traffic(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) -> Response {
+    if !s.has_session(&h) {
+        return Redirect::to("/login").into_response();
+    }
+    let device = crate::traffic::device_param(uri.query());
+    let traffic = s.0.traffic.clone();
+    match tokio::task::spawn_blocking(move || traffic.page(device)).await {
+        Ok(page) => render(StatusCode::OK, &page),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn style() -> Response {
@@ -596,6 +611,27 @@ mod tests {
             }
             assert!(text.contains("pfArm comes with ABSOLUTELY NO WARRANTY"));
         }
+    }
+
+    #[tokio::test]
+    async fn traffic_page_refreshes_and_takes_a_device() {
+        let app = app();
+        let cookie = logged_in(&app).await;
+        for path in [
+            "/traffic",
+            "/traffic?device=192.0.2.10",
+            "/traffic?device=junk",
+        ] {
+            let res = send(&app, get_with(path, Some(&cookie))).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert_eq!(res.headers()[CONTENT_SECURITY_POLICY], CSP);
+            let text = text_of(res).await;
+            assert!(text.contains("<meta http-equiv=\"refresh\" content=\"5\">"));
+            assert!(text.contains("collecting"));
+            assert!(!text.to_lowercase().contains("<script"));
+        }
+        let res = send(&app, get_with("/traffic?device=192.0.2.10", None)).await;
+        assert_eq!(res.headers()[LOCATION], "/login");
     }
 
     #[tokio::test]

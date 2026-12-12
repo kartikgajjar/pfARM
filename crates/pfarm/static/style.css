@@ -8,3 +8,6 @@ main { padding: 1.5rem; max-width: 60rem; }
 footer { padding: 1rem 1.5rem; font-size: 0.85rem; color: #555; }
 .error { color: #b91c1c; }
 label { display: block; margin-bottom: 0.75rem; }
+table.bars td:last-child { width: 30%; }
+meter { width: 100%; }
+.note { color: #555; }

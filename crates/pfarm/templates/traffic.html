@@ -1,6 +1,69 @@
 {% extends "base.html" %}
+{% macro table(rows, first, second) %}
+{% if rows.is_empty() %}<p class="note">Nothing yet.</p>
+{% else %}<table class="bars">
+<thead><tr><th>{{ first }}</th><th>{{ second }}</th><th>Down</th><th>Up</th><th>Share</th></tr></thead>
+<tbody>
+{% for r in rows.iter() %}<tr><td>{% if r.link.is_empty() %}{{ r.label }}{% else %}<a href="{{ r.link }}">{{ r.label }}</a>{% endif %}{% if !r.flag.is_empty() %} <span class="error">{{ r.flag }}</span>{% endif %}</td><td>{{ r.detail }}</td><td>{{ r.down }}</td><td>{{ r.up }}</td><td><meter min="0" max="{{ r.max }}" value="{{ r.value }}">{{ r.value }}</meter></td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endmacro %}
 {% block title %}Traffic{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="5">{% endblock %}
 {% block content %}
 <h1>Traffic</h1>
-<p>Nothing to show yet.</p>
+{% for note in notes %}<p class="error">{{ note }}</p>
+{% endfor %}
+<h2>Speed now</h2>
+{% if speed.is_empty() %}<p class="note">Measuring: the speed shows on the next refresh.</p>
+{% else %}<table class="bars">
+<thead><tr><th>Interface</th><th>In</th><th>Out</th><th>In</th><th>Out</th></tr></thead>
+<tbody>
+{% for s in speed %}<tr><td>{{ s.label }}</td><td>{{ s.in_text }}</td><td>{{ s.out_text }}</td><td><meter min="0" max="{{ s.max }}" value="{{ s.in_bps }}">{{ s.in_text }}</meter></td><td><meter min="0" max="{{ s.max }}" value="{{ s.out_bps }}">{{ s.out_text }}</meter></td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% if accounting_off %}
+<p class="error">Byte counting is off on the router (net.netfilter.nf_conntrack_acct=0), so traffic per device, app and website cannot be shown. Turning it on is a change to the router.</p>
+{% else if collecting %}
+<p class="note">Still collecting: traffic shows after the first full minute of samples.</p>
+{% endif %}
+{% if !outside.is_empty() %}
+<h2>Devices that use outside DNS</h2>
+{% call table(outside, "Device", "IP") %}{% endcall %}
+{% endif %}
+{% if let Some(d) = device %}
+<h2>{{ d.name }} ({{ d.ip }})</h2>
+<p><a href="/traffic">All devices</a></p>
+{% if !d.outside.is_empty() %}<p class="error">{{ d.outside }}</p>{% endif %}
+{% for w in d.windows %}
+<h2>{{ w.title }}</h2>
+<h3>Websites</h3>
+{% call table(w.domains, "Website", "App") %}{% endcall %}
+<h3>Apps</h3>
+{% call table(w.apps, "App", "Category") %}{% endcall %}
+<h3>Categories</h3>
+{% call table(w.categories, "Category", "") %}{% endcall %}
+{% endfor %}
+{% endif %}
+{% for w in windows %}
+<h2>{{ w.title }}</h2>
+{% if links_configured %}<h3>WAN and LAN</h3>
+{% call table(w.links, "Link", "") %}{% endcall %}
+{% endif %}
+<h3>Top devices</h3>
+{% call table(w.devices, "Device", "IP") %}{% endcall %}
+<h3>Traffic by category</h3>
+{% call table(w.categories, "Category", "") %}{% endcall %}
+<h3>Top apps</h3>
+{% call table(w.apps, "App", "Category") %}{% endcall %}
+<h3>Top websites</h3>
+{% call table(w.domains, "Website", "App") %}{% endcall %}
+<h3>Websites by device</h3>
+{% for s in w.sites %}
+<h4><a href="{{ s.link }}">{{ s.name }}</a> ({{ s.ip }})</h4>
+{% call table(s.rows, "Website", "App") %}{% endcall %}
+{% endfor %}
+{% endfor %}
 {% endblock %}

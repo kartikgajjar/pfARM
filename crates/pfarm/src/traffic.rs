@@ -1,0 +1,1467 @@
+//! The Traffic page: one sampler every 60 s turns conntrack flows into bytes per device, app,
+//! category and domain; the page shows speed now and the last hour and 24 h.
+//!
+//! The sampler asks the helper for `conntrack`, reads new DNS answers from the Pi-hole query
+//! log, names devices from the DHCP leases and keeps history in fixed-size rings
+//! (`history.rs`). Parsing and counting are pure (`Core`); OS reads happen in `Traffic`, and
+//! off Unix they report "unavailable".
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use askama::Template;
+
+use crate::apps::{self, Apps};
+use crate::conntrack::{self, Flow, FlowTracker};
+use crate::dnslog::{DnsAnswers, LogTail};
+use crate::history::{self, HistoryFile, Stats, DAY, HOUR, OTHER};
+use crate::netdev::{self, IfCounters, Speed};
+use crate::rdns::{self, RdnsCache};
+
+/// Time between two samples.
+pub const SAMPLE_EVERY: Duration = Duration::from_secs(60);
+/// Rows in the "top" tables.
+const TOP: usize = 10;
+/// Websites listed per device on the main page.
+const TOP_SITES: usize = 5;
+
+/// Where the sampler reads from.
+#[derive(Debug, Clone)]
+pub struct TrafficConfig {
+    pub helper_socket: PathBuf,
+    pub leases_file: PathBuf,
+    pub query_log: PathBuf,
+    /// `<state_dir>/history`.
+    pub history_dir: PathBuf,
+    pub wan_if: Option<String>,
+    pub lan_if: Option<String>,
+    pub apps_file: PathBuf,
+}
+
+impl Default for TrafficConfig {
+    fn default() -> Self {
+        TrafficConfig {
+            helper_socket: PathBuf::from(crate::rules::DEFAULT_HELPER_SOCKET),
+            leases_file: PathBuf::from(crate::devices::DEFAULT_LEASES_FILE),
+            query_log: PathBuf::from(crate::devices::DEFAULT_QUERY_LOG),
+            history_dir: PathBuf::from("/var/lib/pfarm/history"),
+            wan_if: None,
+            lan_if: None,
+            apps_file: PathBuf::from(apps::DEFAULT_OVERRIDE),
+        }
+    }
+}
+
+/// The router's own addresses, and the IPv6 prefixes of its LAN side.
+#[derive(Debug, Default, Clone)]
+pub struct LocalInfo {
+    pub addrs: HashSet<IpAddr>,
+    pub v6_prefixes: Vec<(Ipv6Addr, u8)>,
+}
+
+/// Local IPv4 addresses from /proc/net/fib_trie: a `|-- <addr>` line followed by
+/// `/32 host LOCAL`.
+pub fn parse_fib_trie(text: &str) -> HashSet<IpAddr> {
+    let mut out = HashSet::new();
+    let mut last: Option<IpAddr> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(a) = t.strip_prefix("|-- ") {
+            last = a.trim().parse().ok();
+        } else if t.starts_with("/32 host LOCAL") {
+            if let Some(a) = last {
+                out.insert(a);
+            }
+        }
+    }
+    out
+}
+
+/// /proc/net/if_inet6: `address ifindex prefixlen scope flags name`. Every address is local;
+/// global ones (scope 00) on interfaces other than `lo` and `wan_if` give LAN prefixes.
+pub fn parse_if_inet6(text: &str, wan_if: Option<&str>) -> LocalInfo {
+    let mut info = LocalInfo::default();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 6 || f[0].len() != 32 {
+            continue;
+        }
+        let (Ok(bits), Ok(plen), Ok(scope)) = (
+            u128::from_str_radix(f[0], 16),
+            u8::from_str_radix(f[2], 16),
+            u8::from_str_radix(f[3], 16),
+        ) else {
+            continue;
+        };
+        let addr = Ipv6Addr::from(bits);
+        info.addrs.insert(IpAddr::V6(addr));
+        if scope == 0 && f[5] != "lo" && Some(f[5]) != wan_if && plen <= 128 {
+            info.v6_prefixes.push((addr, plen));
+        }
+    }
+    info
+}
+
+fn in_prefix(ip: &Ipv6Addr, net: &Ipv6Addr, len: u8) -> bool {
+    let mask = if len == 0 {
+        0
+    } else {
+        u128::MAX << (128 - u32::from(len.min(128)))
+    };
+    u128::from(*ip) & mask == u128::from(*net) & mask
+}
+
+fn is_private(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.is_private() || a.is_link_local(),
+        IpAddr::V6(a) => {
+            let s = a.segments()[0];
+            s & 0xfe00 == 0xfc00 || s & 0xffc0 == 0xfe80
+        }
+    }
+}
+
+/// One sample's raw inputs. None (or Err) means unavailable.
+#[derive(Debug, Default)]
+pub struct SampleInput {
+    pub conntrack: Option<Result<String, String>>,
+    pub leases: Option<Vec<crate::devices::Lease>>,
+    pub netdev: Option<Vec<IfCounters>>,
+    pub local: Option<LocalInfo>,
+}
+
+/// Reverse lookup answers: a name, or None when the address has none.
+pub type Lookups = Vec<(IpAddr, Option<String>)>;
+
+/// Work left after the first half of a sample: counted flows and addresses to look up.
+pub struct Pending {
+    now: u64,
+    counted: Vec<(Flow, u64, u64)>,
+    /// False for a sample that only set the starting point or had no conntrack answer.
+    counts: bool,
+    pub ask: Vec<IpAddr>,
+}
+
+/// What the last sample found, for the page's notes.
+#[derive(Debug, Default)]
+struct Status {
+    /// Samples that counted bytes (the first one only sets the starting point).
+    counted: u64,
+    primed: bool,
+    accounting_off: bool,
+    helper_error: Option<String>,
+    log_error: bool,
+    local_known: bool,
+    history_error: Option<String>,
+}
+
+/// All counting state. Pure: inputs are passed in, time too.
+pub struct Core {
+    apps: Apps,
+    apps_note: Option<String>,
+    wan_if: Option<String>,
+    lan_if: Option<String>,
+    tracker: FlowTracker,
+    tail: LogTail,
+    dns: DnsAnswers,
+    rdns: RdnsCache,
+    pub stats: Stats,
+    history: HistoryFile,
+    last_netdev: Option<Vec<IfCounters>>,
+    status: Status,
+}
+
+impl Core {
+    pub fn new(cfg: &TrafficConfig) -> Core {
+        let (apps, apps_note) = Apps::load(&cfg.apps_file);
+        let tail = match std::fs::metadata(&cfg.query_log) {
+            Ok(m) => LogTail::near_end(m.len(), crate::devices::file_ident(&m)),
+            Err(_) => LogTail::default(),
+        };
+        Core {
+            apps,
+            apps_note,
+            wan_if: cfg.wan_if.clone(),
+            lan_if: cfg.lan_if.clone(),
+            tracker: FlowTracker::default(),
+            tail,
+            dns: DnsAnswers::default(),
+            rdns: RdnsCache::default(),
+            stats: Stats::default(),
+            history: HistoryFile::new(cfg.history_dir.clone()),
+            last_netdev: None,
+            status: Status::default(),
+        }
+    }
+
+    /// Reads new lines of the query log.
+    pub fn feed_log<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        src: &mut R,
+        len: u64,
+        ident: Option<u64>,
+    ) -> std::io::Result<()> {
+        let dns = &mut self.dns;
+        self.tail.advance(src, len, ident, &mut |l| dns.line(l))
+    }
+
+    /// First half of a sample: names, WAN and LAN bytes, outside DNS, and each flow's growth.
+    /// Returns the addresses that need a reverse lookup (at most `rdns::MAX_PER_SAMPLE`).
+    pub fn prepare(&mut self, now: u64, input: SampleInput) -> Pending {
+        let mut pending = Pending {
+            now,
+            counted: Vec::new(),
+            counts: false,
+            ask: Vec::new(),
+        };
+        let leased: HashSet<IpAddr> = match &input.leases {
+            Some(leases) => {
+                for l in leases {
+                    self.stats.set_name(l.ip, l.name.clone());
+                }
+                leases.iter().map(|l| l.ip).collect()
+            }
+            None => HashSet::new(),
+        };
+        if let Some(now_dev) = input.netdev {
+            if let Some(before) = &self.last_netdev {
+                for (name, ring) in [
+                    (&self.wan_if, &mut self.stats.wan),
+                    (&self.lan_if, &mut self.stats.lan),
+                ] {
+                    let Some(name) = name else { continue };
+                    let a = now_dev.iter().find(|c| &c.name == name);
+                    let b = before.iter().find(|c| &c.name == name);
+                    if let (Some(a), Some(b)) = (a, b) {
+                        ring.add(now, netdev::grew(a.rx, b.rx), netdev::grew(a.tx, b.tx));
+                    }
+                }
+            }
+            self.last_netdev = Some(now_dev);
+        }
+        let text = match input.conntrack {
+            Some(Ok(text)) => {
+                self.status.helper_error = None;
+                text
+            }
+            Some(Err(e)) => {
+                self.status.helper_error = Some(e);
+                return pending;
+            }
+            None => {
+                self.status.helper_error = Some("unavailable".to_string());
+                return pending;
+            }
+        };
+        let flows = conntrack::parse(&text);
+        self.status.accounting_off = conntrack::accounting_off(&flows);
+        self.status.local_known = input.local.is_some();
+        let local = input.local.unwrap_or_default();
+        let is_local = |ip: &IpAddr| local.addrs.contains(ip);
+        let is_device = |ip: &IpAddr| {
+            if is_local(ip) {
+                return false;
+            }
+            leased.contains(ip)
+                || is_private(ip)
+                || match ip {
+                    IpAddr::V6(a) => local.v6_prefixes.iter().any(|(n, l)| in_prefix(a, n, *l)),
+                    IpAddr::V4(_) => false,
+                }
+        };
+        for f in &flows {
+            if !is_device(&f.src) {
+                continue;
+            }
+            let dns_port = matches!(f.dport, Some(53 | 853));
+            let outside = (dns_port && self.status.local_known && !is_local(&f.dst))
+                || self.apps.is_doh_resolver(&f.dst);
+            if outside {
+                self.stats.mark_outside_dns(f.src, now, f.dst);
+            }
+        }
+        let growth = self.tracker.growth(&flows);
+        if !self.status.primed {
+            // The first sample only sets the starting point of every flow.
+            self.status.primed = true;
+            return pending;
+        }
+        pending.counts = true;
+        let mut unknown: HashMap<IpAddr, u64> = HashMap::new();
+        for (f, up, down) in growth {
+            if !is_device(&f.src) || is_local(&f.dst) {
+                continue;
+            }
+            if self.dns.lookup(&f.dst).is_none() && self.rdns.get(&f.dst).is_none() {
+                *unknown.entry(f.dst).or_default() += up + down;
+            }
+            pending.counted.push((f.clone(), up, down));
+        }
+        let mut ask: Vec<(IpAddr, u64)> = unknown.into_iter().collect();
+        ask.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        pending.ask = ask
+            .into_iter()
+            .take(rdns::MAX_PER_SAMPLE)
+            .map(|(ip, _)| ip)
+            .collect();
+        pending
+    }
+
+    /// Second half: stores the reverse lookups and counts every flow under its domain, app and
+    /// category, then keeps the history (pruning and the hourly file).
+    pub fn finish(&mut self, pending: Pending, answers: Lookups) {
+        let now = pending.now;
+        for (ip, name) in answers {
+            self.rdns.insert(ip, name);
+        }
+        for (f, up, down) in &pending.counted {
+            let name = self
+                .dns
+                .lookup(&f.dst)
+                .or_else(|| self.rdns.get(&f.dst).flatten());
+            let (app, category) = name
+                .and_then(|n| self.apps.classify(n))
+                .unwrap_or_else(|| apps::port_type(f.proto, f.dport));
+            let domain = name.map_or_else(|| f.dst.to_string(), str::to_string);
+            self.stats
+                .record(now, f.src, &domain, app, category, *down, *up);
+        }
+        if pending.counts {
+            self.status.counted += 1;
+        }
+        self.stats.prune(now);
+        self.status.history_error = self.history.tick(&self.stats, now).err();
+    }
+
+    /// A whole sample with `lookup` doing the reverse lookups (tests pass a fake).
+    #[cfg(test)]
+    pub fn sample(
+        &mut self,
+        now: u64,
+        input: SampleInput,
+        lookup: &mut dyn FnMut(&[IpAddr]) -> Lookups,
+    ) {
+        let pending = self.prepare(now, input);
+        let answers = if pending.ask.is_empty() {
+            Vec::new()
+        } else {
+            lookup(&pending.ask)
+        };
+        self.finish(pending, answers);
+    }
+}
+
+/// Shared by the sampler and the page handler.
+#[derive(Clone)]
+pub struct Traffic(Arc<Inner>);
+
+struct Inner {
+    cfg: TrafficConfig,
+    core: Mutex<Core>,
+    speed: Mutex<Speed>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(unix)]
+fn read_proc(path: &str) -> Option<String> {
+    crate::devices::read_small(std::path::Path::new(path)).ok()
+}
+
+#[cfg(not(unix))]
+fn read_proc(_path: &str) -> Option<String> {
+    None
+}
+
+impl Traffic {
+    pub fn new(cfg: TrafficConfig) -> Traffic {
+        let core = Core::new(&cfg);
+        Traffic(Arc::new(Inner {
+            cfg,
+            core: Mutex::new(core),
+            speed: Mutex::new(Speed::default()),
+        }))
+    }
+
+    fn core(&self) -> MutexGuard<'_, Core> {
+        self.0.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `f` on the counting state (tests seed it this way).
+    #[cfg(test)]
+    pub fn with_core<T>(&self, f: impl FnOnce(&mut Core) -> T) -> T {
+        f(&mut self.core())
+    }
+
+    fn read_local(&self) -> Option<LocalInfo> {
+        let v4 = parse_fib_trie(&read_proc("/proc/net/fib_trie")?);
+        let mut info = parse_if_inet6(
+            &read_proc("/proc/net/if_inet6").unwrap_or_default(),
+            self.0.cfg.wan_if.as_deref(),
+        );
+        info.addrs.extend(v4);
+        Some(info)
+    }
+
+    /// One sample (blocking: the helper call takes up to 5 s, reverse lookups up to 1 s).
+    /// The counting state is locked only while counting, not while waiting.
+    pub fn sample_now(&self) {
+        let cfg = &self.0.cfg;
+        let input = SampleInput {
+            conntrack: Some(crate::helper_client::request(
+                &cfg.helper_socket,
+                "conntrack",
+            )),
+            leases: crate::devices::read_small(&cfg.leases_file)
+                .ok()
+                .map(|t| crate::devices::parse_leases(&t)),
+            netdev: read_proc("/proc/net/dev").map(|t| netdev::parse(&t)),
+            local: self.read_local(),
+        };
+        let pending = {
+            let mut core = self.core();
+            let fed = File::open(&cfg.query_log).and_then(|mut f| {
+                let meta = f.metadata()?;
+                core.feed_log(&mut f, meta.len(), crate::devices::file_ident(&meta))
+            });
+            core.status.log_error = fed.is_err();
+            core.prepare(now_secs(), input)
+        };
+        let answers = match rdns::RESOLVER.parse::<SocketAddr>() {
+            Ok(r) if !pending.ask.is_empty() => rdns::resolve(r, &pending.ask, rdns::TIMEOUT),
+            _ => Vec::new(),
+        };
+        self.core().finish(pending, answers);
+    }
+
+    /// The page (blocking: reads /proc/net/dev for the speed).
+    pub fn page(&self, device: Option<IpAddr>) -> TrafficPage {
+        let reading = read_proc("/proc/net/dev").map(|t| netdev::parse(&t));
+        self.page_with(now_secs(), Instant::now(), reading, device)
+    }
+
+    /// The page from a given interface reading and time.
+    pub fn page_with(
+        &self,
+        now: u64,
+        at: Instant,
+        reading: Option<Vec<IfCounters>>,
+        device: Option<IpAddr>,
+    ) -> TrafficPage {
+        let cfg = &self.0.cfg;
+        let mut notes = Vec::new();
+        let speed = match reading {
+            Some(r) => self
+                .0
+                .speed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .update(at, r, cfg.wan_if.as_deref(), cfg.lan_if.as_deref())
+                .into_iter()
+                .map(|r| SpeedRow {
+                    label: if r.label.is_empty() {
+                        r.name.clone()
+                    } else {
+                        format!("{} ({})", r.label, r.name)
+                    },
+                    in_text: bits(r.in_bps),
+                    out_text: bits(r.out_bps),
+                    in_bps: r.in_bps as u64,
+                    out_bps: r.out_bps as u64,
+                    max: 0,
+                })
+                .collect(),
+            None => {
+                notes.push("Interface counters are unavailable.".to_string());
+                Vec::new()
+            }
+        };
+        let speed = with_speed_max(speed);
+        let core = self.core();
+        let st = &core.status;
+        if let Some(e) = &st.helper_error {
+            notes.push(format!("Connection data is unavailable ({e})."));
+        }
+        if st.log_error {
+            notes.push(
+                "The DNS query log is unavailable, so destinations show by address.".to_string(),
+            );
+        }
+        if st.primed && !st.local_known {
+            notes.push(
+                "The router's own addresses are unavailable, so DNS to other servers on port 53 \
+                 or 853 cannot be detected."
+                    .to_string(),
+            );
+        }
+        if let Some(n) = &core.apps_note {
+            notes.push(n.clone());
+        }
+        if let Some(e) = &st.history_error {
+            notes.push(format!("History: {e}."));
+        }
+        let outside = outside_rows(&core.stats, now);
+        let collecting = st.counted == 0;
+        let accounting_off = st.accounting_off;
+        let show = !collecting && !accounting_off;
+        let links_configured = cfg.wan_if.is_some() || cfg.lan_if.is_some();
+        let device_view = match device {
+            Some(ip) if show => Some(device_view(&core.stats, now, ip)),
+            _ => None,
+        };
+        let windows = if show && device_view.is_none() {
+            [("Last hour", HOUR), ("Last 24 hours", DAY)]
+                .into_iter()
+                .map(|(title, span)| window(&core.stats, now, title, span, links_configured))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        TrafficPage {
+            notes,
+            speed,
+            collecting,
+            accounting_off,
+            links_configured,
+            outside,
+            windows,
+            device: device_view,
+        }
+    }
+}
+
+/// Runs `f` (blocking) every `period` on the current runtime, the first time at once.
+pub async fn every(period: Duration, f: impl Fn() + Send + Sync + Clone + 'static) {
+    let mut tick = tokio::time::interval(period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let f = f.clone();
+        let _ = tokio::task::spawn_blocking(f).await;
+    }
+}
+
+/// The one background sampler: every 60 s.
+pub async fn run_sampler(traffic: Traffic) {
+    every(SAMPLE_EVERY, move || traffic.sample_now()).await;
+}
+
+/// The `device` query parameter (`/traffic?device=192.0.2.10`), if it is an address.
+pub fn device_param(query: Option<&str>) -> Option<IpAddr> {
+    query?
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("device="))
+        .map(|v| v.replace("%3A", ":").replace("%3a", ":"))
+        .and_then(|v| v.parse().ok())
+}
+
+/// `1.2 MB` style, decimal units.
+pub fn bytes(n: u64) -> String {
+    if n < 1000 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64;
+    for unit in ["kB", "MB", "GB", "TB"] {
+        v /= 1000.0;
+        if v < 1000.0 {
+            return format!("{v:.1} {unit}");
+        }
+    }
+    format!("{:.1} PB", v / 1000.0)
+}
+
+/// `12.3 Mbit/s` style.
+pub fn bits(bps: f64) -> String {
+    if bps < 1000.0 {
+        return format!("{} bit/s", bps.round() as u64);
+    }
+    let mut v = bps;
+    for unit in ["kbit/s", "Mbit/s", "Gbit/s"] {
+        v /= 1000.0;
+        if v < 1000.0 {
+            return format!("{v:.1} {unit}");
+        }
+    }
+    format!("{:.1} Tbit/s", v / 1000.0)
+}
+
+pub struct SpeedRow {
+    pub label: String,
+    pub in_text: String,
+    pub out_text: String,
+    pub in_bps: u64,
+    pub out_bps: u64,
+    pub max: u64,
+}
+
+fn with_speed_max(mut rows: Vec<SpeedRow>) -> Vec<SpeedRow> {
+    let max = rows
+        .iter()
+        .map(|r| r.in_bps.max(r.out_bps))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    rows.iter_mut().for_each(|r| r.max = max);
+    rows
+}
+
+/// One table row: a label (maybe a link), a detail column, bytes down and up, and a bar.
+pub struct Row {
+    pub label: String,
+    pub detail: String,
+    pub link: String,
+    pub down: String,
+    pub up: String,
+    pub value: u64,
+    pub max: u64,
+    pub flag: String,
+}
+
+struct Item {
+    label: String,
+    detail: String,
+    link: String,
+    t: [u64; 2],
+    flag: String,
+}
+
+fn item(label: String, detail: String, t: [u64; 2]) -> Item {
+    Item {
+        label,
+        detail,
+        link: String::new(),
+        t,
+        flag: String::new(),
+    }
+}
+
+fn rows(items: Vec<Item>) -> Vec<Row> {
+    let max = items
+        .iter()
+        .map(|i| history::total(i.t))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    items
+        .into_iter()
+        .map(|i| Row {
+            label: i.label,
+            detail: i.detail,
+            link: i.link,
+            down: bytes(i.t[0]),
+            up: bytes(i.t[1]),
+            value: history::total(i.t),
+            max,
+            flag: i.flag,
+        })
+        .collect()
+}
+
+pub struct Sites {
+    pub name: String,
+    pub ip: String,
+    pub link: String,
+    pub rows: Vec<Row>,
+}
+
+pub struct Window {
+    pub title: &'static str,
+    /// WAN and LAN: down is "in", up is "out".
+    pub links: Vec<Row>,
+    pub devices: Vec<Row>,
+    pub categories: Vec<Row>,
+    pub apps: Vec<Row>,
+    pub domains: Vec<Row>,
+    pub sites: Vec<Sites>,
+}
+
+pub struct DeviceWindow {
+    pub title: &'static str,
+    pub domains: Vec<Row>,
+    pub apps: Vec<Row>,
+    pub categories: Vec<Row>,
+}
+
+pub struct DeviceView {
+    pub name: String,
+    pub ip: String,
+    pub outside: String,
+    pub windows: Vec<DeviceWindow>,
+}
+
+#[derive(Template)]
+#[template(path = "traffic.html")]
+pub struct TrafficPage {
+    pub notes: Vec<String>,
+    pub speed: Vec<SpeedRow>,
+    pub collecting: bool,
+    pub accounting_off: bool,
+    pub links_configured: bool,
+    pub outside: Vec<Row>,
+    pub windows: Vec<Window>,
+    pub device: Option<DeviceView>,
+}
+
+fn device_link(ip: &IpAddr) -> String {
+    format!("/traffic?device={ip}")
+}
+
+fn device_name(stats: &Stats, ip: &IpAddr) -> String {
+    stats.name_of(ip).unwrap_or("-").to_string()
+}
+
+fn outside_flag(stats: &Stats, ip: &IpAddr, now: u64) -> String {
+    match stats.outside_dns(ip, now) {
+        Some(dst) => format!("uses outside DNS ({dst})"),
+        None => String::new(),
+    }
+}
+
+fn outside_rows(stats: &Stats, now: u64) -> Vec<Row> {
+    let mut ips: Vec<&IpAddr> = stats
+        .info
+        .keys()
+        .filter(|ip| stats.outside_dns(ip, now).is_some())
+        .collect();
+    ips.sort();
+    rows(
+        ips.into_iter()
+            .map(|ip| Item {
+                link: device_link(ip),
+                flag: outside_flag(stats, ip, now),
+                ..item(device_name(stats, ip), ip.to_string(), [0, 0])
+            })
+            .collect(),
+    )
+}
+
+/// Domain totals of one device (or all devices), with their app and category.
+fn domain_totals<'a>(
+    stats: &'a Stats,
+    now: u64,
+    span: u64,
+    device: Option<&IpAddr>,
+) -> Vec<(&'a str, &'a str, &'a str, [u64; 2])> {
+    let mut agg: HashMap<&str, (&str, &str, [u64; 2])> = HashMap::new();
+    for ((ip, domain), e) in &stats.domains {
+        if device.is_some_and(|d| d != ip) {
+            continue;
+        }
+        let t = e.sum(now, span);
+        if history::total(t) == 0 {
+            continue;
+        }
+        let a = agg
+            .entry(domain.as_str())
+            .or_insert((e.app.as_str(), e.category.as_str(), [0, 0]));
+        a.2[0] += t[0];
+        a.2[1] += t[1];
+    }
+    let mut out: Vec<_> = agg.into_iter().map(|(d, (a, c, t))| (d, a, c, t)).collect();
+    out.sort_by(|a, b| {
+        history::total(b.3)
+            .cmp(&history::total(a.3))
+            .then(a.0.cmp(b.0))
+    });
+    out
+}
+
+fn domain_rows(list: &[(&str, &str, &str, [u64; 2])], limit: usize) -> Vec<Row> {
+    rows(
+        list.iter()
+            .take(limit)
+            .map(|(d, a, c, t)| item(d.to_string(), format!("{a} ({c})"), *t))
+            .collect(),
+    )
+}
+
+fn window(stats: &Stats, now: u64, title: &'static str, span: u64, links: bool) -> Window {
+    let link_rows = if links {
+        rows(vec![
+            item("WAN".into(), String::new(), stats.wan.sum(now, span)),
+            item("LAN".into(), String::new(), stats.lan.sum(now, span)),
+        ])
+    } else {
+        Vec::new()
+    };
+    let top_devices = stats.devices.totals(now, span);
+    let devices = rows(
+        top_devices
+            .iter()
+            .take(TOP)
+            .map(|(k, t)| match k {
+                Some(ip) => Item {
+                    link: device_link(ip),
+                    flag: outside_flag(stats, ip, now),
+                    ..item(device_name(stats, ip), ip.to_string(), *t)
+                },
+                None => item(OTHER.into(), "more devices".into(), *t),
+            })
+            .collect(),
+    );
+    let categories = rows(
+        stats
+            .categories
+            .totals(now, span)
+            .into_iter()
+            .map(|(k, t)| {
+                item(
+                    k.map_or(OTHER, |c| c.as_str()).to_string(),
+                    String::new(),
+                    t,
+                )
+            })
+            .collect(),
+    );
+    let apps = rows(
+        stats
+            .apps
+            .totals(now, span)
+            .into_iter()
+            .take(TOP)
+            .map(|(k, t)| {
+                let (a, c) = k.map_or((OTHER, OTHER), |(a, c)| (a.as_str(), c.as_str()));
+                item(a.to_string(), c.to_string(), t)
+            })
+            .collect(),
+    );
+    let domains = domain_rows(&domain_totals(stats, now, span, None), TOP);
+    let sites = top_devices
+        .iter()
+        .filter_map(|(k, _)| *k)
+        .take(TOP)
+        .map(|ip| Sites {
+            name: device_name(stats, ip),
+            ip: ip.to_string(),
+            link: device_link(ip),
+            rows: domain_rows(&domain_totals(stats, now, span, Some(ip)), TOP_SITES),
+        })
+        .collect();
+    Window {
+        title,
+        links: link_rows,
+        devices,
+        categories,
+        apps,
+        domains,
+        sites,
+    }
+}
+
+fn device_view(stats: &Stats, now: u64, ip: IpAddr) -> DeviceView {
+    let windows = [("Last hour", HOUR), ("Last 24 hours", DAY)]
+        .into_iter()
+        .map(|(title, span)| {
+            let list = domain_totals(stats, now, span, Some(&ip));
+            let mut apps: HashMap<(&str, &str), [u64; 2]> = HashMap::new();
+            let mut cats: HashMap<&str, [u64; 2]> = HashMap::new();
+            for (_, a, c, t) in &list {
+                let x = apps.entry((a, c)).or_default();
+                x[0] += t[0];
+                x[1] += t[1];
+                let y = cats.entry(c).or_default();
+                y[0] += t[0];
+                y[1] += t[1];
+            }
+            let mut apps: Vec<_> = apps.into_iter().collect();
+            apps.sort_by(|a, b| {
+                history::total(b.1)
+                    .cmp(&history::total(a.1))
+                    .then(a.0.cmp(&b.0))
+            });
+            let mut cats: Vec<_> = cats.into_iter().collect();
+            cats.sort_by(|a, b| {
+                history::total(b.1)
+                    .cmp(&history::total(a.1))
+                    .then(a.0.cmp(b.0))
+            });
+            DeviceWindow {
+                title,
+                domains: domain_rows(&list, usize::MAX),
+                apps: rows(
+                    apps.into_iter()
+                        .map(|((a, c), t)| item(a.to_string(), c.to_string(), t))
+                        .collect(),
+                ),
+                categories: rows(
+                    cats.into_iter()
+                        .map(|(c, t)| item(c.to_string(), String::new(), t))
+                        .collect(),
+                ),
+            }
+        })
+        .collect();
+    DeviceView {
+        name: device_name(stats, &ip),
+        ip: ip.to_string(),
+        outside: outside_flag(stats, &ip, now),
+        windows,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::parse_leases;
+    use std::io::Cursor;
+
+    /// 2026-12-11 10:00:00 UTC.
+    const T0: u64 = 1_796_983_200;
+
+    const LEASES: &str = "\
+4102444800 00:00:5e:00:53:0a 192.0.2.10 host-a *
+4102444800 00:00:5e:00:53:0b 192.0.2.11 host-b *
+";
+
+    const LOG: &str = "\
+Dec 11 10:00:00 dnsmasq[1]: query[A] www.example.com from 192.0.2.10
+Dec 11 10:00:00 dnsmasq[1]: reply www.example.com is <CNAME>
+Dec 11 10:00:00 dnsmasq[1]: reply edge.cdn.example.net is 203.0.113.5
+Dec 11 10:00:01 dnsmasq[1]: query[A] rr1.googlevideo.com from 192.0.2.10
+Dec 11 10:00:01 dnsmasq[1]: reply rr1.googlevideo.com is 203.0.113.20
+Dec 11 10:00:02 dnsmasq[1]: query[AAAA] video.example.org from 2001:db8::a
+Dec 11 10:00:02 dnsmasq[1]: cached video.example.org is 2001:db8:ffff::50
+";
+
+    /// Conntrack at the second sample; the first sample has every byte count at 1.
+    fn conntrack(k: u64) -> String {
+        format!("\
+ipv4     2 tcp      6 431999 ESTABLISHED src=192.0.2.10 dst=203.0.113.5 sport=51000 dport=443 packets=10 bytes={a_up} src=203.0.113.5 dst=198.51.100.2 sport=443 dport=51000 packets=12 bytes={a_down} [ASSURED] mark=0 use=2
+ipv4     2 tcp      6 431999 ESTABLISHED src=192.0.2.10 dst=203.0.113.20 sport=51001 dport=443 packets=10 bytes={k} src=203.0.113.20 dst=198.51.100.2 sport=443 dport=51001 packets=12 bytes={y_down} [ASSURED] mark=0 use=2
+ipv4     2 udp      17 29 src=192.0.2.11 dst=198.51.100.53 sport=40000 dport=53 packets=1 bytes={k} src=198.51.100.53 dst=198.51.100.2 sport=53 dport=40000 packets=1 bytes={k} mark=0 use=2
+ipv4     2 udp      17 29 src=192.0.2.11 dst=203.0.113.77 sport=40001 dport=51820 packets=1 bytes={k} src=203.0.113.77 dst=198.51.100.2 sport=51820 dport=40001 packets=1 bytes={k} mark=0 use=2
+ipv4     2 tcp      6 100 ESTABLISHED src=192.0.2.11 dst=203.0.113.53 sport=40002 dport=443 packets=1 bytes={k} src=203.0.113.53 dst=198.51.100.2 sport=443 dport=40002 packets=1 bytes={k} mark=0 use=2
+ipv4     2 udp      17 29 src=192.0.2.10 dst=192.0.2.1 sport=40003 dport=53 packets=1 bytes={k} src=192.0.2.1 dst=192.0.2.10 sport=53 dport=40003 packets=1 bytes={k} mark=0 use=2
+ipv4     2 tcp      6 100 ESTABLISHED src=203.0.113.99 dst=198.51.100.2 sport=40004 dport=22 packets=1 bytes={k} src=198.51.100.2 dst=203.0.113.99 sport=22 dport=40004 packets=1 bytes={k} mark=0 use=2
+ipv4     2 tcp      6 100 ESTABLISHED src=192.0.2.12 dst=203.0.113.5 sport=40005 dport=443 packets=1 bytes={k} src=203.0.113.5 dst=192.0.2.12 sport=443 dport=40005 packets=1 bytes={k} mark=0 use=2
+ipv6     10 tcp      6 300 ESTABLISHED src=2001:0db8:0000:0000:0000:0000:0000:000a dst=2001:0db8:ffff:0000:0000:0000:0000:0050 sport=50000 dport=443 packets=3 bytes={k} src=2001:0db8:ffff:0000:0000:0000:0000:0050 dst=2001:0db8:0000:0000:0000:0000:0000:000a sport=443 dport=50000 packets=4 bytes={v_down} [ASSURED] mark=0 use=2
+",
+            a_up = k * 1200,
+            a_down = k * 15000,
+            y_down = k * 900_000,
+            v_down = k * 4000,
+        )
+    }
+
+    const FIB: &str = "\
+Main:
+  +-- 0.0.0.0/0 3 0 5
+     +-- 192.0.2.0/24 2 0 2
+        |-- 192.0.2.0
+           /24 link UNICAST
+        |-- 192.0.2.1
+           /32 host LOCAL
+     |-- 198.51.100.2
+        /32 host LOCAL
+Local:
+  +-- 127.0.0.0/8 2 0 2
+     |-- 127.0.0.1
+        /32 host LOCAL
+";
+
+    const INET6: &str = "\
+00000000000000000000000000000001 01 80 10 80 lo
+20010db8000000000000000000000001 03 40 00 80 br-lan
+fe800000000000000000000000000001 03 40 20 80 br-lan
+20010db8eeee00000000000000000002 02 40 00 80 eth0
+";
+
+    const DEV0: &str = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+  eth0: 1000000    1000    0    0    0     0          0         0   200000     500    0    0    0     0       0          0
+br-lan:  300000     800    0    0    0     0          0         0   900000     900    0    0    0     0       0          0
+";
+
+    fn dev1() -> String {
+        DEV0.replace("1000000 ", "9000000 ")
+            .replace("200000 ", "700000 ")
+    }
+
+    fn local() -> LocalInfo {
+        let mut l = parse_if_inet6(INET6, Some("eth0"));
+        l.addrs.extend(parse_fib_trie(FIB));
+        l
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        traffic: Traffic,
+        lookups: Vec<Vec<IpAddr>>,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let apps_file = dir.path().join("apps.toml");
+        std::fs::write(&apps_file, "doh_resolvers = [\"203.0.113.53\"]\n").unwrap();
+        let cfg = TrafficConfig {
+            helper_socket: dir.path().join("none.sock"),
+            leases_file: dir.path().join("leases"),
+            query_log: dir.path().join("pihole.log"),
+            history_dir: dir.path().join("history"),
+            wan_if: Some("eth0".into()),
+            lan_if: Some("br-lan".into()),
+            apps_file,
+        };
+        let traffic = Traffic::new(cfg);
+        let mut lookups = Vec::new();
+        traffic.with_core(|core| {
+            core.feed_log(
+                &mut Cursor::new(LOG.as_bytes().to_vec()),
+                LOG.len() as u64,
+                None,
+            )
+            .unwrap();
+            let mut fake = |ips: &[IpAddr]| {
+                lookups.push(ips.to_vec());
+                ips.iter()
+                    .map(|i| {
+                        let name =
+                            (*i == ip("198.51.100.53")).then(|| "resolver.example.net".to_string());
+                        (*i, name)
+                    })
+                    .collect()
+            };
+            for (k, t, dev) in [(1, T0, DEV0.to_string()), (2, T0 + 60, dev1())] {
+                core.sample(
+                    t,
+                    SampleInput {
+                        conntrack: Some(Ok(conntrack(k))),
+                        leases: Some(parse_leases(LEASES)),
+                        netdev: Some(netdev::parse(&dev)),
+                        local: Some(local()),
+                    },
+                    &mut fake,
+                );
+            }
+        });
+        Fixture {
+            _dir: dir,
+            traffic,
+            lookups,
+        }
+    }
+
+    #[test]
+    fn local_addresses_and_lan_prefixes() {
+        let l = local();
+        for a in [
+            "192.0.2.1",
+            "198.51.100.2",
+            "127.0.0.1",
+            "2001:db8::1",
+            "::1",
+        ] {
+            assert!(l.addrs.contains(&ip(a)), "{a}");
+        }
+        assert!(!l.addrs.contains(&ip("192.0.2.0")));
+        assert_eq!(l.v6_prefixes, vec![("2001:db8::1".parse().unwrap(), 64)]);
+        let IpAddr::V6(a) = ip("2001:db8::a") else {
+            panic!()
+        };
+        assert!(in_prefix(&a, &l.v6_prefixes[0].0, 64));
+        let IpAddr::V6(b) = ip("2001:db8:ffff::50") else {
+            panic!()
+        };
+        assert!(!in_prefix(&b, &l.v6_prefixes[0].0, 64));
+    }
+
+    #[test]
+    fn flows_are_attributed_to_devices_with_growth_only() {
+        let f = fixture();
+        f.traffic.with_core(|core| {
+            let s = &core.stats;
+            let now = T0 + 60;
+            let devices: HashMap<IpAddr, [u64; 2]> = s
+                .devices
+                .totals(now, HOUR)
+                .into_iter()
+                .map(|(k, t)| (*k.unwrap(), t))
+                .collect();
+            // host-a: growth from 1x to 2x of each counter; download = reply bytes.
+            // Flow to the router itself (DNS to 192.0.2.1) is not counted.
+            assert_eq!(devices[&ip("192.0.2.10")], [15000 + 900_000, 1200 + 1]);
+            // host-b: three flows, 1 byte each way of growth.
+            assert_eq!(devices[&ip("192.0.2.11")], [3, 3]);
+            // IPv6 device in the LAN prefix.
+            assert_eq!(devices[&ip("2001:db8::a")], [4000, 1]);
+            // Not devices: the WAN host, and an address that is neither leased nor private.
+            assert!(!devices.contains_key(&ip("203.0.113.99")));
+            assert!(!devices.contains_key(&ip("192.0.2.12")));
+            assert_eq!(devices.len(), 3);
+            assert_eq!(s.name_of(&ip("192.0.2.10")), Some("host-a"));
+            // WAN and LAN bytes from /proc/net/dev.
+            assert_eq!(s.wan.sum(now, HOUR), [8_000_000, 500_000]);
+            assert_eq!(s.lan.sum(now, HOUR), [0, 0]);
+        });
+    }
+
+    #[test]
+    fn every_flow_gets_an_app_and_category() {
+        let f = fixture();
+        f.traffic.with_core(|core| {
+            let now = T0 + 60;
+            let doms = domain_totals(&core.stats, now, HOUR, None);
+            let find = |d: &str| *doms.iter().find(|x| x.0 == d).unwrap();
+            // Through a CDN the domain is the name the device asked for.
+            assert_eq!(find("www.example.com").1, "Web");
+            assert_eq!(find("www.example.com").3, [15000, 1200]);
+            assert_eq!(find("rr1.googlevideo.com").1, "YouTube");
+            assert_eq!(find("rr1.googlevideo.com").2, "streaming");
+            assert_eq!(find("video.example.org").2, "web");
+            // No DNS answer: reverse lookup name, typed by port.
+            assert_eq!(find("resolver.example.net").1, "DNS");
+            // No DNS answer and no PTR: the bare address, typed by port.
+            assert_eq!(find("203.0.113.77").1, "VPN");
+            assert_eq!(find("203.0.113.77").2, "vpn");
+            assert_eq!(find("203.0.113.53").1, "Web");
+            let cats: HashSet<String> = core
+                .stats
+                .categories
+                .totals(now, HOUR)
+                .into_iter()
+                .map(|(k, _)| k.unwrap().clone())
+                .collect();
+            for c in ["web", "streaming", "dns", "vpn"] {
+                assert!(cats.contains(c), "{c}");
+            }
+        });
+        // Only addresses without a DNS answer were looked up, once (then cached).
+        assert_eq!(f.lookups.len(), 1);
+        let mut asked = f.lookups[0].clone();
+        asked.sort();
+        assert_eq!(
+            asked,
+            vec![ip("198.51.100.53"), ip("203.0.113.53"), ip("203.0.113.77")]
+        );
+    }
+
+    #[test]
+    fn outside_dns_is_marked() {
+        let f = fixture();
+        f.traffic.with_core(|core| {
+            let now = T0 + 60;
+            // host-b queried 198.51.100.53:53 and the DoH resolver 203.0.113.53.
+            assert!(core.stats.outside_dns(&ip("192.0.2.11"), now).is_some());
+            // host-a only asked the router.
+            assert_eq!(core.stats.outside_dns(&ip("192.0.2.10"), now), None);
+        });
+        // Without the router's addresses, port 53 cannot be judged; DoH still can.
+        let mut core = Core::new(&TrafficConfig {
+            apps_file: PathBuf::from("/nonexistent/apps.toml"),
+            history_dir: PathBuf::from("/nonexistent/history"),
+            ..TrafficConfig::default()
+        });
+        core.sample(
+            T0,
+            SampleInput {
+                conntrack: Some(Ok(conntrack(1))),
+                leases: Some(parse_leases(LEASES)),
+                ..SampleInput::default()
+            },
+            &mut |_| Vec::new(),
+        );
+        assert_eq!(core.stats.outside_dns(&ip("192.0.2.10"), T0), None);
+    }
+
+    #[test]
+    fn at_most_50_reverse_lookups_per_sample() {
+        let mut core = Core::new(&TrafficConfig {
+            apps_file: PathBuf::from("/nonexistent/apps.toml"),
+            history_dir: PathBuf::from("/nonexistent/history"),
+            ..TrafficConfig::default()
+        });
+        let lines = |k: u64| -> String {
+            (0..120u32)
+                .map(|i| format!("ipv4 2 tcp 6 100 ESTABLISHED src=192.0.2.10 dst=203.0.113.{} sport={} dport=443 bytes={} src=203.0.113.{} dst=198.51.100.2 sport=443 dport={} bytes={}\n", i % 250, 40000 + i, k, i % 250, 40000 + i, k * (i as u64 + 1)))
+                .collect()
+        };
+        let mut asked = Vec::new();
+        for (k, t) in [(1, T0), (2, T0 + 60)] {
+            core.sample(
+                t,
+                SampleInput {
+                    conntrack: Some(Ok(lines(k))),
+                    leases: Some(parse_leases(LEASES)),
+                    ..SampleInput::default()
+                },
+                &mut |ips| {
+                    asked.push(ips.len());
+                    ips.iter().map(|i| (*i, None)).collect()
+                },
+            );
+        }
+        assert_eq!(asked, vec![50]);
+    }
+
+    #[test]
+    fn page_says_collecting_then_shows_traffic() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        });
+        let html = t
+            .page_with(T0, Instant::now(), None, None)
+            .render()
+            .unwrap();
+        assert!(html.contains("collecting"));
+        assert!(html.contains("http-equiv=\"refresh\" content=\"5\""));
+        let f = fixture();
+        let start = Instant::now();
+        let p0 = f
+            .traffic
+            .page_with(T0 + 60, start, Some(netdev::parse(DEV0)), None);
+        assert!(p0.speed.is_empty());
+        let page = f.traffic.page_with(
+            T0 + 65,
+            start + Duration::from_secs(5),
+            Some(netdev::parse(&dev1())),
+            None,
+        );
+        assert!(!page.collecting);
+        let html = page.render().unwrap();
+        for text in [
+            "<h1>Traffic</h1>",
+            "WAN (eth0)",
+            "12.8 Mbit/s", // 8 MB in 5 s
+            "Last hour",
+            "Last 24 hours",
+            "host-a",
+            "192.0.2.10",
+            "href=\"/traffic?device=192.0.2.10\"",
+            "Traffic by category",
+            "streaming",
+            "YouTube",
+            "rr1.googlevideo.com",
+            "www.example.com",
+            "uses outside DNS (",
+            "<meter",
+            "915.0 kB",
+        ] {
+            assert!(html.contains(text), "missing {text}");
+        }
+        assert!(!html.to_lowercase().contains("<script"));
+        assert!(!html.contains("style="));
+    }
+
+    #[test]
+    fn device_page_lists_its_domains_apps_and_categories() {
+        let f = fixture();
+        let page = f
+            .traffic
+            .page_with(T0 + 60, Instant::now(), None, Some(ip("192.0.2.11")));
+        let d = page.device.as_ref().unwrap();
+        assert_eq!(d.name, "host-b");
+        assert!(d.outside.starts_with("uses outside DNS"));
+        let html = page.render().unwrap();
+        for text in [
+            "host-b",
+            "resolver.example.net",
+            "203.0.113.77",
+            "VPN",
+            "vpn",
+            "dns",
+            "Websites",
+        ] {
+            assert!(html.contains(text), "missing {text}");
+        }
+        assert!(!html.contains("rr1.googlevideo.com"));
+    }
+
+    #[test]
+    fn byte_counting_off_is_said_instead_of_zeros() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        });
+        let no_bytes = "ipv4 2 tcp 6 100 ESTABLISHED src=192.0.2.10 dst=203.0.113.5 sport=1 dport=443 src=203.0.113.5 dst=198.51.100.2 sport=443 dport=1 mark=0 use=2\n";
+        t.with_core(|core| {
+            for now in [T0, T0 + 60] {
+                core.sample(
+                    now,
+                    SampleInput {
+                        conntrack: Some(Ok(no_bytes.to_string())),
+                        ..SampleInput::default()
+                    },
+                    &mut |_| Vec::new(),
+                );
+            }
+        });
+        let page = t.page_with(T0 + 60, Instant::now(), None, None);
+        assert!(page.accounting_off);
+        assert!(page.windows.is_empty());
+        let html = page.render().unwrap();
+        assert!(html.contains("net.netfilter.nf_conntrack_acct=0"));
+        assert!(!html.contains("0 B"));
+    }
+
+    #[test]
+    fn helper_failure_is_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        });
+        t.with_core(|core| {
+            core.sample(
+                T0,
+                SampleInput {
+                    conntrack: Some(Err("helper: command failed".into())),
+                    ..SampleInput::default()
+                },
+                &mut |_| Vec::new(),
+            )
+        });
+        let html = t
+            .page_with(T0, Instant::now(), None, None)
+            .render()
+            .unwrap();
+        assert!(html.contains("Connection data is unavailable (helper: command failed)."));
+        assert!(html.contains("collecting"));
+    }
+
+    #[test]
+    fn page_with_many_devices_renders_quickly_and_memory_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        });
+        // 200 devices on 10.0.0.0/16 (private, so they count without leases), 30 domains each,
+        // with DNS answers for half the destinations.
+        let mut log = String::new();
+        for d in 0..3000u32 {
+            log.push_str(&format!(
+                "Dec 11 10:00:00 dnsmasq[1]: reply site{d}.example.com is 203.0.{}.{}\n",
+                d / 250,
+                d % 250
+            ));
+        }
+        let ct = |k: u64| -> String {
+            let mut s = String::new();
+            for dev in 0..200u32 {
+                for j in 0..30u32 {
+                    let d = (dev * 30 + j) % 6000;
+                    s.push_str(&format!(
+                        "ipv4 2 tcp 6 100 ESTABLISHED src=10.0.{}.{} dst=198.51.{}.{} sport={} dport=443 bytes={} src=198.51.{}.{} dst=198.51.100.2 sport=443 dport={} bytes={}\n",
+                        dev / 250, dev % 250 + 1, d / 250, d % 250, 1024 + j, k * 10, d / 250, d % 250, 1024 + j, k * 1000
+                    ));
+                }
+            }
+            s
+        };
+        t.with_core(|core| {
+            let log = log.replace("203.0.", "198.51.");
+            core.feed_log(
+                &mut Cursor::new(log.clone().into_bytes()),
+                log.len() as u64,
+                None,
+            )
+            .unwrap();
+            for (k, now) in [(1, T0), (2, T0 + 60), (3, T0 + 120)] {
+                core.sample(
+                    now,
+                    SampleInput {
+                        conntrack: Some(Ok(ct(k))),
+                        local: Some(local()),
+                        ..SampleInput::default()
+                    },
+                    &mut |ips| ips.iter().map(|i| (*i, None)).collect(),
+                );
+            }
+            let s = &core.stats;
+            assert_eq!(s.devices.len(), history::MAX_DEVICES);
+            assert!(s.devices.has_other());
+            assert!(s.apps.len() <= history::MAX_APPS);
+            assert!(s.domains.len() <= history::MAX_DOMAINS + 200);
+            for r in s
+                .devices
+                .rings()
+                .chain(s.apps.rings())
+                .chain(s.categories.rings())
+            {
+                assert_eq!(r.capacity(), history::DAY_MINUTES);
+            }
+            assert!(core.dns.len() <= crate::dnslog::MAX_ANSWERS);
+            assert!(core.rdns.len() <= rdns::MAX_CACHE);
+            assert!(core.tracker.len() <= conntrack::MAX_FLOWS);
+        });
+        let start = Instant::now();
+        let html = t
+            .page_with(T0 + 120, Instant::now(), None, None)
+            .render()
+            .unwrap();
+        let detail = t
+            .page_with(T0 + 120, Instant::now(), None, Some(ip("10.0.0.1")))
+            .render()
+            .unwrap();
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(300), "took {took:?}");
+        assert!(html.contains("href=\"/traffic?device=10.0."));
+        assert!(html.contains("more devices"));
+        assert!(detail.contains("10.0.0.1"));
+        assert!(detail.contains("Websites"));
+    }
+
+    #[test]
+    fn device_parameter() {
+        assert_eq!(
+            device_param(Some("device=192.0.2.10")),
+            Some(ip("192.0.2.10"))
+        );
+        assert_eq!(
+            device_param(Some("x=1&device=2001%3Adb8%3A%3Aa")),
+            Some(ip("2001:db8::a"))
+        );
+        assert_eq!(
+            device_param(Some("device=2001:db8::a")),
+            Some(ip("2001:db8::a"))
+        );
+        assert_eq!(device_param(Some("device=../etc")), None);
+        assert_eq!(device_param(Some("device=<b>")), None);
+        assert_eq!(device_param(None), None);
+    }
+
+    #[test]
+    fn units() {
+        assert_eq!(bytes(999), "999 B");
+        assert_eq!(bytes(1_500), "1.5 kB");
+        assert_eq!(bytes(2_000_000), "2.0 MB");
+        assert_eq!(bytes(3_210_000_000), "3.2 GB");
+        assert_eq!(bits(500.0), "500 bit/s");
+        assert_eq!(bits(12_800_000.0), "12.8 Mbit/s");
+        assert_eq!(bits(2.5e9), "2.5 Gbit/s");
+    }
+
+    #[tokio::test]
+    async fn sampler_runs_at_once_and_then_every_period() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = count.clone();
+        let run = every(Duration::from_millis(30), move || {
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(200), run).await;
+        let n = count.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(n >= 2, "ran {n} times");
+        assert_eq!(SAMPLE_EVERY, Duration::from_secs(60));
+    }
+}

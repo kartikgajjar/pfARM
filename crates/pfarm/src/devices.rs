@@ -285,7 +285,7 @@ impl LogCounter {
 }
 
 /// Reads at most `MAX_SMALL_FILE` bytes of a small OS file as text.
-fn read_small(path: &Path) -> std::io::Result<String> {
+pub(crate) fn read_small(path: &Path) -> std::io::Result<String> {
     let mut text = Vec::new();
     File::open(path)?
         .take(MAX_SMALL_FILE)
@@ -304,13 +304,13 @@ fn read_arp() -> std::io::Result<String> {
 }
 
 #[cfg(unix)]
-fn file_ident(meta: &std::fs::Metadata) -> Option<u64> {
+pub(crate) fn file_ident(meta: &std::fs::Metadata) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     Some(meta.ino())
 }
 
 #[cfg(not(unix))]
-fn file_ident(_meta: &std::fs::Metadata) -> Option<u64> {
+pub(crate) fn file_ident(_meta: &std::fs::Metadata) -> Option<u64> {
     None
 }
 

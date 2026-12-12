@@ -27,10 +27,21 @@ pub fn run(config: &Config) -> Result<(), String> {
     }
     let identity = crate::tls::load_or_create(&config.state_dir, &names)?;
     let tls = crate::tls::server_config(&identity)?;
-    let state = AppState::new(hash).with_devices(crate::devices::DevicesState::new(
-        config.leases_file.clone(),
-        config.query_log.clone(),
-    ));
+    let traffic = crate::traffic::Traffic::new(crate::traffic::TrafficConfig {
+        helper_socket: config.helper_socket.clone(),
+        leases_file: config.leases_file.clone(),
+        query_log: config.query_log.clone(),
+        history_dir: config.state_dir.join("history"),
+        wan_if: config.wan_if.clone(),
+        lan_if: config.lan_if.clone(),
+        apps_file: crate::apps::DEFAULT_OVERRIDE.into(),
+    });
+    let state = AppState::new(hash)
+        .with_devices(crate::devices::DevicesState::new(
+            config.leases_file.clone(),
+            config.query_log.clone(),
+        ))
+        .with_traffic(traffic.clone());
     state.set_helper_socket(&config.helper_socket);
     let app = web::router(state);
 
@@ -43,6 +54,8 @@ pub fn run(config: &Config) -> Result<(), String> {
             .await
             .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
         eprintln!("pfarm: serving https on {}", config.listen);
+        // The one background task: the Traffic sampler, every 60 s.
+        tokio::spawn(crate::traffic::run_sampler(traffic));
         accept_loop(listener, TlsAcceptor::from(tls), app).await
     })
 }
