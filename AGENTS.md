@@ -69,7 +69,8 @@ its own pull request.
 
 `tools/` factory scripts (Python stdlib), `tools/agents` and `tools/skills` sources (generated into
 `.claude/`), `config/` profile and risk paths, `docs/` decisions, engineering, features, security, PRD records.
-Rust code arrives with PF-1 (workspace at the repo root).
+The Rust workspace is at the repo root: `crates/pfarm` (console and CLI), `crates/pfarm-classify`,
+`crates/pfarm-helper`; `packaging/` holds the cross-build.
 
 ## Limits
 

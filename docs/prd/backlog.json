@@ -67,8 +67,8 @@
           "model": "standard",
           "where": "lane",
           "bar": [
-            "C:/Program Files/Git/health shows uptime, load average, CPU use (from two /proc/stat samples taken 200 ms apart within the request), memory total/used/available from /proc/meminfo, every thermal zone temperature in °C, and the root filesystem size and free space.",
-            "C:/Program Files/Git/health shows each network interface from /sys/class/net (operstate, rx/tx bytes, rx/tx errors and drops), skipping lo.",
+            "/health shows uptime, load average, CPU use (from two /proc/stat samples taken 200 ms apart within the request), memory total/used/available from /proc/meminfo, every thermal zone temperature in °C, and the root filesystem size and free space.",
+            "/health shows each network interface from /sys/class/net (operstate, rx/tx bytes, rx/tx errors and drops), skipping lo.",
             "/health shows eMMC wear from /sys/block/mmcblk*/device/life_time and pre_eol_info when present, or \"not reported\".",
             "/health shows the state of the nftables and pihole-FTL systemd units via `systemctl is-active` (active, inactive, failed or unknown), with no privilege.",
             "Each parser is a pure function with unit tests on fixture text, including a missing or malformed file giving \"unavailable\" instead of a panic or a 500.",
