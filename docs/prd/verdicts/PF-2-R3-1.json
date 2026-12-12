@@ -1,0 +1,88 @@
+{
+  "item": "PF-2",
+  "row": "R3",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "93ad49f68d9b5f443cdc8b38516f3cb233ce74f66ec560a5950e44a28c71d8a1",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm-classify/src/dissect/bittorrent.rs": "67ddb1513bafd8b1549f58ef4cc2ff5af2fb8b86",
+    "crates/pfarm-classify/src/dissect/dhcp.rs": "5bf5078e63d31b5a33c3609740824fdd83298809",
+    "crates/pfarm-classify/src/dissect/ipsec.rs": "b80d9a0cc89fe99d9b7f6081f2d627f77f2cc379",
+    "crates/pfarm-classify/src/dissect/mdns.rs": "83d2f6db4db16eeae15f8bb7463409a2fc88c828",
+    "crates/pfarm-classify/src/dissect/mod.rs": "0c3efa46f369876b57cf890ce1ee0dfa973a1cb3",
+    "crates/pfarm-classify/src/dissect/mqtt.rs": "95e48962bc84a5944223e4e6e05b7237b23644d3",
+    "crates/pfarm-classify/src/dissect/rdp.rs": "8f836860ff6b502a0052e25331a6265d0968f798",
+    "crates/pfarm-classify/src/dissect/rtp.rs": "a92ab5bc7f3268808798dfc0fd6ccd3244daa20f",
+    "crates/pfarm-classify/src/dissect/smb.rs": "72b1fff3b24a67660cbfd1e8190bd837c5ef7320",
+    "crates/pfarm-classify/src/dissect/ssdp.rs": "bdfb96f90f7fd7fd01e9cc743123ddc6a05d947e",
+    "crates/pfarm-classify/src/dissect/stun.rs": "177bd1af604d8a4a78fd708e417f4c18339ca248",
+    "crates/pfarm-classify/src/engine.rs": "cea62bbed9b7097fabf016ed6e3e409dfcb59511",
+    "crates/pfarm-classify/src/fixtures.rs": "d2c4ffad4be2f7421d989ddfe87981503d3d2dcf",
+    "crates/pfarm-classify/src/lib.rs": "5b3aa1be6e21332233c130bfc6b43772b3456480",
+    "crates/pfarm-classify/src/no_panic.rs": "148124cc75c08fdf9b4756e11f263e17facbab45",
+    "crates/pfarm-classify/src/protocols.toml": "a32ff942c033f261145f16726aed89d720d7571e",
+    "crates/pfarm-helper/src/capture.rs": "823c67367ca38dadeee15ff30d9f086715a2597c",
+    "crates/pfarm-helper/src/main.rs": "5ef375a4dcde003cbc9f29051edd009081df2cd3",
+    "crates/pfarm/src/traffic.rs": "a8520de867dcfc9feece5312ac271c6c2fcd6fdc"
+  },
+  "head": "fbf756d8776640fff4f8930fc98df4a471874939",
+  "checked": [
+    {
+      "bar": "Dissectors on the R2 engine detect IPsec/IKE, STUN and WebRTC, RTP, mDNS, SSDP, DHCP, BitTorrent, RDP, SMB, MQTT as specified",
+      "result": "met",
+      "evidence": "dissect/ipsec.rs is_ike + detect (port 500, 4500 behind NON_ESP marker), engine::by_ip_protocol for 50/51 used in traffic.rs protocol_of; stun.rs cookie 0x2112A442 + engine media wait -> WEBRTC (test stun_then_media_is_a_webrtc_call); rtp.rs header/follows, engine decides RTP on two headers, How::Shape guess for lone header (tests two_packets_of_one_stream_are_rtp, lone_or_unrelated_headers_are_a_guess_or_nothing); mdns.rs port 5353; ssdp.rs M-SEARCH/NOTIFY on 1900; dhcp.rs cookie at 236 between 67/68; bittorrent.rs handshake, uTP SYN, DHT; rdp.rs TPKT+X.224 CR; smb.rs NetBIOS len + FE/FF SMB; mqtt.rs CONNECT with MQTT name level 4/5. handshakes.rs:76,158 keeps FlowState per flow across capture answers (NAME_TTL 600 s), so the sampled RTP headers and the STUN-then-media wait work across answers."
+    },
+    {
+      "bar": "Each new protocol has an entry in the embedded protocol TOML and a positive test plus a near-miss negative test built from public specs",
+      "result": "met",
+      "evidence": "protocols.toml adds IPsec, STUN, WebRTC, RTP, mDNS, SSDP, DHCP, BitTorrent, RDP, SMB, MQTT; engine test asserts list.len()==21 and every dissector has an entry. Each new dissector module has a positive and a near_misses_are_not_* test; fixtures.rs cites the RFC/BEP/MS-* sections they follow."
+    },
+    {
+      "bar": "Kernel filter passes the first-packet signatures and drops bulk (RTP media after first packets, BitTorrent piece data, SMB reads); cBPF interpreter test shows both",
+      "result": "met",
+      "evidence": "capture.rs tests filter_passes_the_r3_first_packets (pass + drop lists incl. ESP, unsampled RTP, piece, SMB2 read req/resp), filter_drops_media_pieces_and_smb_reads_after_the_first_packets (10000 RTP packets -> 39..40 pass; 2000 pieces/uTP data/SMB reads dropped), filter_drops_bulk_udp, filter_passes_openvpn_resets_only_on_1194_or_in_the_plain_layout (R2 note fixed); the_largest_answer_fits_under_max_answer (6.15 MB < 8 MiB). All passed in proof."
+    },
+    {
+      "bar": "Protocols that never cross the router (mDNS, SSDP, DHCP between LAN devices) counted only when seen by the router itself, and the module says so",
+      "result": "met",
+      "evidence": "mdns.rs, ssdp.rs and dhcp.rs module docs and dissect/mod.rs doc say so. Counting comes from conntrack (traffic.rs), which sees only the router's own and forwarded flows. The capture filter drops them (design PF-2.md:46-47 D1), shown by the mdns/ssdp/dhcp drop cases in filter_passes_the_r3_first_packets."
+    },
+    {
+      "bar": "No input panics any new dissector: no_panic tests cover every new entry point with at least 10000 random and mutated payloads",
+      "result": "met",
+      "evidence": "no_panic.rs:13 RUNS=12000; dissectors_never_panic iterates all DISSECTORS (asserts n>=10000), covering every new detect(); r3_entry_points_never_panic covers is_ike, stun is_message/is_dtls/is_media, rtp header/follows, mdns/dhcp is_message, is_utp_syn/is_dht, a 100000-deep bencode input and by_ip_protocol for all 256 values; engine_never_panics feeds up to 24 payloads (past the STUN media wait). New seeds were added for each protocol."
+    },
+    {
+      "bar": "Fixtures use documentation addresses and example names only; no code from any LGPL or GPL classifier",
+      "result": "met",
+      "evidence": "Grep over crates/ for RFC1918, ULA and real MAC patterns finds only 00:00:5e:00:53:xx and 192.0.2.x. Fixtures use 192.0.2/198.51.100/203.0.113/2001:db8 plus the protocols' well-known multicast/broadcast addresses (224.0.0.251, ff02::fb, 239.255.255.250, 255.255.255.255), and names like example, printer.local, _ipp._tcp.local. The code is small spec-driven parsers with RFC/BEP/MS-* section citations and no copied tables."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/handshakes.rs",
+      "text": "Both directions of a flow feed one FlowState, and the engine keeps only the first RTP header. Calls carry a different SSRC per direction, so with MAX_PAYLOADS=4 the two-header proof can be missed when the sampled packets alternate directions; the flow then stays an RTP guess (How::Shape). The verdict is still correct, only less certain. A test with interleaved SSRCs, or keeping one header per direction, would tighten this."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/capture.rs",
+      "text": "MAX_PACKET stays at 1500. The R2 '8.19 MB' concern is answered by a test that measures a real full ring (6,146,048 bytes plus header, under 8 MiB). That fits the brief's 'or a test that the largest answer fits' option."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-classify/src/dissect/mdns.rs",
+      "text": "mDNS, SSDP and DHCP are never captured (design D1), so in production these dissectors only confirm port guesses in tests; on the live path they show as How::Port guesses. The module docs say this, but R4's page should not label them as payload detections."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-classify/src/dissect/stun.rs",
+      "text": "After a STUN yes the engine looks at up to 16 more payloads. The kernel filter does not pass DTLS, so on a real router what follows STUN is ICE consent checks and sampled RTP. That works, but is only shown with synthetic sequences in unit tests, not in the lab."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-2-R3-1",
+  "time": "2026-12-12T01:15:48-08:00"
+}
