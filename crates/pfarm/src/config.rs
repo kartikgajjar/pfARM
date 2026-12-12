@@ -20,6 +20,11 @@ pub struct Config {
     pub query_log: PathBuf,
     /// Unix socket of pfarm-helper.
     pub helper_socket: PathBuf,
+    /// WAN interface for the Traffic page (e.g. `eth0`). With neither `wan_if` nor `lan_if`
+    /// set, every interface except `lo` is listed.
+    pub wan_if: Option<String>,
+    /// LAN interface for the Traffic page (e.g. `br-lan`).
+    pub lan_if: Option<String>,
 }
 
 impl Default for Config {
@@ -31,6 +36,8 @@ impl Default for Config {
             leases_file: PathBuf::from(crate::devices::DEFAULT_LEASES_FILE),
             query_log: PathBuf::from(crate::devices::DEFAULT_QUERY_LOG),
             helper_socket: PathBuf::from(crate::rules::DEFAULT_HELPER_SOCKET),
+            wan_if: None,
+            lan_if: None,
         }
     }
 }
@@ -65,6 +72,18 @@ mod tests {
         let c = Config::parse("leases_file = \"/tmp/l\"\nquery_log = \"/tmp/q\"").unwrap();
         assert_eq!(c.leases_file, PathBuf::from("/tmp/l"));
         assert_eq!(c.query_log, PathBuf::from("/tmp/q"));
+    }
+
+    #[test]
+    fn interface_keys_are_optional() {
+        let old = "listen = \"192.0.2.1:9443\"\nstate_dir = \"/tmp/s\"\nhash_file = \"/tmp/h\"\n\
+                   leases_file = \"/tmp/l\"\nquery_log = \"/tmp/q\"\nhelper_socket = \"/tmp/sock\"\n";
+        let c = Config::parse(old).unwrap();
+        assert_eq!((c.wan_if, c.lan_if), (None, None));
+        let c = Config::parse("wan_if = \"eth0\"\nlan_if = \"br-lan\"\n").unwrap();
+        assert_eq!(c.wan_if.as_deref(), Some("eth0"));
+        assert_eq!(c.lan_if.as_deref(), Some("br-lan"));
+        assert!(Config::parse("wan = \"eth0\"").is_err());
     }
 
     #[test]

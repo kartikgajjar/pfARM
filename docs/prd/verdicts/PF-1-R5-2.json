@@ -1,0 +1,111 @@
+{
+  "item": "PF-1",
+  "row": "R5",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "2fb41b30d1b35ef7da8096e3e584ce44ceaa324d21539c1314d52055829c6098",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm-helper/src/main.rs": "07764e9d7e2b780ab268a301184cb6633939b0af",
+    "crates/pfarm/src/apps.rs": "e2b0b9a9eab9489bb4480e0ae8966ed43e7147e6",
+    "crates/pfarm/src/apps.toml": "379be41ccbc5d9204611e082477baa2e9f5fe39a",
+    "crates/pfarm/src/config.rs": "aa21c2a2eb60cf9fbb0d0f93efd0488b768335ce",
+    "crates/pfarm/src/conntrack.rs": "805a4e0fcf4955158513a8a55ea9c15ff9c77707",
+    "crates/pfarm/src/devices.rs": "c8983a31b9ccbf12530744c23d37f9ffdd466e72",
+    "crates/pfarm/src/dnslog.rs": "71fd48cbac6fe38ea8d2b4723ab2c1c7b2b43ff6",
+    "crates/pfarm/src/history.rs": "39c274e81f1ef82de3802d513bb25c2e036b040f",
+    "crates/pfarm/src/main.rs": "d5c882b81ff16b52d8a516c87e64a594649ea328",
+    "crates/pfarm/src/netdev.rs": "2b7e8b5917e402a032195b22f4c0e223f7b19670",
+    "crates/pfarm/src/rdns.rs": "89c4e3c10e9bbb04ff05f05c4efed272c230eb30",
+    "crates/pfarm/src/server.rs": "3507b861f3725e202081ff295dde72bced56b0a7",
+    "crates/pfarm/src/traffic.rs": "c02eaa4fc9a8bdfa94484292c9a32630820b7f32",
+    "crates/pfarm/src/web.rs": "1fb01c11fbd93bdf54ff5e24046e160d1fb3a624",
+    "crates/pfarm/static/style.css": "db3db4566d6043deb2c2219d91ac19cc9976ae6c",
+    "crates/pfarm/templates/base.html": "faf3a72d150d32444c7aaa7310f111867111e9c6",
+    "crates/pfarm/templates/traffic.html": "5127fe7aeefe85810a982f58e03122f67ac8e8c8"
+  },
+  "head": "b5ffa14c852ae60135580d4e7064a1bdba90e5ec",
+  "checked": [
+    {
+      "bar": "pfarm-helper answers `conntrack` by reading /proc/net/nf_conntrack (fixed path, capped at MAX_ANSWER), runs `/usr/sbin/conntrack -L -o extended` only when the file does not exist; no new request words; nothing from the client reaches a path or command; a test drives `answer` with fixture text",
+      "result": "met",
+      "evidence": "crates/pfarm-helper/src/main.rs: CONNTRACK_PROC const, conntrack_answer() falls back to the command only on ErrorKind::NotFound; Request::parse still accepts only \"ruleset\"/\"conntrack\" (main.rs:43-49); Request::command has fixed args (main.rs:52-57). Tests: conntrack_reads_the_fixed_proc_file (drives answer(Some(b\"conntrack\")) and asserts path /proc/net/nf_conntrack with limit MAX_ANSWER), conntrack_command_runs_only_when_the_file_is_missing, conntrack_file_is_capped, only_two_exact_words_parse. All pass in cargo test and linux_proof."
+    },
+    {
+      "bar": "Pure conntrack parser (procfs layout); lines without bytes= parse with no counts and /traffic says byte counting is off instead of zeros; placeholder fixtures",
+      "result": "met",
+      "evidence": "conntrack.rs parse_line/parse/accounting_off; tests parses_procfs_lines, lines_without_bytes_have_no_counts (192.0.2/198.51.100/203.0.113/2001:db8 only); traffic.html:27-28 shows the nf_conntrack_acct=0 message; test byte_counting_off_is_said_instead_of_zeros asserts the message, no windows and no \"0 B\"."
+    },
+    {
+      "bar": "Pure /proc/net/dev parser; WAN/LAN bps = difference of two samples over time; optional wan_if/lan_if, absent => all but lo; old configs load",
+      "result": "met",
+      "evidence": "netdev.rs parse/select/rates/Speed; tests speed_is_the_difference_over_time, without_config_every_interface_but_lo_is_listed, counter_reset_is_not_negative, speed_state_compares_readings_at_least_a_second_apart; config.rs Option<String> fields with test interface_keys_are_optional, which loads an old-style config."
+    },
+    {
+      "bar": "One background sampler (tokio interval, 60 s, no other task) asks the helper for conntrack, attributes each flow to its original-source LAN device (down = reply, up = original), growth only (new flows fully), names from the R4 leases parser",
+      "result": "met",
+      "evidence": "server.rs spawns only traffic::run_sampler; traffic.rs every() uses tokio::time::interval with SAMPLE_EVERY = 60 s and spawn_blocking for the sample; sample_now calls helper_client::request(..., \"conntrack\") and devices::parse_leases; FlowTracker::growth plus Core::prepare/finish pass (down, up) into Stats::record. Tests: only_growth_is_counted, flows_are_attributed_to_devices_with_growth_only, sampler_runs_at_once_and_then_every_period. The first sample only primes counters, which is documented on the page."
+    },
+    {
+      "bar": "Type of traffic: app and category per flow from DNS answers in the Pi-hole log (reply/cached, incremental chunks, map capped at 20000), embedded TOML suffix list overridable by /etc/pfarm/apps.toml, port-based fallback types",
+      "result": "met",
+      "evidence": "dnslog.rs LogTail (64 KiB chunks, 4 MiB budget) and DnsAnswers (MAX_ANSWERS = 20_000, two halves); apps.rs include_str!(apps.toml) with the DEFAULT_OVERRIDE /etc/pfarm/apps.toml merge, longest-suffix classify, and port_type covering 80/443 tcp, 443 udp, 53, 123, 22, 51820/1194/500/4500, 25/465/587/993, other. Tests: map_is_capped, read_is_incremental_across_cuts, domains_match_by_suffix_longest_first, override_file_adds_and_replaces, port_types, every_flow_gets_an_app_and_category."
+    },
+    {
+      "bar": "History: 1-minute rings for 24 h per device/app/category/WAN/LAN, caps 64 devices and 64 apps with the rest folded into other; hourly totals appended to <state_dir>/history/YYYY-MM-DD.jsonl; files older than 30 days deleted; temp dir and injected clock in tests",
+      "result": "met",
+      "evidence": "history.rs Ring::minutes (1440 slots), Series with cap and other ring, MAX_DEVICES = 64, MAX_APPS = 64, HistoryFile::tick writes at most once per hour, prune_files with KEEP_DAYS = 30; server.rs history_dir = state_dir.join(\"history\"). Tests: ring_keeps_24_hours_of_minutes, caps_hold_and_rest_folds_into_other, history_is_written_once_an_hour_and_old_files_go (tempfile, constant T0 clock)."
+    },
+    {
+      "bar": "/traffic behind login, meta refresh 5 s, speed now, then last hour and last 24 h: top devices (name, IP, down, up), categories, top apps, top domains, <meter> bars, no inline style, CSP unchanged, human units, collecting until the first sample, no <script",
+      "result": "met",
+      "evidence": "web.rs:309-319 handler checks has_session before anything else; traffic.html:13 meta refresh 5; windows with Top devices / Traffic by category / Top apps / Top websites; <meter> in the table macro; CSP const identical to main (web.rs:28). Tests: page_says_collecting_then_shows_traffic (asserts content, no <script, no style=), traffic_page_refreshes_and_takes_a_device (CSP header and meta tag), pages_need_a_session, no_template_or_served_file_contains_script."
+    },
+    {
+      "bar": "Website details: per device top domains with down and up for 1 h and 24 h on /traffic; /traffic?device=<ip> lists all its domains, apps and categories; domain is the asked name, including through a CDN",
+      "result": "met",
+      "evidence": "traffic.rs window() builds the sites list (TOP_SITES per device) and device_view() lists all domains, apps and categories; device_param only accepts a parsed IpAddr; dnslog.rs maps a CNAME chain to the first name. Tests: answers_map_addresses_to_the_asked_name, device_page_lists_its_domains_apps_and_categories, every_flow_gets_an_app_and_category (www.example.com through the CDN), device_parameter (rejects ../etc and <b>)."
+    },
+    {
+      "bar": "Other DNS: port 53/853 to a non-router address or to an embedded DoH resolver list marks the device \"uses outside DNS\"; destinations with no DNS answer get PTR lookups (at most 50 per sample, 1 s timeout, cached), else the bare address with the port type",
+      "result": "met",
+      "evidence": "traffic.rs Core::prepare outside check (dns_port && local_known && !is_local, or is_doh_resolver); apps.toml doh_resolvers; rdns.rs MAX_PER_SAMPLE = 50, TIMEOUT = 1 s shared deadline, RdnsCache bounded and caches failures. Tests: outside_dns_is_marked, at_most_50_reverse_lookups_per_sample (asked == [50]), resolver_on_loopback_answers_and_times_out, cache_is_bounded_and_keeps_failures; the bare 203.0.113.77 shows as VPN."
+    },
+    {
+      "bar": "Memory bounded (test checks ring capacity and caps after overfeeding); fixture page renders in under 300 ms; fmt, clippy -D warnings and test --all pass on the laptop",
+      "result": "met",
+      "evidence": "Tests every_map_is_bounded_with_10000_device_addresses, caps_hold_and_rest_folds_into_other, page_with_many_devices_renders_quickly_and_memory_stays_bounded (200 devices, ring capacity == DAY_MINUTES, took < 300 ms). Proof: cargo fmt --all --check exit 0; clippy -D warnings exit 0; cargo test --all exit 0 (111 + 8 passed); linux_proof exit 0 (2 binaries, 0 failed)."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/dnslog.rs",
+      "text": "The CNAME chain state is reset only by a line that is not an answer. Answers for a different query that follow a CNAME chain with no query/forwarded line between them (concurrent lookups whose log lines interleave) are labelled with the earlier chain's first name, and the IP answer's domain is never checked against the chain. Consider resetting the chain when an answer's domain is not the last CNAME target."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Outside-DNS detection uses the conntrack original destination. If the router later redirects LAN DNS (DNAT of port 53 to Pi-hole), intercepted queries would still be flagged as \"uses outside DNS\". This is fine for the router as it is today; worth handling when the redirect rule arrives."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/main.rs",
+      "text": "An 8 MiB conntrack answer is held briefly in both the helper and pfarm (String, then Vec<Flow> of up to 65536 flows plus the tracker map). On a large table this can approach the U20 budget of under 20 MB RSS for both processes together. No Bar line measures RSS; check it on the lab or the router after the deploy."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/traffic.html",
+      "text": "The \"Devices that use outside DNS\" table reuses the bytes table, so each row shows \"0 B\" down and up and an empty meter. This is cosmetic. The Bar has no human_look line for this row, so the layout has not had a visual check."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R5-2",
+  "time": "2026-12-11T23:11:30-08:00"
+}

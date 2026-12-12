@@ -2,8 +2,10 @@
 //! answers only two fixed requests. The request text never reaches a command line.
 //! pfArm comes with ABSOLUTELY NO WARRANTY.
 //!
-//! Protocol: the client sends `ruleset\n` or `conntrack\n`. The answer is the command output,
-//! or one line starting with `error: `. The connection is closed after the answer.
+//! Protocol: the client sends `ruleset\n` or `conntrack\n`. The answer is the output of
+//! `nft -j list ruleset`, or the text of /proc/net/nf_conntrack (the `conntrack` command only
+//! when that file does not exist), or one line starting with `error: `. The connection is closed
+//! after the answer.
 
 // On non-Unix targets only the pure parts are built (so the laptop can test them).
 #![cfg_attr(not(unix), allow(dead_code))]
@@ -21,9 +23,14 @@ const DEFAULT_SOCKET: &str = "/run/pfarm/helper.sock";
 const ERROR_PREFIX: &str = "error: ";
 
 const NFT: &str = "/usr/sbin/nft";
-/// Byte counters in this output need `net.netfilter.nf_conntrack_acct=1` on the router;
-/// the helper never changes that setting.
+/// The kernel's conntrack table (root only). Byte counters in it need
+/// `net.netfilter.nf_conntrack_acct=1` on the router; the helper never changes that setting.
+pub const CONNTRACK_PROC: &str = "/proc/net/nf_conntrack";
+/// Used only when `CONNTRACK_PROC` does not exist; it prints the same line layout.
 const CONNTRACK: &str = "/usr/sbin/conntrack";
+/// Last line of a `conntrack` answer that was cut at `MAX_ANSWER`. It is not a flow line, so
+/// parsers skip it; pfarm shows the sample as partial.
+pub const TRUNCATED_MARKER: &str = "# pfarm-helper: truncated\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -48,6 +55,44 @@ impl Request {
             Request::Conntrack => (CONNTRACK, &["-L", "-o", "extended"]),
         }
     }
+}
+
+/// The answer to `conntrack`: the fixed file `CONNTRACK_PROC`, read through `read` (path, limit),
+/// or, only when that file does not exist, the fixed command through `run_command`.
+pub fn conntrack_answer(
+    read: &dyn Fn(&str, usize) -> std::io::Result<Vec<u8>>,
+    run_command: &dyn Fn() -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let bytes = match read(CONNTRACK_PROC, MAX_ANSWER) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run_command()?,
+        Err(_) => return Err("cannot read the conntrack table".to_string()),
+    };
+    Ok(truncate_lines(bytes))
+}
+
+/// Text longer than `MAX_ANSWER` is cut after its last whole line that fits together with
+/// `TRUNCATED_MARKER`, and the marker is appended. Shorter text is unchanged.
+pub fn truncate_lines(mut bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.len() <= MAX_ANSWER {
+        return bytes;
+    }
+    bytes.truncate(MAX_ANSWER - TRUNCATED_MARKER.len());
+    let keep = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    bytes.truncate(keep);
+    bytes.extend_from_slice(TRUNCATED_MARKER.as_bytes());
+    bytes
+}
+
+/// Reads at most `limit + 1` bytes of `path`, so an over-large file is detected without
+/// reading all of it.
+pub fn read_capped(path: &str, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    std::fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut out)?;
+    Ok(out)
 }
 
 fn error_line(msg: &str) -> Vec<u8> {
@@ -82,12 +127,14 @@ mod unix {
     use std::time::Instant;
 
     /// Runs `program` with `args` (no shell), keeps at most `limit` bytes of its output and
-    /// stops it after `timeout`.
+    /// stops it after `timeout`. Longer output is an error, or with `keep_partial` the first
+    /// `limit + 1` bytes (the command is stopped).
     pub fn run_command(
         program: &str,
         args: &[&str],
         timeout: Duration,
         limit: usize,
+        keep_partial: bool,
     ) -> Result<Vec<u8>, String> {
         let mut child = Command::new(program)
             .args(args)
@@ -115,10 +162,14 @@ mod unix {
                 Ok(status) if status.success() => Ok(buf),
                 _ => Err("command failed".to_string()),
             },
-            Ok(Ok(_)) => {
+            Ok(Ok(buf)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                Err("answer too large".to_string())
+                if keep_partial {
+                    Ok(buf)
+                } else {
+                    Err("answer too large".to_string())
+                }
             }
             Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = child.kill();
@@ -135,7 +186,12 @@ mod unix {
 
     pub fn run_request(request: Request) -> Result<Vec<u8>, String> {
         let (program, args) = request.command();
-        run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER)
+        match request {
+            Request::Ruleset => run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER, false),
+            Request::Conntrack => conntrack_answer(&read_capped, &|| {
+                run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER, true)
+            }),
+        }
     }
 
     /// Reads one line (without its newline), within `timeout` in total and `MAX_REQUEST` bytes.
@@ -261,24 +317,39 @@ mod unix {
                 &["-c", "head -c 5000 /dev/zero"],
                 COMMAND_TIMEOUT,
                 100,
+                false,
             );
             assert_eq!(out, Err("answer too large".to_string()));
-            let out = run_command("sh", &["-c", "printf abc"], COMMAND_TIMEOUT, 100);
+            let out = run_command(
+                "sh",
+                &["-c", "head -c 5000 /dev/zero"],
+                COMMAND_TIMEOUT,
+                100,
+                true,
+            );
+            assert_eq!(out.map(|b| b.len()), Ok(101));
+            let out = run_command("sh", &["-c", "printf abc"], COMMAND_TIMEOUT, 100, false);
             assert_eq!(out, Ok(b"abc".to_vec()));
         }
 
         #[test]
         fn slow_command_is_stopped() {
             let started = Instant::now();
-            let out = run_command("sh", &["-c", "sleep 30"], Duration::from_millis(200), 100);
+            let out = run_command(
+                "sh",
+                &["-c", "sleep 30"],
+                Duration::from_millis(200),
+                100,
+                false,
+            );
             assert_eq!(out, Err("command timed out".to_string()));
             assert!(started.elapsed() < Duration::from_secs(10));
         }
 
         #[test]
         fn failing_or_missing_command_is_an_error() {
-            assert!(run_command("sh", &["-c", "exit 3"], COMMAND_TIMEOUT, 100).is_err());
-            assert!(run_command("/nonexistent/pfarm-x", &[], COMMAND_TIMEOUT, 100).is_err());
+            assert!(run_command("sh", &["-c", "exit 3"], COMMAND_TIMEOUT, 100, false).is_err());
+            assert!(run_command("/nonexistent/pfarm-x", &[], COMMAND_TIMEOUT, 100, false).is_err());
         }
 
         #[test]
@@ -380,6 +451,105 @@ mod tests {
             answer(Some(b"conntrack"), &|_| Err("command failed".to_string())),
             b"error: command failed\n"
         );
+    }
+
+    const CONNTRACK_FIXTURE: &str = "ipv4     2 tcp      6 431999 ESTABLISHED src=192.0.2.10 dst=203.0.113.5 sport=51000 dport=443 packets=10 bytes=1200 src=203.0.113.5 dst=198.51.100.2 sport=443 dport=51000 packets=12 bytes=15000 [ASSURED] mark=0 zone=0 use=2\n";
+
+    #[test]
+    fn conntrack_reads_the_fixed_proc_file() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let read = |path: &str, limit: usize| {
+            seen.borrow_mut().push((path.to_string(), limit));
+            Ok(CONNTRACK_FIXTURE.as_bytes().to_vec())
+        };
+        let never = || -> Result<Vec<u8>, String> { panic!("command must not run") };
+        let run = |r: Request| match r {
+            Request::Conntrack => conntrack_answer(&read, &never),
+            Request::Ruleset => panic!("wrong request"),
+        };
+        assert_eq!(
+            answer(Some(b"conntrack"), &run),
+            CONNTRACK_FIXTURE.as_bytes()
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![("/proc/net/nf_conntrack".to_string(), MAX_ANSWER)]
+        );
+    }
+
+    #[test]
+    fn conntrack_command_runs_only_when_the_file_is_missing() {
+        let missing = |_: &str, _: usize| -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        };
+        let ran = std::cell::Cell::new(0);
+        let cmd = || {
+            ran.set(ran.get() + 1);
+            Ok(CONNTRACK_FIXTURE.as_bytes().to_vec())
+        };
+        assert_eq!(
+            conntrack_answer(&missing, &cmd),
+            Ok(CONNTRACK_FIXTURE.as_bytes().to_vec())
+        );
+        assert_eq!(ran.get(), 1);
+        // Any other read error is reported; the command does not run.
+        let denied = |_: &str, _: usize| -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        assert_eq!(
+            conntrack_answer(&denied, &cmd),
+            Err("cannot read the conntrack table".to_string())
+        );
+        assert_eq!(ran.get(), 1);
+        let run = |_: Request| conntrack_answer(&denied, &cmd);
+        assert_eq!(
+            answer(Some(b"conntrack"), &run),
+            b"error: cannot read the conntrack table\n"
+        );
+    }
+
+    #[test]
+    fn conntrack_file_is_capped() {
+        // An over-large table is cut at a line boundary and marked, not refused.
+        let line = CONNTRACK_FIXTURE.as_bytes();
+        let big = |_: &str, limit: usize| {
+            Ok(line
+                .iter()
+                .copied()
+                .cycle()
+                .take(limit + 1)
+                .collect::<Vec<u8>>())
+        };
+        let never = || -> Result<Vec<u8>, String> { panic!("command must not run") };
+        let out = conntrack_answer(&big, &never).unwrap();
+        assert!(out.len() <= MAX_ANSWER);
+        assert!(out.ends_with(TRUNCATED_MARKER.as_bytes()));
+        let body = &out[..out.len() - TRUNCATED_MARKER.len()];
+        assert_eq!(body.len() % line.len(), 0, "cut inside a line");
+        assert!(body.chunks(line.len()).all(|c| c == line));
+        let run = |_: Request| conntrack_answer(&big, &never);
+        assert_eq!(answer(Some(b"conntrack"), &run), out);
+        // The command's output is cut the same way.
+        let missing = |_: &str, _: usize| -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        };
+        let big_cmd = || Ok(line.iter().copied().cycle().take(MAX_ANSWER + 1).collect());
+        assert_eq!(conntrack_answer(&missing, &big_cmd).unwrap(), out);
+        // Text that fits is unchanged.
+        assert_eq!(truncate_lines(line.to_vec()), line);
+        let dir = tempdir();
+        let path = dir.join("ct");
+        std::fs::write(&path, vec![b'y'; 100]).unwrap();
+        let p = path.to_str().unwrap();
+        assert_eq!(read_capped(p, 10).unwrap().len(), 11);
+        assert_eq!(read_capped(p, 1000).unwrap().len(), 100);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tempdir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("pfarm-helper-ct-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
