@@ -1,0 +1,88 @@
+{
+  "item": "PF-1",
+  "row": "R2",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "a12b7751f55cfd8b3604210f117a9d996c8a09e610ac83496aa25359777c013f",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/health.rs": "f90078aa92f934a7debb788dbddd03aa52bd0e13",
+    "crates/pfarm/src/main.rs": "3b7027039779690587fbfa66cd8ce8f47d33d18b",
+    "crates/pfarm/src/web.rs": "a7bad1c5bfff18ddae2125d5373055cdf2895081",
+    "crates/pfarm/templates/health.html": "8f37e96708ba67ffda19eef8f3cb34853c6291d5"
+  },
+  "head": "e12b68c8b241ed08deab4db4a8fc947d19376b2f",
+  "checked": [
+    {
+      "bar": "/health shows uptime, load average, CPU use (two /proc/stat samples 200 ms apart within the request), memory total/used/available, every thermal zone in °C, root filesystem size and free space",
+      "result": "met",
+      "evidence": "health.rs page(): first parse_cpu sample, tokio::time::sleep(CPU_SAMPLE_GAP=200ms), then collect() takes the second sample; parse_uptime/parse_loadavg/parse_meminfo/parse_temp/parse_df (`df -Pk /`) feed the System and Temperature tables in templates/health.html. Tests: uptime, loadavg, cpu_lines_and_percent, cpu_with_two_samples, meminfo, temperature_and_counters, df_and_units, collect_on_fixture."
+    },
+    {
+      "bar": "/health shows each network interface from /sys/class/net (operstate, rx/tx bytes, errors, drops), skipping lo",
+      "result": "met",
+      "evidence": "health.rs collect_ifaces: list(.., |n| n != \"lo\"), reads operstate and statistics/{rx,tx}_{bytes,errors,dropped}; template has all eight columns. collect_on_fixture asserts lo skipped (ifaces.len()==1, name eth-a, rx_drops 3, missing tx_drops -> unavailable)."
+    },
+    {
+      "bar": "/health shows eMMC wear from /sys/block/mmcblk*/device/life_time and pre_eol_info when present, or \"not reported\"",
+      "result": "met",
+      "evidence": "health.rs collect_emmc + parse_life_time/parse_pre_eol; missing field -> NOT_REPORTED; no devices -> template prints <p>not reported</p>. Tests emmc_text, collect_on_fixture (mmcblk1 without files skipped, mmcblk0 eol \"normal\")."
+    },
+    {
+      "bar": "/health shows nftables and pihole-FTL state via `systemctl is-active` (active, inactive, failed, unknown), no privilege",
+      "result": "met",
+      "evidence": "health.rs UNITS const + run(\"systemctl\", [\"is-active\", unit]) with std::process::Command (no shell, constant args, stdin/stderr null, no sudo); parse_active maps to the four states. Test df_and_units covers active/inactive/failed/activating->unknown/empty->unknown."
+    },
+    {
+      "bar": "Each parser is a pure function with unit tests on fixture text, missing or malformed file gives \"unavailable\" not a panic or 500",
+      "result": "met",
+      "evidence": "All parse_* take &str and return Option/&str. Tests malformed_files_do_not_panic (NUL/0xff garbage), empty_root_gives_unavailable_everywhere (empty and nonexistent root), collect_on_fixture (garbage thermal temp -> unavailable). Handler returns 500 only if spawn_blocking itself fails."
+    },
+    {
+      "bar": "Page renders under 300 ms on the laptop harness (a test measures the handler with fixtures) and has no <script",
+      "result": "met",
+      "evidence": "health::tests::handler_renders_fast_without_script logs in, GETs /health through router with fixture sysroot, asserts took < 300ms and no \"<script\"; web::tests::no_template_or_served_file_contains_script also passes. Both ok in proof output."
+    },
+    {
+      "bar": "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all pass on the laptop",
+      "result": "met",
+      "evidence": "Proof results: fmt exit 0; clippy exit 0; test exit 0, 38 passed, 0 failed."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/health.rs",
+      "text": "The 300 ms timing test includes the fixed 200 ms CPU sample gap, so only ~100 ms is left for login-free work, two spawn_blocking hops and rendering. It passes, but it may become flaky on a loaded CI runner or under a debug build with coverage."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/health.rs",
+      "text": "run() resolves `df` and `systemctl` through PATH rather than absolute paths (/usr/bin/df, /usr/bin/systemctl). There is no injection risk (constant args, no shell), but absolute paths would be stricter least-privilege hardening for a service binary."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "Each authenticated /health request spawns three child processes and holds a task for 200 ms, with no concurrency bound. Only logged-in clients can reach it. Consider a small semaphore (like check_gate) in a later row to keep router load bounded (U20 efficiency)."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/health.rs",
+      "text": "\"every thermal zone\" is capped at MAX_ZONES=32 (interfaces at 64, mmc at 8). This is reasonable for the target boards, but the cap is silent: rows past the cap are dropped without any indication on the page."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "The health handler duplicates the session check instead of reusing protected(). Its behaviour is the same (redirect to /login), and security headers still apply through the router layer. The session check is covered by pages_need_a_session."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R2-1",
+  "time": "2026-12-11T21:48:11-08:00"
+}
