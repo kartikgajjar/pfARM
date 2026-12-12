@@ -23,3 +23,17 @@ body:
     attributes:
       label: How to measure the improvement
       description: For example memory use, CPU at idle, build time, steps saved
+  - type: dropdown
+    id: compat
+    attributes:
+      label: Would this change something existing users rely on
+      description: Config keys, pages, the command line, what a release contains
+      options: ["No", "Yes", "Not sure"]
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help
+      options:
+        - label: I can test this on my board
+        - label: I can write or review the docs
+        - label: I can write the code

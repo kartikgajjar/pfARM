@@ -4,6 +4,45 @@ A short map for new contributors. The design records ([docs/design/](design)), t
 ([DECISIONS.md](DECISIONS.md), cited as U-numbers) and the threat model
 ([security/THREAT-MODEL.md](security/THREAT-MODEL.md)) are the authority; this page points into them.
 
+## Product boundaries
+
+**Mission.** Let the owner of a small ARM router see, and later change, what the router does, without trusting
+a cloud service or a large stack (vision: U18).
+
+**For whom.** Someone who runs a Debian, nftables and Pi-hole router on an arm64 board at home or in a small
+office, and can use a command line to install it. Not (today) an appliance for people who cannot.
+
+**What it does today.** A read-only console: Rules, Devices, Traffic, Health, behind a login, from the LAN.
+
+**Will not become** (each can only change by a recorded decision):
+
+- a cloud-managed or remotely reachable service: the console is for the LAN (invariant 3);
+- a product that needs JavaScript in the browser, a database or a build step on the router (U20, U21, U24);
+- a store of packet contents or browsing history: only hourly totals reach the disk (U26, U31);
+- a translation of someone else's classifier: protocol parsers are written from public specifications (U28);
+- something that changes a router it was not installed on, or changes anything while a feature is read-only.
+
+**Compatibility.** pfArm is pre-alpha and promises none yet. What already holds: a released version is never
+republished (tags and assets are fixed); the config file refuses unknown keys, so a renamed key fails loudly
+instead of being ignored; a change to config keys, pages or the command line is labelled `breaking` and named in
+the changelog. Versions follow semantic versioning; before 1.0 a breaking change raises the minor number.
+
+**Limits today.** arm64 Linux only; one admin account; no install procedure; no editing of rules.
+
+### Who can change what
+
+| Area | Class | Why |
+|---|---|---|
+| Docs, examples, the lab, factory tools, tests | open | a mistake is cheap and visible |
+| Console pages, parsers, configuration, packaging (`crates/`, Cargo files, `packaging/`) | governed | it runs on someone's router: verified by a second party against written acceptance lines |
+| Login and sessions, the privileged helper's requests, firewall code, workflows, the gate and its config, dependency policy (`deny.toml`) | restricted | a mistake here is a security hole or a broken release: the maintainer approves each change on record |
+
+Natural places to extend pfArm: a protocol in `crates/pfarm-classify` (a parser with hostile-input tests), a
+console page fed by an existing data source, a board or OS test report. A new privileged helper request, a new
+listening socket, a new dependency or anything that writes to the firewall is a design question first: open an
+issue. The rules that must always hold are in [INVARIANTS.md](INVARIANTS.md); what each class must carry is in
+[CONTRIBUTING](../.github/CONTRIBUTING.md#what-each-kind-of-change-needs).
+
 ## Shape
 
 pfArm runs on the router as two small static processes (U20, U25):
@@ -64,4 +103,4 @@ One TOML file, every key optional: `listen`, `state_dir`, `hash_file`, `leases_f
 | `tools/`, `config/`, `.claude/` | the factory: scripts, profile, agents ([ENGINEERING.md](ENGINEERING.md)) |
 | `lab/` | the Docker lab used to verify changes (U14) |
 | `.github/` | workflows, issue forms, community files ([SDLC.md](SDLC.md)) |
-| `docs/prd/` | backlog, verdicts, approvals, event log |
+| `docs/prd/` | the work breakdown of accepted issues (`backlog.json`), verdicts, approvals, event log |

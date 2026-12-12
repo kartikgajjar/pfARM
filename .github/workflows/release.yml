@@ -79,6 +79,8 @@ jobs:
       contents: write # create the release, upload assets
       id-token: write # sign the provenance attestation
       attestations: write
+    outputs:
+      issues: ${{ steps.notes.outputs.issues }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -112,8 +114,11 @@ jobs:
         with:
           subject-checksums: dist/SHA256SUMS
       - name: Release notes (from CHANGELOG.md)
+        id: notes
         run: |
           awk -v h="## $TAG " 'index($0, h) == 1 { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md > notes.md
+          # the issues this release names, as numbers only, for the announce job
+          echo "issues=$(grep -Eo '#[0-9]+' notes.md | tr -d '#' | sort -un | head -n 30 | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
           {
             echo
             echo "## Verify"
@@ -131,5 +136,60 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*
           else
-            gh release create "$TAG" dist/* --verify-tag --title "pfArm $TAG" --notes-file notes.md
+            # GitHub appends its generated notes (merged pull requests, new contributors) to the changelog section.
+            gh release create "$TAG" dist/* --verify-tag --title "pfArm $TAG" --notes-file notes.md --generate-notes
           fi
+
+  # What a user would do: download the published assets, check the sums and the provenance.
+  verify:
+    name: verify the published release
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - name: Download, check sums, verify provenance
+        run: |
+          mkdir got
+          gh release download "$TAG" --dir got
+          ls -l got
+          (cd got && sha256sum -c SHA256SUMS)
+          gh attestation verify "got/pfarm-${TAG#v}-aarch64-unknown-linux-musl.tar.gz" --repo "$GH_REPO" \
+            --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG"
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "false" ]; then
+            echo "::error::release $TAG is still a draft"
+            exit 1
+          fi
+
+  # Issues named in this release's changelog section learn that the change is released (once per release).
+  announce:
+    name: tell the linked issues
+    needs: [check, publish, verify]
+    if: ${{ needs.publish.outputs.issues != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+      ISSUES: ${{ needs.publish.outputs.issues }}
+      URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.check.outputs.tag }}
+    steps:
+      - name: Comment "Released in vX.Y.Z"
+        run: |
+          for n in $ISSUES; do
+            case "$n" in *[!0-9]*) continue ;; esac
+            if gh issue view "$n" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "Released in [$TAG]"; then
+              continue
+            fi
+            gh issue comment "$n" --body "Released in [$TAG]($URL)." || echo "::warning::could not comment on #$n"
+          done

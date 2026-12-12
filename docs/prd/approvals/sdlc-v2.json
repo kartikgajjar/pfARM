@@ -1,0 +1,12 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-12",
+  "decision": "U38: second pass of the lifecycle. Changes ci.yml (the Rust checks run through tools/dev.py; the ci job writes the run summary), release.yml (generated notes appended; new jobs verify and announce) and config/risk-paths.yaml (tools/dev.py becomes a high-risk path), and adds tools/dev.py, on the branch sdlc/v2. The user asked for this pass; merging the pull request is the user's confirmation of this record.",
+  "user_words": "I've next version of the automation that will require some changes.",
+  "paths": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    "config/risk-paths.yaml",
+    "tools/dev.py"
+  ]
+}

@@ -10,3 +10,11 @@ Things that must stay true. A change that breaks one is a FAIL, whatever its Bar
 6. Commands to the system (nft, conntrack, systemctl) are built as argument vectors, never shell strings.
 7. Secrets (password hashes, session keys) are never logged and never stored in the repo.
 8. The no-warranty notice ships with every build (README, NOTICE, banner).
+## How they are held
+
+- Invariant 1 is checked by machine three times: the guard hook, the pre-commit hook and the privacy scan in
+  `factory-gate` on every pull request and push.
+- Invariants 2 to 8 are part of every product verification: the verifier fails a packet that breaks one, and
+  rows that touch them carry tests named in their Bar lines. Code under an `auth` or `firewall` directory and the
+  dependency policy are restricted paths ([ARCHITECTURE.md](ARCHITECTURE.md#who-can-change-what)).
+- An invariant changes only by a decision recorded in [DECISIONS.md](DECISIONS.md).

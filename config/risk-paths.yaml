@@ -3,7 +3,7 @@
 {
   "risk": ["**/auth/**", "**/auth*.rs", "**/session*.rs", "**/firewall/**", "**/nft*", "**/dhcp/**", "**/dns/**",
            "Cargo.toml", "Cargo.lock", "**/Cargo.toml", "deny.toml", "lab/**"],
-  "high_risk": [".github/workflows/**", "tools/gate.py", "tools/hooks/**", "tools/githooks/**", "config/**",
+  "high_risk": [".github/workflows/**", "tools/gate.py", "tools/dev.py", "tools/hooks/**", "tools/githooks/**", "config/**",
                 ".claude/settings.json", "**/auth/**", "**/firewall/**", "deny.toml"],
   "protected_in_packet": ["config/**", "tools/**", ".claude/**", ".github/**", "AGENTS.md", "CLAUDE.md",
                           "docs/DECISIONS.md", "docs/prd/backlog.json", "docs/prd/verdicts/**", "docs/prd/approvals/**"]
