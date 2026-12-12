@@ -448,6 +448,17 @@ def cmd_ready(st, a):
     if problems:
         print("NOT READY\n  " + "\n  ".join(problems))
         return 1
+    # Record the brief on the row, so dispatch.py start checks it again and verify hands it to the verifier.
+    rel = Path(a.brief).resolve()
+    try:
+        rel = rel.relative_to(ctx.root.resolve()).as_posix()
+    except ValueError:
+        rel = None
+    if rel and row.get("brief") != rel:
+        with fl.Lock(ctx.state):
+            b = st.backlog()
+            find_row(find_item(b, a.item), a.row)["brief"] = rel
+            st.save_backlog(b)
     print(f"READY {a.item} {a.row} (working level {lvl['working']})")
     return 0
 

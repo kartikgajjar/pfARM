@@ -488,7 +488,8 @@
             "No input panics any new dissector: the no_panic tests cover every new entry point with at least 10000 random and mutated payloads",
             "Fixtures use documentation addresses and example names only; no code from any LGPL or GPL classifier"
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/PF-2-R3.md"
         },
         {
           "id": "R4",

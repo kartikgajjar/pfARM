@@ -275,6 +275,8 @@ class TestStatus(Base):
         self.assertIn("Bar:", out.stdout)
         r.write("brief.md", "Fact: AGENTS.md: # pfArm\nBar: it works\n")
         self.ok(r.tool("status.py", "ready", "PF-1", "R1", "--brief", "brief.md"))
+        b = json.loads((r.root / "docs/prd/backlog.json").read_text())
+        self.assertEqual(next(x for x in b["items"][0]["rows"] if x["id"] == "R1").get("brief"), "brief.md")
 
     def test_parallel_lock(self):
         procs = [subprocess.Popen([PY, str(self.r.root / "tools/status.py"), "add-row", "PF-1", "--title", f"t{i}",
