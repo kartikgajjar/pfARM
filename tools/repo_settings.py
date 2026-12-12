@@ -70,6 +70,9 @@ RULESETS = [
 ]
 
 
+UNREADABLE = object()
+
+
 def repo_name() -> str:
     url = subprocess.run(["git", "-C", str(ROOT), "remote", "get-url", "origin"], capture_output=True, text=True).stdout
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?\s*$", url)
@@ -87,8 +90,10 @@ def gh(method: str, path: str, body: dict | None = None, ok_missing: bool = Fals
     r = subprocess.run(cmd, input=json.dumps(body) if body is not None else None, capture_output=True, text=True,
                        encoding="utf-8")
     if r.returncode:
-        if ok_missing and ("HTTP 404" in r.stderr or "HTTP 403" in r.stderr):
+        if ok_missing and "HTTP 404" in r.stderr:
             return None
+        if ok_missing and "HTTP 403" in r.stderr:
+            return UNREADABLE  # no answer is not "off"
         sys.exit(f"repo_settings: gh api {method} {path} failed: {r.stderr.strip()[:300]}")
     return json.loads(r.stdout) if r.stdout.strip() else {}
 
@@ -134,7 +139,11 @@ def security(repo: str, apply: bool) -> list[str]:
          {"state": "configured"}),
     ]
     for what, read, is_on, method, write, body in checks:  # in this order: updates need alerts
-        if is_on(gh("GET", read, ok_missing=True)):
+        got = gh("GET", read, ok_missing=True)
+        if got is UNREADABLE:
+            diff.append(f"security {what}: cannot be read with this token (needs the admin role)")
+            continue
+        if is_on(got):
             continue
         diff.append(f"security {what}: off")
         if apply:
@@ -148,8 +157,22 @@ def security(repo: str, apply: bool) -> list[str]:
     return diff
 
 
-def rule_types(rs: dict) -> list[str]:
-    return sorted(r["type"] for r in rs.get("rules") or [])
+def covers(have, want) -> bool:
+    """True when the live value has everything the wanted one asks for. GitHub adds default fields to what it
+    returns, so dicts are compared on the wanted keys; lists must match item for item, in any order."""
+    if isinstance(want, dict):
+        return isinstance(have, dict) and all(covers(have.get(k), v) for k, v in want.items())
+    if isinstance(want, list):
+        if not isinstance(have, list) or len(have) != len(want):
+            return False
+        rest = list(have)
+        for w in want:
+            hit = next((h for h in rest if covers(h, w)), None)
+            if hit is None:
+                return False
+            rest.remove(hit)
+        return True
+    return have == want
 
 
 def rulesets(repo: str, apply: bool) -> list[str]:
@@ -158,9 +181,7 @@ def rulesets(repo: str, apply: bool) -> list[str]:
     for want in RULESETS:
         have = live.get(want["name"])
         full = gh("GET", f"repos/{repo}/rulesets/{have['id']}") if have else None
-        same = bool(full) and full.get("enforcement") == want["enforcement"] and rule_types(full) == rule_types(want) \
-            and bool(full.get("bypass_actors")) == bool(want["bypass_actors"])
-        if same:
+        if full and covers(full, {k: v for k, v in want.items() if k != "name"}):
             continue
         diff.append(f"ruleset {want['name']!r}: {'differs' if have else 'missing'}")
         if apply:

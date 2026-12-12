@@ -15,7 +15,7 @@ on:
         default: true
     outputs:
       version:
-        description: The version that was built (from VERSION)
+        description: The version that was built (the Cargo workspace version, which the binary reports)
         value: ${{ jobs.build.outputs.version }}
 
 permissions:
@@ -38,14 +38,14 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - name: One version (VERSION and Cargo.toml agree)
+      # The Cargo version is bumped in a packet before tools/ship.py writes VERSION, so the two may differ on main
+      # between those steps. release.yml requires tag, VERSION and Cargo version to agree.
+      - name: Version (Cargo workspace version)
         id: version
         run: |
-          version="$(cat VERSION)"
-          cargo_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          if [ "$version" != "$cargo_version" ]; then
-            echo "::error::VERSION is $version but the Cargo.toml workspace version is $cargo_version"
-            exit 1
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [ "$version" != "$(cat VERSION)" ]; then
+            echo "::notice::building $version; VERSION (last release) is $(cat VERSION)"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Rust toolchain (pinned in .github/rust-version)

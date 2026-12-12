@@ -53,7 +53,7 @@ pfArm already had a strict internal process and almost no public one.
 | Dependencies | pull requests, advisories | which updates to take |
 | Deploy to a router | nothing | always the user |
 
-Single sources of truth: the version is `VERSION` (CI fails when Cargo.toml disagrees); the plan is the backlog;
+Single sources of truth: the released version is `VERSION` (`ship.py` and the release workflow refuse when Cargo.toml disagrees); the plan is the backlog;
 release notes are `CHANGELOG.md`; the Rust version is `.github/rust-version`; settings are
 `tools/repo_settings.py`; file classes and risk paths are `config/`.
 
@@ -94,21 +94,59 @@ the repository: it receives the built files, checks their sums and uploads them.
 
 ## Repository settings
 
-In `tools/repo_settings.py`. Applying them needs the admin role and the maintainer's go-ahead:
+In `tools/repo_settings.py`. Applying them needs the admin role and the maintainer's go-ahead. The labels and the
+two `main` rulesets are applied (U37); the rest waits:
 
 | Section | Setting | Why | Apply |
 |---|---|---|---|
 | labels | 9 labels used by the forms, the labeler and CI | classification | `--apply labels` |
 | repo | description, topics, wiki off, delete merged branches | findable; docs in one place | `--apply repo` |
 | security | Dependabot alerts and security updates, CodeQL default setup | known-vulnerable dependencies and code scanning at no cost | `--apply security` |
-| rulesets | `main: history`; `main: pull request and checks` (`ci`, `factory-gate`); `release tags: fixed`; `release tags: maintainer creates` | `main` and release tags cannot be rewritten; outside changes need green checks | `--apply rulesets` (after the first green `ci` on `main`) |
+| rulesets | `main: history`; `main: pull request and checks` (`ci`, `factory-gate`); `release tags: fixed`; `release tags: maintainer creates` | `main` and release tags cannot be rewritten; outside changes need green checks | `main`: applied; tags: `--apply rulesets` |
 
 Already on: secret scanning, push protection, private vulnerability reporting, read-only default workflow token.
 Optional, in the web UI: immutable releases (Settings, General), which the release workflow is compatible with.
 
 ## Validation
 
-VALIDATION_PLACEHOLDER
+Run on 2026-12-12 against pull request #1.
+
+Passing paths:
+
+| Scenario | Result |
+|---|---|
+| Factory self-tests (31, three new for this work) | pass locally and in `factory-gate` |
+| Generated files in sync under Python 3.12, 3.13 and 3.14 | pass (the cause of the red `main`) |
+| `factory-gate` on the pull request | pass, after ten failed runs in a row on `main` |
+| `ci`: fmt, clippy, tests on Linux | pass |
+| `ci`: cargo-deny (licenses, bans, sources) | pass |
+| `ci`: aarch64 musl cross-build with hash-pinned tools, tarball, SBOM, sums | pass |
+| `ci`: artifact on an arm64 runner | sums verify; both binaries static aarch64; `pfarm --version` reports the built version |
+| Release notes cut from `CHANGELOG.md` (the v0.2.0 section, locally) | correct section |
+| Settings comparison after applying the `main` rulesets and the labels | reports them in sync; live rules on `main`: deletion, non_fast_forward, pull_request, required_status_checks |
+
+Refusals:
+
+| Scenario | Result |
+|---|---|
+| `pfarm serve` with a missing config file, on arm64 | clean error, exit code in 1..125 |
+| Workflow with an action not pinned by commit, without top-level `permissions`, or a checkout under `pull_request_target` | self-test fails |
+| A label used by a form or the labeler that is not in the settings | self-test fails |
+| `ship.py` when the Cargo version is not the version shipped | refuses (self-test) |
+| A live ruleset that lost a required check, its bypass list or its target | reported as different (self-test) |
+| High-risk path changed without an approval record | gate fails (existing self-test) |
+| Settings comparison with settings missing | exit 1 with one line per difference |
+
+Not exercised: the `release` workflow end to end (it needs a release tag, which only `ship.py` creates), the
+`ci-failure` issue (it needs a red `main`), `pr-labels` and Dependabot (they start once the files are on
+`main`). The first release after the merge is their first real run; `MAINTAINING.md` has the recovery steps.
+
+Automated reviewers on the pull request found four real defects, all fixed there: the build refused the normal
+version-bump order, the ruleset comparison was shallow, a manual release run could attest the wrong commit, and
+an unreadable setting was reported as off.
+
+Known limit: an approval record covers its paths from then on (how the gate works today), so the record for
+this work names the five workflow files instead of a wildcard. A new workflow file needs a new record.
 
 ## Deferred
 

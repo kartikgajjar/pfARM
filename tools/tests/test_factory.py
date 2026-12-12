@@ -583,6 +583,16 @@ class LifecycleTest(unittest.TestCase):
         for r in rs.RULESETS:
             self.assertEqual(r["enforcement"], "active")
             self.assertTrue(r["rules"])
+        # a live ruleset is in sync only when it has every wanted value; fields GitHub adds are ignored
+        want = rs.RULESETS[1]
+        live = json.loads(json.dumps(want)) | {"id": 7, "source_type": "Repository"}
+        live["rules"][1]["parameters"]["do_not_enforce_on_create"] = False
+        live["rules"].reverse()
+        self.assertTrue(rs.covers(live, want))
+        live["rules"][0]["parameters"]["required_status_checks"] = [{"context": "ci"}]
+        self.assertFalse(rs.covers(live, want), "a dropped required check must be reported")
+        self.assertFalse(rs.covers(json.loads(json.dumps(want)) | {"bypass_actors": []}, want))
+        self.assertFalse(rs.covers(json.loads(json.dumps(want)) | {"conditions": rs.TAGS}, want))
         # the history and fixed-tag rulesets have no bypass at all
         self.assertEqual([r["name"] for r in rs.RULESETS if not r["bypass_actors"]], ["main: history", "release tags: fixed"])
 

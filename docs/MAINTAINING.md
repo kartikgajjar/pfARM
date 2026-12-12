@@ -52,8 +52,8 @@ Dependabot opens grouped pull requests and waits 7 days after a release before p
 1. The item is `built`; the Cargo workspace version was bumped to the new version in a packet.
 2. `python tools/ship.py <ITEM> --version X.Y.Z --dry-run`, then without `--dry-run`. This is the authorization:
    it writes `VERSION` and `CHANGELOG.md`, commits, tags `vX.Y.Z` and pushes.
-3. The `release` workflow checks the tag (matches `VERSION`, is on `main`), builds it from scratch without a
-   cache, runs the binary on arm64, attests the build and publishes the GitHub release with the tarball,
+3. The `release` workflow checks the tag (matches `VERSION` and the Cargo version, is on `main`), builds it
+   from scratch without a cache, runs the binary on arm64, attests the build and publishes the GitHub release with the tarball,
    `SHA256SUMS` and the SBOM. Notes come from `CHANGELOG.md`.
 4. Check: `gh release view vX.Y.Z` and `gh attestation verify <tarball> -R kartikgajjar/pfArm`.
 
@@ -72,7 +72,7 @@ only in the web UI. The table of settings and their reasons is in [SDLC.md](SDLC
 | `ci` red on `main` | open the run from the issue; fix forward with a packet or a docs commit. Revert (`git revert`, never a force-push) if the fix is not quick |
 | `ci` red only on the weekly run | a new advisory or a runner image change: see Dependency updates; for a runner change pin the image in the workflow |
 | `factory-gate` says "drift" | run `python tools/gen.py` and commit |
-| `release` run failed before publishing | fix the cause; re-run the failed jobs, or `gh workflow run release.yml -f tag=vX.Y.Z`. If the fix needs a code change, ship the next patch version; the tag does not move |
+| `release` run failed before publishing | fix the cause; re-run the failed jobs, or `gh workflow run release.yml --ref vX.Y.Z`. If the fix needs a code change, ship the next patch version; the tag does not move |
 | `release` says an asset already exists | the release is already published; assets are never replaced. Ship a new patch version |
 | A bad release is out | edit the release notes to say so and mark it pre-release; ship a fixed patch version; follow the item's rollback note (`docs/prd/rollback/`) on routers. Do not delete or move the tag |
 | A private detail or a secret was pushed | rotate the secret first. Then remove it and tell GitHub Support if history must be purged (rewriting `main` is blocked on purpose; lift `main: history` only for that purge). Add the value to the local private list so the scan catches it |

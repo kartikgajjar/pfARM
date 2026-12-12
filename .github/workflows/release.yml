@@ -1,23 +1,19 @@
 # Release assets. The maintainer authorizes a release by running tools/ship.py, which pushes the tag vX.Y.Z.
 # This workflow then builds that tag from scratch, attests the build and attaches the assets to the GitHub release.
-# It never moves a tag and never replaces an existing asset. Manual run: re-publish for a tag whose run failed.
+# It never moves a tag and never replaces an existing asset. Manual run, to re-publish for a tag whose run failed:
+# gh workflow run release.yml --ref vX.Y.Z (the run must be at the tag, so the attestation names the tag's commit).
 name: release
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing release tag (vX.Y.Z)
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -31,8 +27,13 @@ jobs:
       - name: Tag name
         id: tag
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::run this workflow at a release tag: gh workflow run release.yml --ref vX.Y.Z"
+            exit 1
+          fi
           if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::not a release tag: $TAG"
             exit 1
@@ -43,12 +44,17 @@ jobs:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Tag matches VERSION and is on main
+      - name: Tag matches VERSION and the Cargo version, and is on main
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           if [ "v$(cat VERSION)" != "$TAG" ]; then
             echo "::error::tag $TAG does not match VERSION $(cat VERSION)"
+            exit 1
+          fi
+          cargo_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [ "v$cargo_version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match the Cargo.toml workspace version $cargo_version"
             exit 1
           fi
           git fetch --no-tags origin main
