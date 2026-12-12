@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""pfArm factory timings: where does the time go between a row's brief and main?
+
+  timing.py mark STEP [--item ITEM] [--row ROW] [--note N]   record a lead milestone now (brief written, agent
+                                                              started, agent done, user asked, user answered...)
+  timing.py sync [--item ITEM]                               write each row's timing summary into backlog.json
+  timing.py report [--item ITEM] [--json]                    per step: count, total, mean, max seconds; then the
+                                                              lead timeline per row with the gap between marks
+
+Factory scripts time themselves (every status/dispatch/gate/ship run, and the inner steps of verify and
+integrate); this tool adds the lead's steps, which no script can see. Data: .factory/state/timings.jsonl.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import factory_lib as fl  # noqa: E402
+
+
+def load(cwd=None) -> list[dict]:
+    p = fl.main_tree(cwd) / ".factory" / "state" / "timings.jsonl"
+    if not p.exists():
+        return []
+    out = []
+    for line in fl.read_text(p).split("\n"):
+        if line.strip():
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return out
+
+
+def parse_time(s: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def report(recs: list[dict], item: str = "") -> dict:
+    recs = [r for r in recs if not item or r.get("item") in (item, "")]
+    steps: dict[str, list[float]] = {}
+    for r in recs:
+        if r.get("kind") != "mark" and not r["step"].startswith("timing."):
+            steps.setdefault(r["step"], []).append(float(r.get("seconds", 0)))
+    table = sorted(({"step": k, "count": len(v), "total": round(sum(v), 1), "mean": round(sum(v) / len(v), 2),
+                     "max": round(max(v), 1)} for k, v in steps.items()), key=lambda x: -x["total"])
+    timeline: dict[str, list[dict]] = {}
+    for r in recs:
+        if r.get("kind") == "mark":
+            timeline.setdefault(f"{r.get('item', '')} {r.get('row', '')}".strip() or "-", []).append(r)
+    lines = {}
+    for key, ms in timeline.items():
+        ms.sort(key=lambda r: parse_time(r["time"]))
+        out, prev = [], None
+        for m in ms:
+            gap = round((parse_time(m["time"]) - parse_time(prev["time"])).total_seconds()) if prev else 0
+            out.append({"step": m["step"], "time": m["time"], "since_previous_s": gap, "note": m.get("note", "")})
+            prev = m
+        lines[key] = out
+    return {"steps": table, "timeline": lines}
+
+
+def row_summary(recs: list[dict], item: str, row: str) -> dict | None:
+    """Timing for one row: wall time from its first to last record, seconds per step, lead marks in order."""
+    mine = [r for r in recs if r.get("item") == item and r.get("row") == row and not r["step"].startswith("timing.")]
+    if not mine:
+        return None
+    mine.sort(key=lambda r: parse_time(r["time"]))
+    steps: dict[str, float] = {}
+    for r in mine:
+        if r.get("kind") != "mark":
+            steps[r["step"]] = round(steps.get(r["step"], 0) + float(r.get("seconds", 0)), 1)
+    first, last = parse_time(mine[0]["time"]), parse_time(mine[-1]["time"])
+    return {"wall_s": round((last - first).total_seconds()), "first": mine[0]["time"], "last": mine[-1]["time"],
+            "steps": steps, "marks": [m["step"] for m in mine if m.get("kind") == "mark"]}
+
+
+def sync(item: str = "", cwd=None) -> int:
+    """Copy row timing summaries into docs/prd/backlog.json (main tree only; the file stays schema-valid)."""
+    root = fl.main_tree(cwd)
+    if Path(fl.git("rev-parse", "--show-toplevel", cwd=cwd).strip()).resolve() != root.resolve():
+        fl.refuse("timing sync writes backlog.json and runs in the main tree only")
+    path = root / "docs" / "prd" / "backlog.json"
+    b = json.loads(fl.read_text(path))
+    recs, n = load(cwd), 0
+    for it in b["items"]:
+        if item and it["id"] != item:
+            continue
+        for r in it["rows"]:
+            t = row_summary(recs, it["id"], r["id"])
+            if t and r.get("timing") != t:
+                r["timing"], n = t, n + 1
+    errs = fl.validate(b, fl.schema("backlog"))
+    if errs:
+        fl.refuse("backlog would be invalid: " + "; ".join(errs[:5]))
+    if n:
+        path.write_text(json.dumps(b, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    return n
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="timing.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    m = sub.add_parser("mark")
+    m.add_argument("step")
+    m.add_argument("--item", default="")
+    m.add_argument("--row", default="")
+    m.add_argument("--note", default="")
+    m.add_argument("--at", default="", help="ISO time the step happened, when recorded afterwards")
+    s = sub.add_parser("sync")
+    s.add_argument("--item", default="")
+    r = sub.add_parser("report")
+    r.add_argument("--item", default="")
+    r.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    if a.cmd == "mark":
+        p = fl.main_tree() / ".factory" / "state" / "timings.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"time": a.at or fl.now(), "kind": "mark", "step": a.step, "item": a.item, "row": a.row, "seconds": 0, "ok": True}
+        if a.note:
+            rec["note"] = a.note
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(rec) + "\n")
+        return 0
+    if a.cmd == "sync":
+        n = sync(a.item)
+        print(f"timing: {n} row(s) updated in docs/prd/backlog.json")
+        return 0
+    rep = report(load(), a.item)
+    if a.json:
+        print(json.dumps(rep, indent=2))
+        return 0
+    print(f"{'step':40} {'n':>4} {'total s':>9} {'mean s':>8} {'max s':>8}")
+    for s in rep["steps"]:
+        print(f"{s['step']:40} {s['count']:>4} {s['total']:>9} {s['mean']:>8} {s['max']:>8}")
+    for key, ms in rep["timeline"].items():
+        print(f"\n{key}")
+        for x in ms:
+            print(f"  +{x['since_previous_s']:>6}s  {x['step']}  {x['note']}")
+    return 0
+
+
+if __name__ == "__main__":
+    fl.run_main(main)

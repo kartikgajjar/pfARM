@@ -40,12 +40,37 @@ def refuse(msg: str):
 
 
 def run_main(fn):
-    """Run a CLI main; print REFUSED and exit 1 on Refused."""
+    """Run a CLI main; print REFUSED and exit 1 on Refused. Every run is timed into timings.jsonl."""
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    step = Path(sys.argv[0]).stem + "." + (args[0] if args else "run")
+    item = next((a for a in args if re.fullmatch(r"[A-Z]+-\d+", a)), "")
+    row = next((a for a in args if re.fullmatch(r"R\d+", a)), "")
+    t0, code = time.perf_counter(), 1
+    if step.startswith("timing."):
+        t0 = None
     try:
-        sys.exit(fn() or 0)
+        code = fn() or 0
     except Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)
-        sys.exit(1)
+        code = 1
+    finally:
+        if t0 is not None:
+            record_timing(step, round(time.perf_counter() - t0, 3), code == 0, item, row)
+    sys.exit(code)
+
+
+def record_timing(step: str, seconds: float, ok: bool, item: str = "", row: str = "", note: str = "", cwd=None):
+    """Append one timing line to .factory/state/timings.jsonl in the main tree; never fails the caller."""
+    try:
+        p = main_tree(cwd) / ".factory" / "state" / "timings.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"time": now(), "step": step, "item": item, "row": row, "seconds": seconds, "ok": ok}
+        if note:
+            rec["note"] = note
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- time, io
@@ -401,15 +426,8 @@ class timed:
         return self
 
     def __exit__(self, *exc):
-        secs = round(time.perf_counter() - self.t0, 3)
-        try:
-            p = main_tree(self.cwd) / ".factory" / "state" / "timings.jsonl"
-            p.parent.mkdir(parents=True, exist_ok=True)
-            with open(p, "a", encoding="utf-8", newline="\n") as f:
-                f.write(json.dumps({"time": now(), "step": self.step, "item": self.item, "row": self.row,
-                                    "seconds": secs, "ok": exc[0] is None}) + "\n")
-        except Exception:
-            pass
+        record_timing(self.step, round(time.perf_counter() - self.t0, 3), exc[0] is None, self.item, self.row,
+                      cwd=self.cwd)
         return False
 
 

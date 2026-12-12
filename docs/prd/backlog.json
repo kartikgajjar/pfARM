@@ -37,7 +37,19 @@
             "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
           ],
           "human_look": false,
-          "brief": "docs/briefs/PF-1-R1.md"
+          "brief": "docs/briefs/PF-1-R1.md",
+          "timing": {
+            "wall_s": 18,
+            "first": "2026-12-12T05:25:25Z",
+            "last": "2026-12-12T05:25:43Z",
+            "steps": {
+              "start.worktree_add": 0.2
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned"
+            ]
+          }
         },
         {
           "id": "R2",
@@ -54,7 +66,16 @@
             "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
           ],
           "human_look": true,
-          "brief": "docs/briefs/PF-1-R2.md"
+          "brief": "docs/briefs/PF-1-R2.md",
+          "timing": {
+            "wall_s": 0,
+            "first": "2026-12-12T05:26:19Z",
+            "last": "2026-12-12T05:26:19Z",
+            "steps": {},
+            "marks": [
+              "lead.brief_ready"
+            ]
+          }
         },
         {
           "id": "R3",
@@ -70,7 +91,16 @@
             "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop; cross-build.py builds both binaries."
           ],
           "human_look": true,
-          "brief": "docs/briefs/PF-1-R3.md"
+          "brief": "docs/briefs/PF-1-R3.md",
+          "timing": {
+            "wall_s": 0,
+            "first": "2026-12-12T05:26:19Z",
+            "last": "2026-12-12T05:26:19Z",
+            "steps": {},
+            "marks": [
+              "lead.brief_ready"
+            ]
+          }
         },
         {
           "id": "R4",
@@ -86,7 +116,16 @@
             "/devices has no <script; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
           ],
           "human_look": true,
-          "brief": "docs/briefs/PF-1-R4.md"
+          "brief": "docs/briefs/PF-1-R4.md",
+          "timing": {
+            "wall_s": 0,
+            "first": "2026-12-12T05:26:19Z",
+            "last": "2026-12-12T05:26:19Z",
+            "steps": {},
+            "marks": [
+              "lead.brief_ready"
+            ]
+          }
         }
       ],
       "design": "docs/design/PF-1.md",

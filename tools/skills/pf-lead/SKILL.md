@@ -25,7 +25,12 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 8. **Integrate.** `python tools/dispatch.py integrate <item>` (asks the user). It merges, runs the gate and the
    proof on the merge result, pushes `main`, and removes the packet worktrees.
 9. **Built.** When every row is done: `status.py item-status <item> built`. Shipping is `ship.py` (asks).
-10. **Learn.** After a FAIL or a surprise, add a line to `docs/learning-process.md` and capture it to Open Brain.
+10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`. Mark the lead's own steps as
+    they happen: `python tools/timing.py mark lead.<step> --item <item> --row <row> [--note ...]` (brief_ready,
+    dev_spawned, dev_done, dev_returned, user_asked, user_answered). After each row is verified or integrated, run
+    `python tools/timing.py sync --item <item>` (writes each row's `timing` into backlog.json) and read
+    `timing.py report` for the slowest steps.
+11. **Learn.** After a FAIL or a surprise, add a line to `docs/learning-process.md` and capture it to Open Brain.
 
 Never: write product code in the main tree, edit verdicts or state by hand, change a live router, push --force.
 

@@ -475,5 +475,22 @@ class TestGenProfileShip(Base):
         self.refused(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"), "exists")
 
 
+
+class TimingSummaryTest(unittest.TestCase):
+    def test_row_summary(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import timing
+        recs = [
+            {"time": "2026-01-01T00:00:00Z", "kind": "mark", "step": "lead.brief_ready", "item": "PF-1", "row": "R1"},
+            {"time": "2026-01-01T00:01:00Z", "step": "dispatch.verify", "item": "PF-1", "row": "R1", "seconds": 30.04},
+            {"time": "2026-01-01T00:02:00Z", "step": "dispatch.verify", "item": "PF-1", "row": "R1", "seconds": 10},
+            {"time": "2026-01-01T00:03:00Z", "step": "dispatch.verify", "item": "PF-1", "row": "R2", "seconds": 5},
+        ]
+        t = timing.row_summary(recs, "PF-1", "R1")
+        self.assertEqual(t["wall_s"], 120)
+        self.assertEqual(t["steps"], {"dispatch.verify": 40.0})
+        self.assertEqual(t["marks"], ["lead.brief_ready"])
+        self.assertIsNone(timing.row_summary(recs, "PF-1", "R9"))
+
 if __name__ == "__main__":
     unittest.main()

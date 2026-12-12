@@ -81,6 +81,30 @@
                 },
                 "brief": {
                   "type": "string"
+                },
+                "timing": {
+                  "type": "object",
+                  "description": "written by tools/timing.py sync: wall time and seconds per harness step",
+                  "properties": {
+                    "wall_s": {
+                      "type": "number"
+                    },
+                    "first": {
+                      "type": "string"
+                    },
+                    "last": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "type": "object"
+                    },
+                    "marks": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }
