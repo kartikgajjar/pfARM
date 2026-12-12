@@ -481,7 +481,12 @@
           "model": "strong",
           "where": "lane",
           "bar": [
-            "Dissectors for IPsec/IKE, STUN/WebRTC, RTP, mDNS, SSDP, DHCP, BitTorrent, RDP, SMB, MQTT with tests from public specs"
+            "Dissectors on the R2 engine detect IPsec/IKE (IKEv2 header on UDP 500 and 4500 with the non-ESP marker; ESP as IP protocol 50 by conntrack), STUN (magic cookie 0x2112A442) and WebRTC calls (STUN followed by media on the same flow), RTP (version 2, payload type in range, on a flow that STUN or SIP-free heuristics marked as media; otherwise a guess), mDNS (UDP 5353), SSDP (M-SEARCH and NOTIFY request lines on UDP 1900), DHCP (BOOTP header with the magic cookie on UDP 67 and 68), BitTorrent (TCP handshake string, uTP and DHT on UDP), RDP (TPKT and X.224 connection request), SMB (SMB2 and SMB1 magic after the NetBIOS length), MQTT (CONNECT packet with protocol name MQTT)",
+            "Each new protocol has an entry in the embedded protocol TOML and a positive test plus a near-miss negative test built from public specs",
+            "The kernel filter passes the first-packet signatures these dissectors need and still drops bulk traffic (RTP media after the first packets, BitTorrent piece data, SMB reads); the cBPF interpreter test shows both",
+            "Protocols that never cross the router (mDNS, SSDP, DHCP between LAN devices) are counted only when seen by the router itself and the module says so",
+            "No input panics any new dissector: the no_panic tests cover every new entry point with at least 10000 random and mutated payloads",
+            "Fixtures use documentation addresses and example names only; no code from any LGPL or GPL classifier"
           ],
           "human_look": false
         },
@@ -491,7 +496,12 @@
           "model": "standard",
           "where": "lane",
           "bar": [
-            "Traffic page shows a Protocol column and a Traffic by protocol table; guesses are marked"
+            "The Traffic page shows a Protocol column in the per-flow tables (websites, devices) and a \"Traffic by protocol\" table with down, up and share",
+            "Guessed protocols are visibly marked (for example \"(guess)\") and the page notes explain detected versus guessed",
+            "Websites named from handshakes are marked as such, and devices that use outside DNS show their websites",
+            "The Share column shows a percentage or a meter, not a raw byte count, and the speed table header is not duplicated",
+            "The page shows the handshake drop count and the name-table eviction count when either is non-zero",
+            "No JavaScript; CSP unchanged; the page renders in under 50 ms with 64 devices and 64 apps of fixture data"
           ],
           "human_look": true
         }
