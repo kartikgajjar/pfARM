@@ -1,0 +1,91 @@
+{
+  "item": "PF-2",
+  "row": "R5",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "45eb28e1c210a5f7ae7bdfcb29120d2df628fcb81f5361712d2af1d396624fca",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.toml": "a1347182b733e8f9aeeef6303890a56a3fe82c63",
+    "crates/pfarm-classify/Cargo.toml": "a1bfd3e82149603f0b62227a65e1484af6d93286",
+    "crates/pfarm-classify/src/dissect/bittorrent.rs": "b94f2f6cb4b2313dda3278cd857fc134fe6a0754",
+    "crates/pfarm-classify/src/dissect/http.rs": "de6dbedb95800ee641861989825f3665c1a7488e",
+    "crates/pfarm-classify/src/dissect/mqtt.rs": "ca17f9b23d76bf401086519d80a4df1aeb9e5399",
+    "crates/pfarm-classify/src/dissect/rdp.rs": "ce7227911f7f934adbee90f8cb59e799efa24ce3",
+    "crates/pfarm-helper/Cargo.toml": "86e4b30d0aef839e4f6525ccf898cb946f395474",
+    "crates/pfarm-helper/src/capture.rs": "27f028c680743a72ba041c204a374a131e5261d6",
+    "crates/pfarm-helper/src/main.rs": "f4e7685000696a6ec4486f2bd95eff9e42611a95",
+    "crates/pfarm/Cargo.toml": "d1af46f767f296dc5cacfffd10f0118eeea54f56",
+    "crates/pfarm/src/handshakes.rs": "80857def285dddb845dc7411877333f7631c8759",
+    "deny.toml": "eca1fa4b1bd41ad73c25706c5193907c9db2aaac"
+  },
+  "head": "7a3d54447bb69945190a85089338526084aef10d",
+  "checked": [
+    {
+      "bar": "Cleartext payloads are trimmed before they enter the ring (HTTP request line, MQTT fixed header/name/level, RDP TPKT+X.224 fixed, BitTorrent 20 bytes, DHT only what is needed; TLS/QUIC whole); a test with Cookie, Authorization and an MQTT password shows none in the ring or the answer",
+      "result": "met",
+      "evidence": "capture.rs KEEP_BT/KEEP_MQTT_1/2/KEEP_RDP/KEEP_DHT and the bt/mqtt1/mqtt2/rdpcut/dhtcut RET A branches; trim() for HTTP called in Ring::push. Test capture::tests::cleartext_secrets_never_reach_the_ring_or_the_answer covers v4 and v6 HTTP with Cookie and Authorization, MQTT with example-password, RDP mstshash, BT and DHT. It checks the held bytes and the hex answer, and that TLS and QUIC stay whole. Passed in cargo test and linux_proof."
+    },
+    {
+      "bar": "Trim in the kernel accept length where possible, otherwise in the helper with fixed-offset header arithmetic only; the helper never logs packet contents",
+      "result": "met",
+      "evidence": "BT, MQTT, RDP and DHT are cut in cBPF (RET A = X + KEEP_*). HTTP is cut in trim(): tcp_payload_start uses the same IHL/next-header/data-offset arithmetic as the filter (capture.rs:398-445), compares against HTTP_WORDS and scans for the first LF. The only eprintln calls in capture.rs (lines 778, 795, 810) print error kinds and interface names, never bytes. The LF scan is a small step past pure fixed offsets (see notes)."
+    },
+    {
+      "bar": "Every dissector still classifies from the trimmed bytes; existing positive tests pass; each trimmed protocol has a trimmed-form test",
+      "result": "met",
+      "evidence": "New tests: http::the_trimmed_request_line_is_http, mqtt::the_trimmed_connect_is_mqtt, rdp::the_trimmed_request_is_rdp, bittorrent::the_trimmed_handshake_and_dht_query_are_bittorrent. The existing positive tests still pass (cargo test --all exit 0; linux_proof reports 0 failed)."
+    },
+    {
+      "bar": "Per-flow cap (bounded table, counted evictions); one flow sending 10000 matching packets cannot stop another flow's ClientHello reaching pfarm",
+      "result": "met",
+      "evidence": "capture.rs: MAX_PER_FLOW=4, MAX_FLOWS=2*MAX_PACKETS, per_flow cleared in take(), evicted reported in the answer header. Test capture::tests::one_flow_cannot_push_other_flows_out_of_the_ring sends 10000 packets in both directions, then the other flow's hello arrives last; it also checks evicted=9996, the flow table bound, and the answer header. handshakes::parse_answer reads evicted= and still accepts answers without it."
+    },
+    {
+      "bar": "Socket mode 0660, group = pfarm's group (dir owning group); refuse to start if the socket dir is readable or writable by others, with a test",
+      "result": "met",
+      "evidence": "main.rs: socket_dir_group() checks socket_dir_mode_ok (mode & 0o006 == 0) and returns the directory's gid. bind() refuses before creating the socket, then sets chmod 0660 and chown to that gid. main() binds before capture starts. Tests: tests::socket_directory_must_be_closed_to_others; unix tests refuses_a_socket_directory_open_to_others and socket_is_bound_and_replaced (mode 0660, gid = dir gid) run under linux_proof. The module doc describes the deploy unit's directory (root:pfarm, 0750/0770)."
+    },
+    {
+      "bar": "First handshake name for a flow wins until it expires, with a test",
+      "result": "met",
+      "evidence": "handshakes.rs Names::feed: `if let (Some(n), None) = (name, &e.name)`. Test handshakes::tests::the_first_name_of_a_flow_wins_until_it_expires covers a forged hello in the same answer and in a later one, then a new name after NAME_TTL expiry."
+    },
+    {
+      "bar": "PF2-S1..S3 answered in docs/security/reviews/PF-2.md and nothing else in pfarm-classify, handshakes.rs or the page changes behaviour",
+      "result": "met",
+      "evidence": "docs/security/reviews/PF-2.md:18-20 marks S1, S2 and S3 as fixed by PF-2 R5; docs/security/THREAT-MODEL.md:23-29 agrees. Classifier changes are limited to the trimmed-form acceptance in rdp.rs and bittorrent.rs, plus tests in http.rs and mqtt.rs. handshakes.rs changes only the first-name-wins rule and the optional evicted field. No page or template files changed. See the note on the RDP/ISO side effect."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm-classify/src/dissect/rdp.rs",
+      "text": "The filter trims every TPKT/X.224 connection request on any port to 11 bytes. rdp.rs:48-51 then answers Yes on those 11 bytes alone. In production the classifier only ever sees the trimmed form, so ISO transport connection requests (RFC 1006 on port 102, for example S7) are now named RDP. The near-miss test that rejects a calling-TSAP parameter (rdp.rs:121) still passes only because it uses the full form. The Bar forces 'only the fixed header', so this is a Bar consequence and not an author error. Possible follow-ups: keep the first byte after the fixed part (it tells 'C' of 'Cookie', 0x01 of a negotiation request and 0xC1 of a TSAP apart and holds no user data), or exclude server port 102."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/capture.rs",
+      "text": "trim() finds the end of the HTTP request line with an LF scan, which goes beyond pure fixed-offset arithmetic. It is the smallest step that can meet 'only the request line', it reads no other structure, and it is documented above KEEP_BT. Long request lines with no LF in the packet are kept whole, up to 1500 bytes; these can carry query-string secrets. The Bar accepts this; consider documenting it in the threat model."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/capture.rs",
+      "text": "The per-flow cap stops a single-flow flood only. A LAN host that varies its source port (2048 or more flows of up to 4 packets each) can still push other flows out of the ring, or fill the 4096-flow table so new flows are evicted until the next answer. The Bar is met (it names one flow), but the threat model should say that S2 is only partly mitigated."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/handshakes.rs",
+      "text": "First-name-wins also means a forged hello that arrives before the real one fixes the wrong name until expiry, and forged packets keep refreshing the TTL. This is accepted under S3's Low rating; worth one line in the review."
+    },
+    {
+      "severity": "note",
+      "file": "deny.toml",
+      "text": "deny.toml and `publish = false` in Cargo.toml and every crate's Cargo.toml are outside this row's brief (capture privacy). They are harmless, supply-chain tightening only, and docs/security/reviews/PF-2.md:40 already refers to deny.toml, but they belong in a lead or factory commit rather than this packet."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-2-R5-1",
+  "time": "2026-12-12T09:18:24-08:00"
+}
