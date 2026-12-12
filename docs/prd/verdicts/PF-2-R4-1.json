@@ -1,0 +1,81 @@
+{
+  "item": "PF-2",
+  "row": "R4",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "71e39985224b92dbf533a4a5457738d44a300bb11f5fc5c24afda715a561837d",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/history.rs": "817ded8555367cb2b18733ffb4f0cfff090a964a",
+    "crates/pfarm/src/traffic.rs": "d5f1bb893fdd820c223367cce7162ed34915c52e",
+    "crates/pfarm/templates/traffic.html": "489658c48c531f02a2e58f8f62f09060ac5a65dd"
+  },
+  "head": "0ea7778d8dde74de97a4fe4692b1a1af7abd71c2",
+  "checked": [
+    {
+      "bar": "The Traffic page shows a Protocol column in the per-flow tables (websites, devices) and a \"Traffic by protocol\" table with down, up and share",
+      "result": "met",
+      "evidence": "templates/traffic.html: table macro takes `proto`, true for Websites, Top websites and Websites by device; new <h3>Traffic by protocol</h3> table with Protocol, Category, Down, Up, Share, Detected or guess. Test traffic::tests::page_shows_protocols_guesses_and_handshake_names asserts \"<h3>Traffic by protocol</h3>\" and \"<th>Protocol</th>\"."
+    },
+    {
+      "bar": "Guessed protocols are visibly marked (for example \"(guess)\") and the page notes explain detected versus guessed",
+      "result": "met",
+      "evidence": "traffic.rs protocol_text adds \" (guess)\"; protocol_rows sets how = guess/detected from Stats.protocols keyed (name, guess); protocol_of returns v.is_guess() (engine.rs:95 How::is_guess: only Payload and IpProtocol are detections). Template note 'Protocols marked \"detected\"... \"guess\" come only from...'. Tests bytes_are_totalled_per_protocol (TLS detected 4000 vs guessed 1000 kept apart, DNS guess) and page test asserting DNS row contains <td>guess</td> and 'TLS (guess)'."
+    },
+    {
+      "bar": "Websites named from handshakes are marked as such, and devices that use outside DNS show their websites",
+      "result": "met",
+      "evidence": "traffic.rs Core loop sets NameFrom::Handshake / EchOuter; domain_rows renders 'name from handshake' / 'ECH outer name' in a note span. Page test with device 192.0.2.11 asserts 'video.example.com', '(name from handshake)', '(ECH outer name)', 'uses outside DNS'."
+    },
+    {
+      "bar": "The Share column shows a percentage or a meter, not a raw byte count, and the speed table header is not duplicated",
+      "result": "met",
+      "evidence": "Template Share cell is '{{ r.percent }} <meter ...>{{ r.percent }}</meter>' (fallback text no longer raw value); percent() formats '12.3%'. Speed header now 'In Out In bar Out bar'; test speed_header_is_not_duplicated_and_wan_note_depends_on_config asserts the old duplicate header is gone. wan_if/lan_if note now conditional on links_missing."
+    },
+    {
+      "bar": "The page shows the handshake drop count and the name-table eviction count when either is non-zero",
+      "result": "met",
+      "evidence": "traffic.rs:617-641 notes for handshakes_dropped and core.names.evicted, only when > 0. Test page_notes_count_dropped_handshakes_and_evicted_names checks absent at zero, '7 handshake packets arrived', '1 flow name was pushed out', '4 flow names were pushed out'."
+    },
+    {
+      "bar": "No JavaScript; CSP unchanged; the page renders in under 50 ms with 64 devices and 64 apps of fixture data",
+      "result": "met",
+      "evidence": "No change to web.rs (CSP); web::tests::no_template_or_served_file_contains_script passed; page test asserts no '<script' and no 'style='. Test page_with_64_devices_and_64_apps_renders_quickly: 50 ms bound in release, 500 ms documented bound in debug (allowed by brief); asserts devices/apps at MAX_DEVICES/MAX_APPS. Proof cargo test and linux_proof passed."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "The 50 ms render bound is only enforced in release builds; the proof ran debug tests only (500 ms bound). The brief allows this, but no release run of page_with_64_devices_and_64_apps_renders_quickly was recorded.",
+      "file": "crates/pfarm/src/traffic.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The page note says a guess comes 'only from the usual port or a known server address', but How::Shape (a single RTP-looking header) is also counted as a guess. That is labelled correctly, but the explanation leaves it out.",
+      "file": "crates/pfarm/templates/traffic.html"
+    },
+    {
+      "severity": "note",
+      "text": "The speed header labels 'In bar' / 'Out bar' remove the duplicate, but the wording is awkward. The user should look at the page (human_look), since Traffic is the page they use most.",
+      "file": "crates/pfarm/templates/traffic.html"
+    },
+    {
+      "severity": "note",
+      "text": "DomainEntry.mark is not persisted. After a restart, websites loaded from history show an empty Protocol cell until a new flow is counted. Stats.protocols is not persisted either. This is acceptable, but worth knowing.",
+      "file": "crates/pfarm/src/history.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Scope check: only history.rs, traffic.rs and traffic.html changed. Fixtures use documentation addresses and example.* names. No nft or shell calls and no live router contact."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-2-R4-1",
+  "time": "2026-12-12T01:22:29-08:00"
+}

@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% macro table(rows, first, second) %}
+{% macro table(rows, first, second, proto) %}
 {% if rows.is_empty() %}<p class="note">Nothing yet.</p>
 {% else %}<table class="bars">
-<thead><tr><th>{{ first }}</th><th>{{ second }}</th><th>Down</th><th>Up</th><th>Share</th></tr></thead>
+<thead><tr><th>{{ first }}</th><th>{{ second }}</th>{% if proto %}<th>Protocol</th>{% endif %}<th>Down</th><th>Up</th><th>Share</th></tr></thead>
 <tbody>
-{% for r in rows.iter() %}<tr><td>{% if r.link.is_empty() %}{{ r.label }}{% else %}<a href="{{ r.link }}">{{ r.label }}</a>{% endif %}{% if !r.flag.is_empty() %} <span class="error">{{ r.flag }}</span>{% endif %}</td><td>{{ r.detail }}</td><td>{{ r.down }}</td><td>{{ r.up }}</td><td><meter min="0" max="{{ r.max }}" value="{{ r.value }}">{{ r.value }}</meter></td></tr>
+{% for r in rows.iter() %}<tr><td>{% if r.link.is_empty() %}{{ r.label }}{% else %}<a href="{{ r.link }}">{{ r.label }}</a>{% endif %}{% if !r.named.is_empty() %} <span class="note">({{ r.named }})</span>{% endif %}{% if !r.flag.is_empty() %} <span class="error">{{ r.flag }}</span>{% endif %}</td><td>{{ r.detail }}</td>{% if proto %}<td>{{ r.protocol }}</td>{% endif %}<td>{{ r.down }}</td><td>{{ r.up }}</td><td>{{ r.percent }} <meter min="0" max="{{ r.max }}" value="{{ r.value }}">{{ r.percent }}</meter></td></tr>
 {% endfor %}</tbody>
 </table>
 {% endif %}
@@ -18,7 +18,7 @@
 <h2>Speed now</h2>
 {% if speed.is_empty() %}<p class="note">Measuring: the speed shows on the next refresh.</p>
 {% else %}<table class="bars">
-<thead><tr><th>Interface</th><th>In</th><th>Out</th><th>In</th><th>Out</th></tr></thead>
+<thead><tr><th>Interface</th><th>In</th><th>Out</th><th>In bar</th><th>Out bar</th></tr></thead>
 <tbody>
 {% for s in speed %}<tr><td>{{ s.label }}</td><td>{{ s.in_text }}</td><td>{{ s.out_text }}</td><td><meter min="0" max="{{ s.max }}" value="{{ s.in_bps }}">{{ s.in_text }}</meter></td><td><meter min="0" max="{{ s.max }}" value="{{ s.out_bps }}">{{ s.out_text }}</meter></td></tr>
 {% endfor %}</tbody>
@@ -45,31 +45,41 @@
 {% for w in d.windows %}
 <h2>{{ w.title }}</h2>
 <h3>Websites</h3>
-{% call table(w.domains, "Website", "App") %}{% endcall %}
+{% call table(w.domains, "Website", "App", true) %}{% endcall %}
 <h3>Apps</h3>
-{% call table(w.apps, "App", "Category") %}{% endcall %}
+{% call table(w.apps, "App", "Category", false) %}{% endcall %}
 <h3>Categories</h3>
-{% call table(w.categories, "Category", "") %}{% endcall %}
+{% call table(w.categories, "Category", "", false) %}{% endcall %}
 {% endfor %}
 {% endif %}
 {% for w in windows %}
 <h2>{{ w.title }}</h2>
 {% if links_configured %}<h3>WAN and LAN</h3>
-{% call table(w.links, "Link", "") %}{% endcall %}
+{% call table(w.links, "Link", "", false) %}{% endcall %}
 {% endif %}
 <h3>Top devices</h3>
-{% call table(w.devices, "Device", "IP") %}{% endcall %}
+{% call table(w.devices, "Device", "IP", false) %}{% endcall %}
 <h3>Traffic by category</h3>
-{% call table(w.categories, "Category", "") %}{% endcall %}
+{% call table(w.categories, "Category", "", false) %}{% endcall %}
+<h3>Traffic by protocol</h3>
+{% if w.protocols.is_empty() %}<p class="note">Nothing yet.</p>
+{% else %}<table class="bars">
+<thead><tr><th>Protocol</th><th>Category</th><th>Down</th><th>Up</th><th>Share</th><th>Detected or guess</th></tr></thead>
+<tbody>
+{% for p in w.protocols %}<tr><td>{{ p.name }}</td><td>{{ p.category }}</td><td>{{ p.down }}</td><td>{{ p.up }}</td><td>{{ p.percent }} <meter min="0" max="{{ p.max }}" value="{{ p.value }}">{{ p.percent }}</meter></td><td>{{ p.how }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
 <h3>Top apps</h3>
-{% call table(w.apps, "App", "Category") %}{% endcall %}
+{% call table(w.apps, "App", "Category", false) %}{% endcall %}
 <h3>Top websites</h3>
-{% call table(w.domains, "Website", "App") %}{% endcall %}
+{% call table(w.domains, "Website", "App", true) %}{% endcall %}
 <h3>Websites by device</h3>
 {% for s in w.sites %}
 <h4><a href="{{ s.link }}">{{ s.name }}</a> ({{ s.ip }})</h4>
-{% call table(s.rows, "Website", "App") %}{% endcall %}
+{% call table(s.rows, "Website", "App", true) %}{% endcall %}
 {% endfor %}
 {% endfor %}
-<p class="note">Counting starts when pfarm starts: bytes that connections already open then carried before it are not counted. WAN and LAN history needs wan_if and lan_if in the pfarm config.</p>
+<p class="note">Protocols marked "detected" were recognised from the captured start of a connection (or, for IPsec, its IP protocol number). Protocols marked "guess" come only from the usual port or a known server address, or are protocols the capture never sees on this path (mDNS, SSDP, DHCP, DNS, NTP), so a guess can be wrong. Websites marked "name from handshake" were named by the server name in the connection's TLS or QUIC handshake; "ECH outer name" is only the public name of a connection that hides its real server name. Shares are of the rows listed in each table.</p>
+<p class="note">Counting starts when pfarm starts: bytes that connections already open then carried before it are not counted.{% if links_missing %} WAN and LAN history needs wan_if and lan_if in the pfarm config.{% endif %}</p>
 {% endblock %}
