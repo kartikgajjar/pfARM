@@ -293,7 +293,11 @@ impl Core {
             let outside = (dns_port && self.status.local_known && !is_local(&f.dst))
                 || self.apps.is_doh_resolver(&f.dst);
             if outside {
-                self.stats.mark_outside_dns(f.src, now, f.dst);
+                self.stats.mark_outside_dns(
+                    f.src,
+                    now,
+                    SocketAddr::new(f.dst, f.dport.unwrap_or(0)),
+                );
             }
         }
         let growth = self.tracker.growth(&flows, self.status.partial);
@@ -731,7 +735,7 @@ pub struct TrafficPage {
     pub collecting: bool,
     pub accounting_off: bool,
     pub links_configured: bool,
-    pub outside: Vec<Row>,
+    pub outside: Vec<OutsideRow>,
     pub windows: Vec<Window>,
     pub device: Option<DeviceView>,
 }
@@ -751,22 +755,31 @@ fn outside_flag(stats: &Stats, ip: &IpAddr, now: u64) -> String {
     }
 }
 
-fn outside_rows(stats: &Stats, now: u64) -> Vec<Row> {
-    let mut ips: Vec<&IpAddr> = stats
+/// One device that sent DNS past the router in the last 24 h.
+pub struct OutsideRow {
+    pub name: String,
+    pub ip: String,
+    pub link: String,
+    /// The outside DNS server: address and port (`198.51.100.53:53`, `[2001:db8::53]:853`).
+    pub server: String,
+}
+
+fn outside_rows(stats: &Stats, now: u64) -> Vec<OutsideRow> {
+    let mut found: Vec<(&IpAddr, SocketAddr)> = stats
         .info
         .keys()
-        .filter(|ip| stats.outside_dns(ip, now).is_some())
+        .filter_map(|ip| Some((ip, stats.outside_dns(ip, now)?)))
         .collect();
-    ips.sort();
-    rows(
-        ips.into_iter()
-            .map(|ip| Item {
-                link: device_link(ip),
-                flag: outside_flag(stats, ip, now),
-                ..item(device_name(stats, ip), ip.to_string(), [0, 0])
-            })
-            .collect(),
-    )
+    found.sort();
+    found
+        .into_iter()
+        .map(|(ip, dst)| OutsideRow {
+            name: device_name(stats, ip),
+            ip: ip.to_string(),
+            link: device_link(ip),
+            server: dst.to_string(),
+        })
+        .collect()
 }
 
 /// Domain totals of one device (or all devices), with their app and category.
@@ -1276,6 +1289,8 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             "rr1.googlevideo.com",
             "www.example.com",
             "uses outside DNS (",
+            "<th>Outside DNS server</th>",
+            "<td>203.0.113.53:443</td>",
             "<meter",
             "915.0 kB",
         ] {

@@ -31,7 +31,12 @@
 {% endif %}
 {% if !outside.is_empty() %}
 <h2>Devices that use outside DNS</h2>
-{% call table(outside, "Device", "IP") %}{% endcall %}
+<table>
+<thead><tr><th>Device</th><th>IP</th><th>Outside DNS server</th></tr></thead>
+<tbody>
+{% for o in outside %}<tr><td><a href="{{ o.link }}">{{ o.name }}</a></td><td>{{ o.ip }}</td><td>{{ o.server }}</td></tr>
+{% endfor %}</tbody>
+</table>
 {% endif %}
 {% if let Some(d) = device %}
 <h2>{{ d.name }} ({{ d.ip }})</h2>

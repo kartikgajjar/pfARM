@@ -113,8 +113,27 @@ impl LogTail {
 pub struct DnsAnswers {
     new: HashMap<IpAddr, Arc<str>>,
     old: HashMap<IpAddr, Arc<str>>,
-    /// First name of the CNAME chain being answered.
-    chain: Option<Arc<str>>,
+    /// The CNAME chain being answered.
+    chain: Option<Chain>,
+}
+
+/// dnsmasq logs a chain as `reply a is <CNAME>`, `reply b is <CNAME>`, `reply c is <ip>`...:
+/// the line after a CNAME line names its target.
+#[derive(Debug)]
+struct Chain {
+    /// The name the device asked for.
+    first: Arc<str>,
+    /// Domain of the chain's last line.
+    current: String,
+    /// The last line was a CNAME, so the next domain is its target.
+    open: bool,
+}
+
+impl Chain {
+    /// True when a line for `domain` continues the chain.
+    fn takes(&self, domain: &str) -> bool {
+        self.open || self.current == domain
+    }
 }
 
 impl DnsAnswers {
@@ -152,18 +171,38 @@ impl DnsAnswers {
         }
         let domain = domain.to_ascii_lowercase();
         if value == "<CNAME>" {
-            if self.chain.is_none() {
-                self.chain = Some(Arc::from(domain.as_str()));
+            match &mut self.chain {
+                Some(c) if c.takes(&domain) => {
+                    c.current = domain;
+                    c.open = true;
+                }
+                _ => {
+                    self.chain = Some(Chain {
+                        first: Arc::from(domain.as_str()),
+                        current: domain,
+                        open: true,
+                    });
+                }
             }
             return;
         }
-        if let Ok(ip) = value.parse::<IpAddr>() {
-            let name = match &self.chain {
-                Some(first) => first.clone(),
-                None => Arc::from(domain.as_str()),
-            };
-            self.insert(ip, name);
-        }
+        let Ok(ip) = value.parse::<IpAddr>() else {
+            self.chain = None;
+            return;
+        };
+        let name = match &mut self.chain {
+            Some(c) if c.takes(&domain) => {
+                c.current = domain;
+                c.open = false;
+                c.first.clone()
+            }
+            _ => {
+                // Not the last CNAME target: a new answer, the chain is over.
+                self.chain = None;
+                Arc::from(domain.as_str())
+            }
+        };
+        self.insert(ip, name);
     }
 }
 
@@ -213,6 +252,36 @@ Dec 11 10:00:03 dnsmasq[1]: reply Mail.Example.Net is 198.51.100.25
         assert_eq!(d.lookup(&ip("198.51.100.25")), Some("mail.example.net"));
         assert_eq!(d.lookup(&ip("198.51.100.1")), None);
         assert_eq!(d.len(), 4);
+    }
+
+    #[test]
+    fn cname_chain_ends_at_an_answer_for_another_domain() {
+        let d = read_all(
+            "\
+Dec 11 10:00:00 dnsmasq[1]: reply www.example.com is <CNAME>
+Dec 11 10:00:00 dnsmasq[1]: reply mid.example.net is <CNAME>
+Dec 11 10:00:00 dnsmasq[1]: reply edge.example.net is 203.0.113.5
+Dec 11 10:00:00 dnsmasq[1]: reply edge.example.net is 203.0.113.6
+Dec 11 10:00:01 dnsmasq[1]: reply other.example.org is 203.0.113.7
+Dec 11 10:00:01 dnsmasq[1]: reply other.example.org is 203.0.113.8
+Dec 11 10:00:02 dnsmasq[1]: reply a.example.com is <CNAME>
+Dec 11 10:00:02 dnsmasq[1]: reply b.example.net is 203.0.113.9
+Dec 11 10:00:02 dnsmasq[1]: reply c.example.org is <CNAME>
+Dec 11 10:00:02 dnsmasq[1]: reply d.example.org is 203.0.113.10
+Dec 11 10:00:03 dnsmasq[1]: reply e.example.com is <CNAME>
+Dec 11 10:00:03 dnsmasq[1]: reply f.example.net is NODATA
+Dec 11 10:00:03 dnsmasq[1]: reply g.example.org is 203.0.113.11
+",
+        );
+        assert_eq!(d.lookup(&ip("203.0.113.5")), Some("www.example.com"));
+        assert_eq!(d.lookup(&ip("203.0.113.6")), Some("www.example.com"));
+        // A reply for a domain that is not the last CNAME target starts afresh.
+        assert_eq!(d.lookup(&ip("203.0.113.7")), Some("other.example.org"));
+        assert_eq!(d.lookup(&ip("203.0.113.8")), Some("other.example.org"));
+        assert_eq!(d.lookup(&ip("203.0.113.9")), Some("a.example.com"));
+        // A CNAME for another domain after an answer is a new chain.
+        assert_eq!(d.lookup(&ip("203.0.113.10")), Some("c.example.org"));
+        assert_eq!(d.lookup(&ip("203.0.113.11")), Some("g.example.org"));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 pub const MINUTE: u64 = 60;
@@ -227,7 +227,7 @@ impl DomainEntry {
 pub struct DeviceInfo {
     pub name: Option<String>,
     /// Last time and destination of DNS traffic that bypassed the router.
-    pub outside_dns: Option<(u64, IpAddr)>,
+    pub outside_dns: Option<(u64, SocketAddr)>,
 }
 
 /// Everything the Traffic page shows over time. Device values are [download, upload];
@@ -310,7 +310,7 @@ impl Stats {
         }
     }
 
-    pub fn mark_outside_dns(&mut self, ip: IpAddr, now: u64, dst: IpAddr) {
+    pub fn mark_outside_dns(&mut self, ip: IpAddr, now: u64, dst: SocketAddr) {
         if let Some(i) = self.info_mut(ip) {
             i.outside_dns = Some((now, dst));
         }
@@ -321,7 +321,7 @@ impl Stats {
     }
 
     /// The outside DNS destination seen in the last 24 h, if any.
-    pub fn outside_dns(&self, ip: &IpAddr, now: u64) -> Option<IpAddr> {
+    pub fn outside_dns(&self, ip: &IpAddr, now: u64) -> Option<SocketAddr> {
         match self.info.get(ip)?.outside_dns {
             Some((t, dst)) if t + DAY > now => Some(dst),
             _ => None,
@@ -548,7 +548,7 @@ mod tests {
                 s.record(T0, dev, &format!("d{d}.example.com"), &app, &cat, 10, 1);
             }
             s.set_name(dev, Some(format!("host-{i}")));
-            s.mark_outside_dns(dev, T0, ip("203.0.113.53"));
+            s.mark_outside_dns(dev, T0, "203.0.113.53:443".parse().unwrap());
         }
         assert_eq!(s.devices.len(), MAX_DEVICES);
         assert!(s.devices.has_other());
@@ -588,7 +588,7 @@ mod tests {
                 s.record(T0 + i as u64 % 60, dev, &domain, &app, &cat, 10, 1);
             }
             s.set_name(dev, Some(format!("host-{i}")));
-            s.mark_outside_dns(dev, T0, ip("203.0.113.53"));
+            s.mark_outside_dns(dev, T0, "203.0.113.53:443".parse().unwrap());
         }
         assert_eq!(s.devices.len(), MAX_DEVICES);
         assert_eq!(s.apps.len(), MAX_APPS);
@@ -621,8 +621,9 @@ mod tests {
     fn outside_dns_mark_lasts_a_day() {
         let mut s = Stats::default();
         let d = ip("192.0.2.10");
-        s.mark_outside_dns(d, T0, ip("203.0.113.53"));
-        assert_eq!(s.outside_dns(&d, T0 + HOUR), Some(ip("203.0.113.53")));
+        let dst: SocketAddr = "203.0.113.53:853".parse().unwrap();
+        s.mark_outside_dns(d, T0, dst);
+        assert_eq!(s.outside_dns(&d, T0 + HOUR), Some(dst));
         assert_eq!(s.outside_dns(&d, T0 + DAY), None);
     }
 
