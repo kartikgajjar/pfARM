@@ -65,3 +65,9 @@
 {"time": "2026-12-12T01:15:49-08:00", "item": "PF-2", "kind": "verdict", "row": "R3", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-12T01:16:02-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 44348, "note": "working level A0"}
 {"time": "2026-12-12T01:16:05-08:00", "item": "PF-2", "kind": "merged", "row": "R3"}
+{"time": "2026-12-12T01:16:38-08:00", "item": "PF-2", "kind": "packet-start", "row": "R4", "note": "open"}
+{"time": "2026-12-12T01:22:29-08:00", "item": "PF-2", "kind": "verdict", "row": "R4", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T08:56:24-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 18300, "note": "working level A0"}
+{"time": "2026-12-12T08:56:45-08:00", "item": "PF-2", "kind": "human-look", "row": "R4", "note": "User looked at /traffic live on the router after the PF-2 deploy and said: \"integrate R4 and mark PF-2 deployed.\""}
+{"time": "2026-12-12T08:56:46-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 53432, "note": "working level A0"}
+{"time": "2026-12-12T08:56:49-08:00", "item": "PF-2", "kind": "merged", "row": "R4"}
