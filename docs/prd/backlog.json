@@ -259,6 +259,20 @@
           "seconds": 855.0,
           "finding": "R2 and R4 passed at about 05:48 but waited about 14 min for R3 (FAIL, Linux check added, fix round, re-verify), because integrate merges every started row of the item together. The warm Linux check then took 8.3 s, against 91 s cold.",
           "action": "Let integrate take only the rows that are done (dispatch.py integrate ITEM --rows R2,R4), so one failing row does not hold back the others."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "integrate (parallel rows conflict)",
+          "seconds": 100.0,
+          "finding": "Integrating R2-R4 together failed twice: first the gate (R2 alone lacked the Linux test fix that R3 carried), then a merge conflict in main.rs and web.rs, because all three rows edited the same router and AppState lines even with the instruction to keep edits small. R3 went in alone; R2 and R4 each need a merge round, then a re-verify and a re-look.",
+          "action": "Before starting parallel rows that add pages, the lead lands a small shared seam on main first (a page registry: one module per page, with no shared lines to edit), or runs page rows one after another. Implemented: integrate --rows to pick and order rows."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "status.py show",
+          "seconds": 0.0,
+          "finding": "status show printed only done/todo per row: it hid that R2 and R4 were verified but not on main, 10 commits behind, and in conflict. The user saw four rows done while two could not be integrated.",
+          "action": "status show now prints per item: rows on main, verify runs and FAILs, row time, findings; per row: verdict history, look (current/stale), commits behind main, conflicting files (git merge-tree) and the next step."
         }
       ]
     }

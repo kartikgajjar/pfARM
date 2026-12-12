@@ -219,7 +219,11 @@ def check_git(d: str, sub: str, args: list[str], default: str, approved: list[st
         if sub == "rebase":
             return "deny", "No rebase in a packet worktree."
         if sub == "merge" and "--ff-only" not in args and "--abort" not in args:
-            return "deny", "In a packet worktree only git merge --ff-only is allowed."
+            # Bringing the default branch into the packet (to resolve conflicts before integrate) is allowed;
+            # merging any other branch is not. Approved by the user: docs/prd/approvals/factory-merge-main.json.
+            rest = [a for a in args if a not in ("--no-edit", "--no-ff", "--continue")]
+            if rest not in ([default], []) or ("--continue" not in args and rest != [default]):
+                return "deny", f"In a packet worktree only git merge --ff-only or git merge {default} is allowed."
         if sub in ("switch", "checkout") and any(a in (default, f"origin/{default}") for a in args):
             return "deny", "A packet worktree stays on its packet branch."
     else:
