@@ -42,7 +42,8 @@ def refuse(msg: str):
 def run_main(fn):
     """Run a CLI main; print REFUSED and exit 1 on Refused. Every run is timed into timings.jsonl."""
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
-    step = Path(sys.argv[0]).stem + "." + (args[0] if args else "run")
+    sub = args[0] if args and re.fullmatch(r"[a-z][a-z_-]*", args[0]) else "run"
+    step = Path(sys.argv[0]).stem + "." + sub
     item = next((a for a in args if re.fullmatch(r"[A-Z]+-\d+", a)), "")
     row = next((a for a in args if re.fullmatch(r"R\d+", a)), "")
     t0, code = time.perf_counter(), 1

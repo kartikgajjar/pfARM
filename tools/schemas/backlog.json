@@ -108,6 +108,37 @@
                 }
               }
             }
+          },
+          "harness_findings": {
+            "type": "array",
+            "description": "written by tools/timing.py finding: where the harness spent time and what to do about it",
+            "items": {
+              "type": "object",
+              "required": [
+                "date",
+                "step",
+                "seconds",
+                "finding",
+                "action"
+              ],
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                },
+                "seconds": {
+                  "type": "number"
+                },
+                "finding": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }

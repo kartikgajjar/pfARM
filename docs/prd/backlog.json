@@ -39,14 +39,15 @@
           "human_look": false,
           "brief": "docs/briefs/PF-1-R1.md",
           "timing": {
-            "wall_s": 729,
+            "wall_s": 900,
             "first": "2026-12-12T05:25:25Z",
-            "last": "2026-12-11T21:37:34-08:00",
+            "last": "2026-12-11T21:40:25-08:00",
             "steps": {
               "start.worktree_add": 0.2,
               "verify.proof": 55.4,
               "verify.verifier_call": 109.6,
-              "dispatch.verify": 169.0
+              "dispatch.verify": 169.0,
+              "integrate.gate": 8.8
             },
             "marks": [
               "lead.brief_ready",
@@ -55,7 +56,8 @@
               "lead.dev_returned",
               "lead.dev_spawned",
               "lead.dev_done",
-              "lead.user_asked"
+              "lead.user_asked",
+              "lead.user_answered"
             ]
           }
         },
@@ -76,12 +78,17 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R2.md",
           "timing": {
-            "wall_s": 0,
+            "wall_s": 871,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-12T05:26:19Z",
-            "steps": {},
+            "last": "2026-12-11T21:40:50-08:00",
+            "steps": {
+              "status.ready": 0.2,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.7
+            },
             "marks": [
-              "lead.brief_ready"
+              "lead.brief_ready",
+              "lead.dev_spawned"
             ]
           }
         },
@@ -101,12 +108,17 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R3.md",
           "timing": {
-            "wall_s": 0,
+            "wall_s": 872,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-12T05:26:19Z",
-            "steps": {},
+            "last": "2026-12-11T21:40:51-08:00",
+            "steps": {
+              "status.ready": 0.2,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.7
+            },
             "marks": [
-              "lead.brief_ready"
+              "lead.brief_ready",
+              "lead.dev_spawned"
             ]
           }
         },
@@ -126,12 +138,17 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R4.md",
           "timing": {
-            "wall_s": 0,
+            "wall_s": 872,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-12T05:26:19Z",
-            "steps": {},
+            "last": "2026-12-11T21:40:51-08:00",
+            "steps": {
+              "status.ready": 0.2,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.7
+            },
             "marks": [
-              "lead.brief_ready"
+              "lead.brief_ready",
+              "lead.dev_spawned"
             ]
           }
         }
@@ -146,6 +163,57 @@
         "U25",
         "U26",
         "U27"
+      ],
+      "harness_findings": [
+        {
+          "date": "2026-12-11",
+          "step": "lead.dev (pf-dev author)",
+          "seconds": 430.0,
+          "finding": "Writing the packet is the largest step: R1 took 430 s (50 tool uses) for about 2,500 lines plus Context7 lookups. A fix round took 89 s.",
+          "action": "Expected cost of the work. Keep rows small; put exact API notes (crate versions, deprecated calls) in the brief so the author spends less time on lookups."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify.verifier_call",
+          "seconds": 110.0,
+          "finding": "The headless verifier takes about 55 s per run, the same on the second run even though only 3 files changed.",
+          "action": "Give the verifier on run 2+ the diff since its last verdict plus the earlier findings, so it re-reads less. Try the standard model for re-runs."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify (FAIL loop)",
+          "seconds": 273.0,
+          "finding": "One verifier FAIL (concurrent logins bypassing the rate limit) cost a full loop: verify 103 s + fix 89 s + re-verify 66 s + lead time.",
+          "action": "Briefs for security rows name the concurrency and table-full cases as Bar lines, so the author tests them before verify."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verify.proof",
+          "seconds": 47.6,
+          "finding": "Proof was 47.6 s cold (test 25 s, clippy 22 s) and 8 s warm on the second run: the shared CARGO_TARGET_DIR works.",
+          "action": "Keep the shared target dir. Warm the target dir on main after each integrate, so the first verify of the next rows starts warm."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "integrate.gate",
+          "seconds": 8.8,
+          "finding": "The integrate gate re-ran the proof (8.8 s) because the merge result tree differs from the verified packet tree (main had moved by timing and backlog commits).",
+          "action": "Acceptable while warm. To reuse the proof, avoid committing on main between verify and integrate, or reuse it when the merge changes only non-code files."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "verifier notes (cross-build)",
+          "seconds": 0.0,
+          "finding": "Both verifier runs noted that the aarch64 cross-build is not in the proof, so the Bar line about it is met by inspection only; the lead ran it by hand (1.6 MB static binary).",
+          "action": "Add packaging/cross-build.py to the proof commands (config/factory-profile.yaml is high risk: needs a user approval record)."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "timing records",
+          "seconds": 0.0,
+          "finding": "Gate runs were recorded under the commit sha as the step name, and the lead steps were invisible to the scripts.",
+          "action": "Fixed: run_main names steps by subcommand only; the lead marks its steps with timing.py mark; row timings sync into backlog.json."
+        }
       ]
     }
   ]

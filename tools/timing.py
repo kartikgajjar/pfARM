@@ -4,6 +4,8 @@
   timing.py mark STEP [--item ITEM] [--row ROW] [--note N]   record a lead milestone now (brief written, agent
                                                               started, agent done, user asked, user answered...)
   timing.py sync [--item ITEM]                               write each row's timing summary into backlog.json
+  timing.py finding ITEM --step S --seconds N --text T --action A
+                                                              record a harness performance finding on the item
   timing.py report [--item ITEM] [--json]                    per step: count, total, mean, max seconds; then the
                                                               lead timeline per row with the gap between marks
 
@@ -79,12 +81,34 @@ def row_summary(recs: list[dict], item: str, row: str) -> dict | None:
             "steps": steps, "marks": [m["step"] for m in mine if m.get("kind") == "mark"]}
 
 
-def sync(item: str = "", cwd=None) -> int:
-    """Copy row timing summaries into docs/prd/backlog.json (main tree only; the file stays schema-valid)."""
+def _backlog_path(cwd=None) -> Path:
     root = fl.main_tree(cwd)
     if Path(fl.git("rev-parse", "--show-toplevel", cwd=cwd).strip()).resolve() != root.resolve():
-        fl.refuse("timing sync writes backlog.json and runs in the main tree only")
-    path = root / "docs" / "prd" / "backlog.json"
+        fl.refuse("timing writes backlog.json and runs in the main tree only")
+    return root / "docs" / "prd" / "backlog.json"
+
+
+def _save(path: Path, b: dict) -> None:
+    errs = fl.validate(b, fl.schema("backlog"))
+    if errs:
+        fl.refuse("backlog would be invalid: " + "; ".join(errs[:5]))
+    path.write_text(json.dumps(b, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+
+def add_finding(item: str, finding: dict, cwd=None) -> None:
+    """Append one harness performance finding to the item's harness_findings in backlog.json."""
+    path = _backlog_path(cwd)
+    b = json.loads(fl.read_text(path))
+    it = next((i for i in b["items"] if i["id"] == item), None)
+    if it is None:
+        fl.refuse(f"no item {item}")
+    it.setdefault("harness_findings", []).append(finding)
+    _save(path, b)
+
+
+def sync(item: str = "", cwd=None) -> int:
+    """Copy row timing summaries into docs/prd/backlog.json (main tree only; the file stays schema-valid)."""
+    path = _backlog_path(cwd)
     b = json.loads(fl.read_text(path))
     recs, n = load(cwd), 0
     for it in b["items"]:
@@ -94,11 +118,8 @@ def sync(item: str = "", cwd=None) -> int:
             t = row_summary(recs, it["id"], r["id"])
             if t and r.get("timing") != t:
                 r["timing"], n = t, n + 1
-    errs = fl.validate(b, fl.schema("backlog"))
-    if errs:
-        fl.refuse("backlog would be invalid: " + "; ".join(errs[:5]))
     if n:
-        path.write_text(json.dumps(b, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        _save(path, b)
     return n
 
 
@@ -111,6 +132,12 @@ def main():
     m.add_argument("--row", default="")
     m.add_argument("--note", default="")
     m.add_argument("--at", default="", help="ISO time the step happened, when recorded afterwards")
+    fd = sub.add_parser("finding")
+    fd.add_argument("item")
+    fd.add_argument("--step", required=True)
+    fd.add_argument("--seconds", type=float, required=True)
+    fd.add_argument("--text", required=True)
+    fd.add_argument("--action", required=True)
     s = sub.add_parser("sync")
     s.add_argument("--item", default="")
     r = sub.add_parser("report")
@@ -125,6 +152,11 @@ def main():
             rec["note"] = a.note
         with open(p, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec) + "\n")
+        return 0
+    if a.cmd == "finding":
+        add_finding(a.item, {"date": fl.now()[:10], "step": a.step, "seconds": a.seconds, "finding": a.text,
+                             "action": a.action})
+        print(f"timing: finding added to {a.item}")
         return 0
     if a.cmd == "sync":
         n = sync(a.item)
