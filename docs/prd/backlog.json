@@ -521,6 +521,15 @@
         "Stage 2: understand how the C classifier works (flow tracking, per-protocol dissectors that look at the first packets, guessing by port and address when a dissector does not decide) and reimplement that design clean-room in Rust for the top 20 protocols only on a home network: TLS, QUIC, HTTP, DNS, DoT, DoH, NTP, SSH, WireGuard, OpenVPN, IPsec/IKE, STUN and WebRTC calls, RTP, mDNS, SSDP, DHCP, BitTorrent, RDP, SMB, MQTT. Rules and the protocol list live in an embedded TOML file so more can be added later.",
         "Stage 3: passive device fingerprinting (DHCP options, TCP SYN, TLS ClientHello JA4-style) to label devices by type and OS on the Devices page.",
         "Targets stay U20: helper CPU under 1% at home traffic levels, bounded memory, no per-packet work in user space beyond handshakes."
+      ],
+      "harness_findings": [
+        {
+          "date": "2026-12-12",
+          "step": "verify.verifier_call",
+          "seconds": 0.0,
+          "finding": "ready --brief never stored the brief on the row: PF-2 R1 and R2 were verified without their brief",
+          "action": "ready records the brief path (committed, tested)"
+        }
       ]
     }
   ]
