@@ -79,3 +79,10 @@
 {"time": "2026-12-12T09:18:38-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 68644, "note": "working level A0"}
 {"time": "2026-12-12T09:19:22-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 73352, "note": "working level A0"}
 {"time": "2026-12-12T09:19:26-08:00", "item": "PF-2", "kind": "merged", "row": "R5"}
+{"time": "2026-12-12T11:32:58-08:00", "item": "PF-1", "kind": "item-status", "from": "in work", "to": "built"}
+{"time": "2026-12-12T11:34:56-08:00", "item": "PF-1", "kind": "item-status", "from": "built", "to": "in work"}
+{"time": "2026-12-12T11:34:57-08:00", "item": "PF-1", "kind": "row-added", "row": "R8", "note": "Version 0.3.0"}
+{"time": "2026-12-12T11:35:14-08:00", "item": "PF-1", "kind": "packet-start", "row": "R8", "note": "open"}
+{"time": "2026-12-12T11:39:04-08:00", "item": "PF-1", "kind": "verdict", "row": "R8", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T11:39:08-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 25244, "note": "working level A0"}
+{"time": "2026-12-12T11:39:11-08:00", "item": "PF-1", "kind": "merged", "row": "R8"}
