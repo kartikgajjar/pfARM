@@ -21,10 +21,7 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn run(config: &Config) -> Result<(), String> {
     let hash = crate::cred::read_hash_file(&config.hash_file)?;
-    let mut names = vec!["localhost".to_string()];
-    if !config.listen.ip().is_unspecified() {
-        names.push(config.listen.ip().to_string());
-    }
+    let names = crate::tls::router_names(config.listen.ip());
     let identity = crate::tls::load_or_create(&config.state_dir, &names)?;
     let tls = crate::tls::server_config(&identity)?;
     let state = AppState::new(hash).with_devices(crate::devices::DevicesState::new(
