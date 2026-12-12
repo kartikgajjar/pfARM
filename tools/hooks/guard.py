@@ -63,8 +63,23 @@ def load_json_yaml(p: Path):
     return json.loads("\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#")))
 
 
+_INFO: dict = {}
+
+
+def repo_info(cwd) -> dict:
+    """git dir, common dir and branch from one git process, cached for this hook run."""
+    key = str(cwd)
+    if key not in _INFO:
+        base = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]
+        out = git(base + ["--abbrev-ref", "HEAD"], cwd).splitlines()
+        if len(out) != 3:  # unborn HEAD: no branch name from rev-parse
+            out = git(base, cwd).splitlines()[:2] + [""]
+        _INFO[key] = dict(zip(("git_dir", "common", "branch"), out)) if len(out) == 3 and out[0] else {}
+    return _INFO[key]
+
+
 def main_tree(cwd) -> Path | None:
-    c = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
+    c = repo_info(cwd).get("common")
     if not c:
         return None
     c = Path(c)
@@ -72,9 +87,8 @@ def main_tree(cwd) -> Path | None:
 
 
 def in_linked_worktree(cwd) -> bool:
-    g = git(["rev-parse", "--path-format=absolute", "--git-dir"], cwd)
-    c = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
-    return bool(g and c) and Path(g).resolve() != Path(c).resolve()
+    i = repo_info(cwd)
+    return bool(i) and Path(i["git_dir"]).resolve() != Path(i["common"]).resolve()
 
 
 def private_values(cwd) -> list[str]:
@@ -183,7 +197,7 @@ def parse_git(toks: list[str], cwd: str):
 def check_git(d: str, sub: str, args: list[str], default: str, approved: list[str]):
     """Return (decision, reason) or None."""
     linked = in_linked_worktree(d)
-    branch = git(["rev-parse", "--abbrev-ref", "HEAD"], d)
+    branch = repo_info(d).get("branch", "")
     if "--no-verify" in args or ("-n" in args and sub == "commit"):
         return "deny", "git hooks may not be skipped (--no-verify)."
     if sub == "remote" and args and args[0] in ("add", "set-url", "remove", "rm", "rename", "set-head", "set-branches"):

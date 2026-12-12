@@ -39,14 +39,21 @@ def problems(ctx, st, it, version) -> list[str]:
     if left:
         P.append(f"leftover packet branches: {', '.join(left)}")
     vd = root / "docs/prd/verdicts"
+    covered: dict[str, set] = {}  # file -> blobs covered by any standing verdict of this item
     for r in it["rows"]:
         vs = [fl.read_json(p) for p in vd.glob(f"{it['id']}-{r['id']}-*.json")] if vd.exists() else []
         last = max(vs, key=lambda v: int(v["run"]), default=None)
         if not last or last["verdict"] == "FAIL":
             P.append(f"{it['id']} {r['id']} has no standing PASS verdict")
-        elif any(fl.blob_id("HEAD", f, root) != b for f, b in last["product_files"].items()
-                 if fl.blob_id("HEAD", f, root) != "deleted"):
-            P.append(f"{it['id']} {r['id']}: files changed after the verdict (re-verify)")
+        else:
+            for f, b in last["product_files"].items():
+                covered.setdefault(f, set()).add(b)
+    # A later row may change a file an earlier row touched; the file stands if some row verified its current blob.
+    now_blobs = fl.blob_ids("HEAD", sorted(covered), root)
+    for f, blobs in sorted(covered.items()):
+        cur = now_blobs[f]
+        if cur != "deleted" and cur not in blobs:
+            P.append(f"{it['id']}: {f} changed after its last verdict (re-verify)")
     fb = root / "docs/prd/feedback"
     for p in sorted(fb.glob("*.json")) if fb.exists() else []:
         if not fl.read_json(p).get("triaged"):

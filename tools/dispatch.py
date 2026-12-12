@@ -74,7 +74,8 @@ def cmd_start(a):
             fl.refuse("brief not ready")
     path = wt_path(ctx, a.item, a.row)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fl.git("worktree", "add", "-b", br, str(path), ctx.default, cwd=ctx.root)
+    with fl.timed("start.worktree_add", a.item, a.row, ctx.root):
+        fl.git("worktree", "add", "-b", br, str(path), ctx.default, cwd=ctx.root)
     with fl.Lock(st.ctx.state):
         rows = st.rows()
         cur = rows.get(f"{a.item}/{a.row}", {}).get("state", "todo")
@@ -106,16 +107,23 @@ def verifier_prompt(ctx, it, r, fp, diff, proof):
 def run_proof(ctx, wt: Path, evdir: Path) -> str:
     if not (wt / ctx.profile["proof"]["needs"]).exists():
         return "no Cargo.toml yet: proof commands not run"
-    out = []
+    out, all_ok = [], True
+    cmds = ctx.profile["proof"]["commands"]
+    tree = fl.git("rev-parse", "HEAD^{tree}", cwd=wt)
+    env = fl.cargo_env(ctx.root)
     limit = 60 * (ctx.profile["budgets"]["check_minutes"] or 10)
-    for i, c in enumerate(ctx.profile["proof"]["commands"]):
+    for i, c in enumerate(cmds):
         try:
-            p = subprocess.run(c, cwd=wt, capture_output=True, text=True, timeout=limit)
+            with fl.timed(f"verify.proof.{c[1]}", cwd=ctx.root):
+                p = subprocess.run(c, cwd=wt, capture_output=True, text=True, timeout=limit, env=env)
             log, code = p.stdout + p.stderr, p.returncode
         except (subprocess.TimeoutExpired, FileNotFoundError) as e:
             log, code = str(e), -1
         fl.write_text(evdir / f"proof-{i}.log", log)
         out.append(f"{' '.join(c)} -> exit {code}\n{log[-2000:]}")
+        all_ok = all_ok and code == 0
+    # Recorded by tree: integrate's gate skips the proof when the merge result is this exact tree.
+    fl.write_json(fl.proof_record(tree, ctx.root), {"tree": tree, "ok": all_ok, "commands": cmds, "time": fl.now()})
     return "\n\n".join(out)
 
 
@@ -170,9 +178,11 @@ def cmd_verify(a):
     runs = [p for p in (wt / "docs" / "prd" / "verdicts").glob(f"{a.item}-{a.row}-*.json")] if (wt / "docs/prd/verdicts").exists() else []
     run = str(len(runs) + 1)
     evdir = ctx.evidence / f"{a.item}-{a.row}-{run}"
-    proof = run_proof(ctx, wt, evdir)
+    with fl.timed("verify.proof", a.item, a.row, ctx.root):
+        proof = run_proof(ctx, wt, evdir)
     diff = fl.git("diff", f"{fp['base']}...{br}", cwd=ctx.root)
-    out = call_verifier(ctx, verifier_prompt(ctx, it, r, fp, diff, proof), evdir)
+    with fl.timed("verify.verifier_call", a.item, a.row, ctx.root):
+        out = call_verifier(ctx, verifier_prompt(ctx, it, r, fp, diff, proof), evdir)
     if r.get("human_look") and out["verdict"] != "FAIL":
         out["checked"].append({"bar": "human look", "result": "human_look", "evidence": "recorded by dispatch.py look"})
     pf = {f: fl.blob_id(br, f, ctx.root) for f in fp["product_files"]}
@@ -227,8 +237,9 @@ def cmd_integrate(a):
     lvl = stmod.level_info(ctx)
     st.event(a.item, "integrate-start", pid=os.getppid(), note=f"working level {lvl['working']}")
     if fl.has_remote(root):
-        fl.git("fetch", "--quiet", "origin", default, cwd=root)
-        fl.git("merge", "--ff-only", "--quiet", f"origin/{default}", cwd=root, env=SCRIPT_ENV)
+        with fl.timed("integrate.fetch", a.item, "", root):
+            fl.git("fetch", "--quiet", "origin", default, cwd=root)
+            fl.git("merge", "--ff-only", "--quiet", f"origin/{default}", cwd=root, env=SCRIPT_ENV)
     rows = st.rows()
     looks_p = ctx.state / "looks.json"
     looks = fl.read_json(looks_p) if looks_p.exists() else {}
@@ -257,15 +268,17 @@ def cmd_integrate(a):
             if txt is None:
                 fl.refuse(f"{default} has no {rel}: integrate needs an installed factory")
             fl.write_text(judge / rel, txt)
-        fl.git("worktree", "add", "--detach", str(work), default, cwd=root)
+        with fl.timed("integrate.worktree_add", a.item, "", root):
+            fl.git("worktree", "add", "--detach", str(work), default, cwd=root)
         for r, br in todo:
             pre = fl.git("rev-parse", "HEAD", cwd=work)
             fl.git("merge", "--no-ff", "-q", "-m", f"Merge {br}: {a.item} {r['id']} {r['title']}", br, cwd=work, env=SCRIPT_ENV)
-            g = subprocess.run([sys.executable, str(judge / "tools" / "gate.py"), "--base", pre, "--head", "HEAD",
-                                "--config", str(judge / "config")], cwd=work, capture_output=True, text=True)
+            with fl.timed("integrate.gate", a.item, r["id"], root):
+                g = subprocess.run([sys.executable, str(judge / "tools" / "gate.py"), "--base", pre, "--head", "HEAD",
+                                    "--config", str(judge / "config")], cwd=work, capture_output=True, text=True)
             fl.write_text(ctx.evidence / f"{a.item}-integrate" / f"gate-{r['id']}.txt", g.stdout + g.stderr)
             if g.returncode:
-                fl.refuse(f"gate failed for {br}:\n{g.stdout[-3000:]}")
+                fl.refuse(f"gate failed for {br}:\n{(g.stdout + g.stderr)[-3000:]}")
             st.event(a.item, "merged", row=r["id"])
         merged = fl.git("rev-parse", "HEAD", cwd=work)
     finally:
@@ -295,7 +308,8 @@ def cmd_integrate(a):
             fl.git("worktree", "remove", "--force", str(wt), cwd=root, check=False)
         fl.git("branch", "-D", br, cwd=root, check=False)
     if fl.has_remote(root):
-        fl.git("push", "-q", "origin", default, cwd=root)
+        with fl.timed("integrate.push", a.item, "", root):
+            fl.git("push", "-q", "origin", default, cwd=root)
     print(f"integrated {len(todo)} row(s) of {a.item} into {default}")
     return 0
 

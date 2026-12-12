@@ -135,6 +135,43 @@ def blob_id(ref: str, path: str, cwd=None) -> str:
     return out or "deleted"
 
 
+def _cat_file(mode: str, ref: str, paths, cwd=None) -> list:
+    """One git cat-file process for many paths (instead of one git process per path)."""
+    paths = list(paths)
+    if not paths:
+        return []
+    inp = "".join(f"{ref}:{p}\n" for p in paths).encode("utf-8")
+    out = subprocess.run(["git", "cat-file", mode], input=inp, cwd=cwd, capture_output=True, check=True).stdout
+    res, i = [], 0
+    for _ in paths:
+        nl = out.index(b"\n", i)
+        head = out[i:nl].decode("utf-8", "replace").split()
+        i = nl + 1
+        if len(head) != 3:  # "<name> missing" / "ambiguous"
+            res.append(None)
+            continue
+        sha, typ, size = head[0], head[1], int(head[2])
+        if mode == "--batch":
+            body = out[i:i + size]
+            i += size + 1
+            res.append(body if typ == "blob" else None)
+        else:
+            res.append(sha if typ == "blob" else None)
+    return res
+
+
+def read_blobs(ref: str, paths, cwd=None) -> dict:
+    """{path: bytes or None} for many files at ref, in one process."""
+    paths = list(paths)
+    return dict(zip(paths, _cat_file("--batch", ref, paths, cwd)))
+
+
+def blob_ids(ref: str, paths, cwd=None) -> dict:
+    """{path: blob sha, or "deleted"} for many files at ref, in one process (same values as blob_id)."""
+    paths = list(paths)
+    return {p: (s or "deleted") for p, s in zip(paths, _cat_file("--batch-check", ref, paths, cwd))}
+
+
 def changed_files(base: str, head: str, cwd=None) -> list[str]:
     out = git("diff", "--name-only", "--no-renames", f"{base}...{head}", cwd=cwd)
     return sorted(f for f in out.split("\n") if f)
@@ -323,6 +360,57 @@ def validate(obj, schema, path="$") -> list[str]:
 
 def schema(name: str) -> dict:
     return read_json(TOOLS / "schemas" / f"{name}.json")
+
+
+# ---------------------------------------------------------------- proof reuse
+
+def cargo_env(cwd=None) -> dict:
+    """Environment for proof commands: one shared cargo target dir in the main tree, so packet and integrate
+    worktrees reuse compiled dependencies instead of building them from scratch each time."""
+    env = dict(os.environ)
+    env.setdefault("CARGO_TARGET_DIR", str(main_tree(cwd) / "target"))
+    return env
+
+
+def proof_record(tree: str, cwd=None) -> Path:
+    return main_tree(cwd) / ".factory" / "state" / "proofs" / f"{tree}.json"
+
+
+def proof_passed_for(tree: str, commands, cwd=None) -> bool:
+    """True when the proof commands already passed on this exact git tree (recorded by dispatch.py verify)."""
+    p = proof_record(tree, cwd)
+    if not p.exists():
+        return False
+    try:
+        rec = read_json(p)
+    except (ValueError, OSError):
+        return False
+    return rec.get("ok") is True and rec.get("commands") == commands
+
+
+# ---------------------------------------------------------------- timings
+
+class timed:
+    """Time a harness step; appends to .factory/state/timings.jsonl in the main tree (for status.py measures)."""
+
+    def __init__(self, step: str, item: str = "", row: str = "", cwd=None):
+        self.step, self.item, self.row, self.cwd = step, item, row, cwd
+
+    def __enter__(self):
+        self.t0 = time.perf_counter()
+        return self
+
+    def __exit__(self, *exc):
+        secs = round(time.perf_counter() - self.t0, 3)
+        try:
+            p = main_tree(self.cwd) / ".factory" / "state" / "timings.jsonl"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({"time": now(), "step": self.step, "item": self.item, "row": self.row,
+                                    "seconds": secs, "ok": exc[0] is None}) + "\n")
+        except Exception:
+            pass
+        return False
 
 
 # ---------------------------------------------------------------- lock

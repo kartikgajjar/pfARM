@@ -31,23 +31,24 @@ import guard  # noqa: E402
 def verdicts_at(ref, cwd):
     out = fl.git("ls-tree", "-r", "--name-only", ref, "--", "docs/prd/verdicts", cwd=cwd, check=False)
     res = []
-    for p in out.split("\n"):
-        if p.endswith(".json"):
-            try:
-                res.append((p, json.loads(fl.show_file(ref, p, cwd) or "{}")))
-            except json.JSONDecodeError:
-                res.append((p, None))
+    blobs = fl.read_blobs(ref, [p for p in out.split("\n") if p.endswith(".json")], cwd)
+    for p, b in blobs.items():
+        try:
+            res.append((p, json.loads((b or b"{}").decode("utf-8"))))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            res.append((p, None))
     return res
 
 
 def approvals_at(ref, cwd):
     out = fl.git("ls-tree", "-r", "--name-only", ref, "--", "docs/prd/approvals", cwd=cwd, check=False)
     paths = set()
+    blobs = fl.read_blobs(ref, [p for p in out.split("\n") if p.endswith(".json")], cwd)
     for p in out.split("\n"):
         if p.endswith(".json"):
             try:
-                a = json.loads(fl.show_file(ref, p, cwd) or "{}")
-            except json.JSONDecodeError:
+                a = json.loads((blobs.get(p) or b"{}").decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             if a.get("approved_by") == "user" and a.get("decision"):
                 paths.update(a.get("paths", []))
@@ -82,11 +83,10 @@ def run(argv=None) -> dict:
     # 3. privacy and secrets
     values = guard.private_values(cwd)
     hits = []
-    for f in files:
-        r = subprocess.run(["git", "show", f"{head}:{f}"], cwd=cwd, capture_output=True)
-        if r.returncode != 0 or b"\0" in r.stdout[:8000]:
+    for f, data in fl.read_blobs(head, files, cwd).items():
+        if data is None or b"\0" in data[:8000]:
             continue
-        h = guard.scan_text(r.stdout.decode("utf-8", "replace"), values)
+        h = guard.scan_text(data.decode("utf-8", "replace"), values)
         if h:
             hits.append(f"{f}: {'; '.join(h)}")
     rep["checks"]["privacy"] = "fail" if hits else "pass"
@@ -114,8 +114,9 @@ def run(argv=None) -> dict:
         if v["verdict"] in ("PASS", "PASS+NOTES"):
             good.append(v)
     uncovered = []
+    head_blobs = fl.blob_ids(head, product, cwd)
     for f in product:
-        blob = fl.blob_id(head, f, cwd)
+        blob = head_blobs[f]
         ok = [v for v in good if v["product_files"].get(f) == blob]
         need = fl.required_role(tier, ctx.is_risk(f), False, ctx.profile["autonomy"]["earned"])
         if need == "verifier":
@@ -134,12 +135,15 @@ def run(argv=None) -> dict:
     # 2. proof
     if a.no_proof:
         rep["checks"]["proof"] = "not run (--no-proof)"
+    elif (ctx.root / ctx.profile["proof"]["needs"]).exists() and product and fl.proof_passed_for(
+            fl.git("rev-parse", f"{head}^{{tree}}", cwd=cwd), ctx.profile["proof"]["commands"], cwd):
+        rep["checks"]["proof"] = "pass (reused: the proof already passed on this exact tree)"
     elif (ctx.root / ctx.profile["proof"]["needs"]).exists() and product:
         limit = 60 * (ctx.profile["budgets"]["check_minutes"] or 10)
         for c in ctx.profile["proof"]["commands"]:
             t0 = time.monotonic()
             try:
-                r = subprocess.run(c, cwd=cwd, capture_output=True, text=True, timeout=limit)
+                r = subprocess.run(c, cwd=cwd, capture_output=True, text=True, timeout=limit, env=fl.cargo_env(cwd))
                 ok = r.returncode == 0
                 tail = (r.stdout + r.stderr)[-1500:]
             except (subprocess.TimeoutExpired, FileNotFoundError) as e:

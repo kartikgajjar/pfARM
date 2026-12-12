@@ -344,6 +344,70 @@ class TestGate(Base):
         r.git("commit", "-q", "-m", "tamper", env={"FACTORY_SCRIPT": "1"})
         self.refused(r.tool("gate.py", "--base", base), "fingerprint")
 
+    def test_batched_blob_helpers(self):
+        r = self.r
+        r.write("src/a.rs", "a\n")
+        r.write("src/b c.rs", "b\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "ab", env={"FACTORY_SCRIPT": "1"})
+        paths = ["src/a.rs", "src/b c.rs", "src/missing.rs", "src"]
+        ids = fl.blob_ids("HEAD", paths, r.root)
+        self.assertEqual(ids, {p: fl.blob_id("HEAD", p, r.root) if p != "src" else "deleted" for p in paths})
+        blobs = fl.read_blobs("HEAD", paths, r.root)
+        self.assertEqual(blobs["src/a.rs"], b"a\n")
+        self.assertEqual(blobs["src/b c.rs"], b"b\n")
+        self.assertIsNone(blobs["src/missing.rs"])
+        self.assertIsNone(blobs["src"])
+
+    def test_proof_reuse_only_on_exact_tree(self):
+        r = self.r
+        base = r.git("rev-parse", "HEAD")
+        r.write("Cargo.toml", "[package]\n")
+        r.write("src/lib.rs", "pub fn f() {}\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "x", env={"FACTORY_SCRIPT": "1"})
+        cmds = fl.load_yaml(r.root / "config/factory-profile.yaml")["proof"]["commands"]
+        tree = r.git("rev-parse", "HEAD^{tree}")
+        self.assertFalse(fl.proof_passed_for(tree, cmds, r.root))
+        fl.write_json(fl.proof_record(tree, r.root), {"tree": tree, "ok": False, "commands": cmds})
+        self.assertFalse(fl.proof_passed_for(tree, cmds, r.root))
+        fl.write_json(fl.proof_record(tree, r.root), {"tree": tree, "ok": True, "commands": cmds[:1]})
+        self.assertFalse(fl.proof_passed_for(tree, cmds, r.root))
+        fl.write_json(fl.proof_record(tree, r.root), {"tree": tree, "ok": True, "commands": cmds})
+        self.assertTrue(fl.proof_passed_for(tree, cmds, r.root))
+        rep = json.loads(r.tool("gate.py", "--base", base, "--report").stdout.split("\n", 0)[0] or "{}")
+        self.assertIn("reused", rep["checks"]["proof"])
+        r.write("src/lib.rs", "pub fn g() {}\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "y", env={"FACTORY_SCRIPT": "1"})
+        self.assertFalse(fl.proof_passed_for(r.git("rev-parse", "HEAD^{tree}"), cmds, r.root))
+
+    def test_ship_two_rows_same_file(self):
+        r = self.r
+        for row in ("R1", "R2"):
+            self.ok(r.tool("status.py", "add-row", "PF-1", "--title", row, "--model", "standard", "--where", "lane",
+                           "--bar", "works"))
+        r.write("src/lib.rs", "one\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "r1", env={"FACTORY_SCRIPT": "1"})
+        b1 = r.git("rev-parse", "HEAD:src/lib.rs")
+        r.write("src/lib.rs", "two\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "r2", env={"FACTORY_SCRIPT": "1"})
+        b2 = r.git("rev-parse", "HEAD:src/lib.rs")
+        for row, blob in (("R1", b1), ("R2", b2)):
+            fl.write_json(r.root / f"docs/prd/verdicts/PF-1-{row}-1.json",
+                          {"run": "1", "verdict": "PASS", "product_files": {"src/lib.rs": blob}})
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "v", env={"FACTORY_SCRIPT": "1"})
+        out = r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run")
+        self.assertNotIn("changed after", out.stdout + out.stderr)
+        r.write("src/lib.rs", "three\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "sneak", env={"FACTORY_SCRIPT": "1"})
+        out = r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run")
+        self.assertIn("src/lib.rs changed after its last verdict", out.stdout + out.stderr)
+
     def test_high_risk_and_privacy(self):
         r = self.r
         base = r.git("rev-parse", "HEAD")
