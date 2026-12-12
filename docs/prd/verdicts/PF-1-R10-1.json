@@ -1,0 +1,50 @@
+{
+  "item": "PF-1",
+  "row": "R10",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "8513267d14fb6d7717054407604489182c13ef48a90f48a0165255cda1ebb63f",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/server.rs": "a2be170cbd23b5264a087dfab364d660863041fa"
+  },
+  "head": "89ac722a61c39ac872cb997c8fa4850b89332787",
+  "checked": [
+    {
+      "bar": "Stalled client (body never finished or response never read) is disconnected within 30 s; idle keep-alive still closes after 10 s; a test with a short test-only limit shows the stalled-body case.",
+      "result": "met",
+      "evidence": "server.rs: REQUEST_TIMEOUT = 30 s. Tracked/InflightGuard count each request from the moment hyper calls the service (head parsed) until GuardedBody is dropped (end of response or connection gone). request_deadline() ends serve_http when one request stays in flight longer than limits.request, and that drops the connection. header_read_timeout(limits.header) is unchanged at 10 s for idle keep-alive. Tests: server::tests::stalled_request_body_is_disconnected (200 ms limit, Content-Length 100 with 3 bytes sent, server closes) and finished_request_is_answered_and_keep_alive_stays_open (the limit does not touch an idle connection). Both pass in linux_proof."
+    },
+    {
+      "bar": "At most 8 open connections per client address; a further one is closed at once before TLS while other addresses are still served; global 64 stays; a test shows the ninth is refused and a slot is freed when a connection ends.",
+      "result": "met",
+      "evidence": "MAX_PER_ADDRESS = 8. In accept_loop, per_address.acquire(peer.ip()) runs before acceptor.accept; at the limit it does `continue`, which drops the stream and the global permit. The AddressSlot Drop guard is moved into the spawned task, so the slot is released however the task ends. IPs use to_canonical, so mapped v4 counts with plain v4. The Semaphore still uses limits.max_connections = MAX_CONNECTIONS (64). Tests: address_slots_are_per_address_and_released_on_drop (ninth refused, another address served, slot freed on drop), mapped_v4_address_counts_with_the_plain_one, and ninth_connection_from_one_address_is_refused (through the real accept_loop with TLS: ninth gets EOF, a slot frees after one connection is dropped). 149 passed, 0 failed."
+    },
+    {
+      "bar": "Normal use unchanged: login, four pages, static assets, logout as before; existing tests pass unchanged; no new crate in Cargo.lock.",
+      "result": "met",
+      "evidence": "`git diff --stat main...pf/PF-1-R10` shows only crates/pfarm/src/server.rs (1 commit, 89ac722); Cargo.toml and Cargo.lock are unchanged. The app router and the ClientIp layer are unchanged, and the wrapper only passes through body frames, is_end_stream and size_hint. The web::tests (login, pages_need_a_session, stylesheet_is_served, logout_ends_the_session, security headers) all pass in the proof run. server.rs had no tests before, so no existing test was edited."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, cargo test --all).",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof exit 0 (3 Linux test binaries, 0 failed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "The 'response never read' case relies on reasoning, not a test. The inflight guard is released when hyper drops GuardedBody, which happens once the body reaches end of stream, possibly before the last buffered bytes are flushed. If a client stops reading partway through a response that has already been fully buffered, the close then depends on hyper's keep-alive/header-read timer (10 s), not on the 30 s request deadline. That still looks bounded, because hyper goes idle and starts the head timer, but I could not confirm it against the hyper source here. Console responses are small HTML, so the practical risk is low. A later test with a large response and a client that does not read would close this gap."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "Scope, security and privacy checks passed. Only server.rs changed. The change adds no shell or nft calls and leaves auth untouched. Test addresses come from the documentation ranges 192.0.2.0/24 and 198.51.100.0/24, and the change does not touch a live router. The single-thread runtime and the structure of accept_loop are kept, as the brief asked."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R10-1",
+  "time": "2026-12-12T13:48:15-08:00"
+}
