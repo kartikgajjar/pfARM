@@ -223,6 +223,183 @@ pub fn dns_query(name: &str) -> Vec<u8> {
     m
 }
 
+/// An IKEv2 IKE_SA_INIT request (RFC 7296 section 3.1): the 28-byte header, then 8 bytes
+/// standing in for its payloads.
+pub fn ike_sa_init() -> Vec<u8> {
+    let mut m = vec![1, 2, 3, 4, 5, 6, 7, 8];
+    m.extend_from_slice(&[0; 8]); // responder SPI, zero in the first request
+    m.extend_from_slice(&[33, 0x20, 34, 0x08]); // SA payload next, v2.0, IKE_SA_INIT, Initiator
+    m.extend_from_slice(&[0, 0, 0, 0]); // message ID 0
+    m.extend_from_slice(&36u32.to_be_bytes());
+    m.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0]);
+    m
+}
+
+/// `m` behind the non-ESP marker of UDP port 4500 (RFC 3948 section 2.2).
+pub fn non_esp(m: &[u8]) -> Vec<u8> {
+    let mut p = vec![0; 4];
+    p.extend_from_slice(m);
+    p
+}
+
+/// A STUN Binding request (RFC 8489 section 5) with one SOFTWARE attribute.
+pub fn stun_binding() -> Vec<u8> {
+    let mut m = vec![0x00, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42];
+    m.extend_from_slice(&[7; 12]); // transaction ID
+    m.extend_from_slice(&[0x80, 0x22, 0x00, 0x08]);
+    m.extend_from_slice(b"example1");
+    m
+}
+
+/// An RTP packet (RFC 3550 section 5.1): version 2, no padding, extension or CSRC, 160 bytes
+/// of payload (20 ms of G.711).
+pub fn rtp(ssrc: u32, seq: u16, pt: u8) -> Vec<u8> {
+    let mut p = vec![0x80, pt];
+    p.extend_from_slice(&seq.to_be_bytes());
+    p.extend_from_slice(&(u32::from(seq) * 160).to_be_bytes());
+    p.extend_from_slice(&ssrc.to_be_bytes());
+    p.resize(12 + 160, 0xd5);
+    p
+}
+
+/// The start of a DTLS 1.2 handshake record holding a ClientHello (RFC 6347 section 4.1).
+pub fn dtls_hello() -> Vec<u8> {
+    let mut p = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 1];
+    p.resize(13 + 40, 0);
+    p
+}
+
+fn name(m: &mut Vec<u8>, name: &str) {
+    for label in name.split('.').filter(|l| !l.is_empty()) {
+        m.push(label.len() as u8);
+        m.extend_from_slice(label.as_bytes());
+    }
+    m.push(0);
+}
+
+/// An mDNS query (RFC 6762) for the PTR records of `n`: ID 0, no flags, the unicast-response
+/// bit set in the class (section 5.4).
+pub fn mdns_query(n: &str) -> Vec<u8> {
+    let mut m = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    name(&mut m, n);
+    m.extend_from_slice(&[0, 12, 0x80, 1]);
+    m
+}
+
+/// An mDNS response (RFC 6762 section 18): one A record for `n`, address 192.0.2.20.
+pub fn mdns_answer(n: &str) -> Vec<u8> {
+    let mut m = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    name(&mut m, n);
+    m.extend_from_slice(&[0, 1, 0x80, 1, 0, 0, 0, 120, 0, 4, 192, 0, 2, 20]);
+    m
+}
+
+/// An SSDP search (UPnP Device Architecture 1.1 section 1.3.2).
+pub const SSDP_SEARCH: &[u8] = b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\
+MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n";
+/// An SSDP announcement (UPnP Device Architecture 1.1 section 1.2.2).
+pub const SSDP_NOTIFY: &[u8] = b"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\
+NT: upnp:rootdevice\r\nNTS: ssdp:alive\r\n\
+USN: uuid:00000000-0000-0000-0000-000000000000::upnp:rootdevice\r\n\r\n";
+
+/// A DHCPDISCOVER (RFC 2131 section 2, options RFC 2132) from 00:00:5e:00:53:01.
+pub fn dhcp_discover() -> Vec<u8> {
+    let mut m = vec![1, 1, 6, 0, 0x12, 0x34, 0x56, 0x78, 0, 0, 0x80, 0];
+    m.extend_from_slice(&[0; 16]); // ciaddr, yiaddr, siaddr, giaddr
+    m.extend_from_slice(&[0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
+    m.resize(236, 0); // rest of chaddr, sname, file
+    m.extend_from_slice(&[99, 130, 83, 99, 53, 1, 1, 255]);
+    m
+}
+
+/// A BitTorrent handshake (BEP 3): the protocol string, 8 reserved bytes, the info hash and
+/// the peer ID.
+pub fn bt_handshake() -> Vec<u8> {
+    let mut m = vec![19];
+    m.extend_from_slice(b"BitTorrent protocol");
+    m.extend_from_slice(&[0; 8]);
+    m.extend_from_slice(&[0xab; 20]);
+    m.extend_from_slice(b"-XX0001-example12345");
+    m
+}
+
+/// A uTP SYN (BEP 29): type 4 and version 1, no extension, connection ID, timestamps, window,
+/// sequence number 1, ack number 0.
+pub fn utp_syn() -> Vec<u8> {
+    let mut m = vec![0x41, 0, 0x12, 0x34];
+    m.extend_from_slice(&[0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 1, 0, 0]);
+    m
+}
+
+/// A DHT ping query and its answer (BEP 5).
+pub const DHT_PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+pub const DHT_PONG: &[u8] = b"d1:rd2:id20:mnopqrstuvwxyz123456e1:t2:aa1:y1:re";
+
+/// An RDP connection request (MS-RDPBCGR 2.2.1.1): TPKT header, X.224 connection request,
+/// optionally a cookie, and an RDP negotiation request.
+pub fn rdp_request(cookie: bool) -> Vec<u8> {
+    let mut rest = Vec::new();
+    if cookie {
+        rest.extend_from_slice(b"Cookie: mstshash=example\r\n");
+    }
+    rest.extend_from_slice(&[1, 0, 8, 0, 3, 0, 0, 0]);
+    let total = 4 + 7 + rest.len();
+    let mut m = vec![3, 0];
+    m.extend_from_slice(&(total as u16).to_be_bytes());
+    m.extend_from_slice(&[(total - 5) as u8, 0xe0, 0, 0, 0, 0, 0]);
+    m.extend_from_slice(&rest);
+    m
+}
+
+fn netbios(msg: &[u8]) -> Vec<u8> {
+    let mut m = vec![0];
+    m.extend_from_slice(&(msg.len() as u32).to_be_bytes()[1..]);
+    m.extend_from_slice(msg);
+    m
+}
+
+/// An SMB2 request (MS-SMB2 2.2.1.2) with `command` and `body`, behind the 4-byte transport
+/// header (MS-SMB2 2.1).
+pub fn smb2(command: u16, body: &[u8]) -> Vec<u8> {
+    let mut h = vec![0xfe, b'S', b'M', b'B', 64, 0, 0, 0, 0, 0, 0, 0];
+    h.extend_from_slice(&command.to_le_bytes());
+    h.resize(64, 0);
+    h.extend_from_slice(body);
+    netbios(&h)
+}
+
+/// An SMB2 NEGOTIATE request (MS-SMB2 2.2.3) offering dialect 3.1.1.
+pub fn smb2_negotiate() -> Vec<u8> {
+    let mut body = vec![36, 0, 1, 0, 1, 0, 0, 0];
+    body.resize(36, 0);
+    body.extend_from_slice(&[0x11, 0x03]);
+    smb2(0, &body)
+}
+
+/// An SMB1 NEGOTIATE request (command 0x72) offering "NT LM 0.12", behind the transport
+/// header.
+pub fn smb1_negotiate() -> Vec<u8> {
+    let mut h = vec![0xff, b'S', b'M', b'B', 0x72];
+    h.resize(32, 0);
+    h.extend_from_slice(&[0, 12, 0, 2]);
+    h.extend_from_slice(b"NT LM 0.12\0");
+    netbios(&h)
+}
+
+/// An MQTT CONNECT (MQTT 3.1.1 section 3.1 for level 4, MQTT 5.0 section 3.1 for level 5)
+/// with a clean session, a keep alive of 60 seconds and the client ID "example".
+pub fn mqtt_connect(level: u8) -> Vec<u8> {
+    let mut v = vec![0, 4, b'M', b'Q', b'T', b'T', level, 0x02, 0, 60];
+    if level == 5 {
+        v.push(0); // no properties
+    }
+    v.extend_from_slice(&[0, 7]);
+    v.extend_from_slice(b"example");
+    let mut m = vec![0x10, v.len() as u8];
+    m.extend_from_slice(&v);
+    m
+}
+
 /// 2001:db8::<last>.
 pub fn v6(last: u16) -> [u8; 16] {
     let mut a = [0u8; 16];

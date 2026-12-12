@@ -129,10 +129,12 @@ pub const UNKNOWN_PROTOCOL: &str = "Unknown";
 
 /// A counted flow's protocol: from its captured payloads when the capture saw it, else guessed
 /// from its server address and port (conntrack's original direction: the source is the
-/// client). A guess is counted under the same name as a detection.
+/// client). A guess is counted under the same name as a detection. ESP and AH flows have no
+/// ports: their IP protocol number names them (IPsec).
 fn protocol_of(f: &Flow, entry: Option<&handshakes::Entry>, known: &Known) -> &'static str {
     let verdict = match entry {
         Some(e) => e.verdict(known),
+        None if Transport::from_ip(f.proto).is_none() => engine::by_ip_protocol(f.proto),
         None => {
             let flow = Transport::from_ip(f.proto).and_then(|transport| {
                 Some(EngineFlow {
@@ -1822,6 +1824,10 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             UNKNOWN_PROTOCOL
         );
         assert_eq!(protocol_of(&flow(1, None), None, &known), UNKNOWN_PROTOCOL);
+        // ESP and AH (IP protocols 50 and 51) are IPsec, by conntrack's protocol number.
+        assert_eq!(protocol_of(&flow(50, None), None, &known), "IPsec");
+        assert_eq!(protocol_of(&flow(51, None), None, &known), "IPsec");
+        assert_eq!(protocol_of(&flow(17, Some(4500)), None, &known), "IPsec");
         assert_eq!(protocol_of(&flow(17, Some(123)), None, &known), "NTP");
         assert_eq!(protocol_of(&flow(6, Some(22)), None, &known), "SSH");
     }

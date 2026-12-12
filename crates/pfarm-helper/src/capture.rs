@@ -1,7 +1,10 @@
 //! Handshake capture: a packet socket on one interface with a classic BPF filter, so the kernel
 //! passes only the first-packet signatures pfarm's classifier reads (TLS ClientHellos, HTTP
-//! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers)
-//! and drops bulk data, and a bounded ring of their bytes. The helper never parses or logs packet contents: it copies bytes into the ring and
+//! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers,
+//! IKEv2, STUN, sampled RTP headers, BitTorrent handshakes, uTP SYNs and DHT queries, RDP
+//! connection requests, SMB negotiation, MQTT CONNECT; see [`filter`]) and drops bulk data,
+//! and a bounded ring of their bytes. The helper never parses or logs packet contents: it
+//! copies bytes into the ring and
 //! hands them, hex-encoded, to pfarm, which parses them unprivileged (crate pfarm-classify).
 //!
 //! The socket, the filter attach and the reading thread exist on Linux only; the filter
@@ -136,6 +139,7 @@ pub mod op {
     pub const LD: u16 = 0x00;
     pub const LDX: u16 = 0x01;
     pub const ST: u16 = 0x02;
+    pub const STX: u16 = 0x03;
     pub const ALU: u16 = 0x04;
     pub const JMP: u16 = 0x05;
     pub const RET: u16 = 0x06;
@@ -200,25 +204,68 @@ const OVPN_PORT: u32 = 1194;
 /// UDP lengths of an OpenVPN hard reset: 14 to 1024 bytes of payload.
 const OVPN_UDP_MIN: u32 = 8 + 14;
 const OVPN_UDP_MAX: u32 = 8 + 1024;
+/// BitTorrent peer handshake (BEP 3): the byte 19 and `Bit`.
+const BT_WORD: &[u8; 4] = b"\x13Bit";
+/// MQTT CONNECT fixed-header byte and the protocol name (MQTT 3.1.1 and 5.0 section 3.1).
+const MQTT_CONNECT: u32 = 0x10;
+const MQTT_WORD: &[u8; 4] = b"MQTT";
+/// TPKT version (RFC 1006) and the X.224 connection request code (MS-RDPBCGR 2.2.1.1).
+const TPKT_VERSION: u32 = 3;
+const X224_CR: u32 = 0xe0;
+/// SMB2 and SMB1 protocol IDs (MS-SMB2 2.2.1, MS-CIFS 2.2.3.1), the SMB1 NEGOTIATE command.
+const SMB2_MAGIC: &[u8; 4] = b"\xfeSMB";
+const SMB1_MAGIC: &[u8; 4] = b"\xffSMB";
+const SMB1_NEGOTIATE: u32 = 0x72;
+/// IKE ports (RFC 7296 section 2, RFC 3948) and the IKEv2 version byte.
+const IKE_PORT: u32 = 500;
+const NAT_T_PORT: u32 = 4500;
+const IKE_V2: u32 = 0x20;
+/// STUN magic cookie and header size (RFC 8489 section 5).
+const STUN_COOKIE: u32 = 0x2112_a442;
+const STUN_HEADER: u32 = 20;
+/// RTP fixed header size and the media payload types (RFC 3550, RFC 3551).
+const RTP_HEADER: u32 = 12;
+const RTP_STATIC_MAX: u32 = 34;
+const RTP_DYNAMIC_MIN: u32 = 96;
+/// A DHT query (BEP 5) starts `d1:ad2:i`.
+const DHT_WORD: &[u8; 4] = b"d1:a";
+const DHT_WORD2: &[u8; 4] = b"d2:i";
+/// uTP SYN (BEP 29): type 4, version 1; UDP lengths of its 20-byte header plus extensions.
+const UTP_SYN: u32 = 0x41;
+const UTP_UDP_MIN: u32 = 8 + 20;
+const UTP_UDP_MAX: u32 = 8 + 60;
 
 fn word(w: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*w)
 }
 
 /// The kernel filter, for a packet socket of type SOCK_DGRAM (the packet starts at the IP
-/// header). In either direction, on any port, it passes:
+/// header). In either direction, on any port unless a port is named, it passes:
 /// - TCP whose payload starts with a TLS handshake record (type 22, version 3.x) holding a
-///   ClientHello (handshake type 1), an HTTP/1.x request method, `SSH-`, or an OpenVPN hard
-///   reset (a 2-byte length that matches the IP length exactly, then a hard reset opcode);
-/// - UDP whose payload starts with a QUIC long header (first two bits set) of version 1 or 2,
-///   a WireGuard handshake initiation or response of its exact size, or an OpenVPN hard reset
-///   of 14 to 1024 bytes. The server v2 and client v3 opcodes (0x40, 0x50) are also QUIC
-///   short-header first bytes, so those pass only to or from port 1194;
+///   ClientHello (handshake type 1), an HTTP/1.x request method, `SSH-`, the BitTorrent
+///   handshake (`\x13Bit`), an MQTT CONNECT (0x10, then `MQTT` after a remaining length of one
+///   or two bytes), an RDP connection request (TPKT version 3, an X.224 connection request,
+///   the TPKT length ending at the IP length), an SMB2 or SMB1 NEGOTIATE (type 0, then the
+///   magic and the NEGOTIATE command; other SMB commands, READ among them, are dropped), or an
+///   OpenVPN hard reset (a 2-byte length that matches the IP length exactly, then a hard reset
+///   opcode);
+/// - UDP whose payload is IKEv2 (version 2.0, from or to port 500, or behind the non-ESP
+///   marker from or to port 4500; ESP on 4500 and the NAT keepalive are dropped), a QUIC long
+///   header (first two bits set) of version 1 or 2, a WireGuard handshake initiation or
+///   response of its exact size, a DHT query (`d1:ad2:i`), a STUN message (two zero bits and
+///   the magic cookie), a uTP SYN (0x41, no timestamp difference, 20 to 60 bytes), an RTP
+///   header with a media payload type whose sequence number ends in 0x00 (one packet in 256
+///   of a stream: a stateless filter cannot tell a stream's first packets, and two sampled
+///   headers are what the RTP dissector needs), or an OpenVPN hard reset of 14 to 1024
+///   bytes. OpenVPN resets pass only to or from port 1194, except the client v2 reset (0x38)
+///   in its plain layout (empty ACK array, packet ID 0), which passes on any port;
 ///
 /// over IPv4 (first fragments only) and IPv6 (TCP or UDP right after the fixed header).
-/// Everything else (TCP data mid-stream, QUIC short headers, WireGuard data), and any packet
-/// too short for a load, is dropped in the kernel. M[0] holds the end of the IP packet (from
-/// the IP length, not the frame, which may carry padding).
+/// Everything else (TCP data mid-stream, BitTorrent pieces, SMB reads, QUIC short headers,
+/// WireGuard data, ESP, most RTP media), and any packet too short for a load, is dropped in the
+/// kernel. mDNS, SSDP, DHCP, DNS and NTP are not passed: a port names them (design PF-2 D1).
+/// M[0] holds the end of the IP packet (from the IP length, not the frame, which may carry
+/// padding); M[1] the start of the TCP payload.
 pub fn filter() -> Vec<Insn> {
     use op::*;
     use Line::{Ja, I, J, L};
@@ -266,14 +313,53 @@ pub fn filter() -> Vec<Insn> {
         Ja("udp"),
         // TCP, X = start of the payload.
         L("tcp"),
+        I(STX, 1), // M[1] = start of the TCP payload, to restore X after a length check
         I(LD | B | IND, 0),
         J(JMP | JEQ | K, 22, "tls", ""),
         I(LD | W | IND, 0),
     ];
-    for w in HTTP_WORDS.iter().copied().chain([SSH_WORD]) {
+    for w in HTTP_WORDS.iter().copied().chain([SSH_WORD, BT_WORD]) {
         src.push(J(JMP | JEQ | K, word(w), "accept", ""));
     }
     src.extend([
+        I(LD | B | IND, 0),
+        J(JMP | JEQ | K, MQTT_CONNECT, "mqtt", ""),
+        J(JMP | JEQ | K, TPKT_VERSION, "rdp", ""),
+        J(JMP | JEQ | K, 0, "smb", "ovtcp0"),
+        // SMB: the session message type 0 and a 24-bit length, then the SMB2 or SMB1 magic;
+        // only NEGOTIATE passes (SMB2 command 0 at payload byte 16, SMB1 command 0x72 at 8).
+        L("smb"),
+        I(LD | W | IND, 4),
+        J(JMP | JEQ | K, word(SMB2_MAGIC), "smb2", ""),
+        J(JMP | JEQ | K, word(SMB1_MAGIC), "smb1", "ovtcp0"),
+        L("smb2"),
+        I(LD | H | IND, 16),
+        J(JMP | JEQ | K, 0, "accept", "ovtcp0"),
+        L("smb1"),
+        I(LD | B | IND, 8),
+        J(JMP | JEQ | K, SMB1_NEGOTIATE, "accept", "ovtcp0"),
+        // MQTT CONNECT: the protocol name after a remaining length of one or two bytes.
+        L("mqtt"),
+        I(LD | W | IND, 4),
+        J(JMP | JEQ | K, word(MQTT_WORD), "accept", ""),
+        I(LD | W | IND, 5),
+        J(JMP | JEQ | K, word(MQTT_WORD), "accept", "ovtcp0"),
+        // RDP: TPKT version 3, reserved 0, an X.224 connection request, and the TPKT length
+        // ending exactly at the end of the IP packet.
+        L("rdp"),
+        I(LD | B | IND, 1),
+        J(JMP | JEQ | K, 0, "", "rdpx"),
+        I(LD | B | IND, 5),
+        I(ALU | AND | K, 0xf0),
+        J(JMP | JEQ | K, X224_CR, "", "rdpx"),
+        I(LD | H | IND, 2),
+        I(ALU | ADD | X, 0),
+        I(LDX | MEM, 0),
+        J(JMP | JEQ | X, 0, "accept", "rdpx"),
+        L("rdpx"),
+        I(LDX | MEM, 1), // X = start of the TCP payload again
+        // OpenVPN over TCP: a 2-byte length (its first byte may be 0 or 3), then the opcode.
+        L("ovtcp0"),
         I(LD | B | IND, 2),
         J(JMP | JEQ | K, OVPN_CLIENT_V1, "ovtcp", ""),
         J(JMP | JEQ | K, OVPN_SERVER_V1, "ovtcp", ""),
@@ -291,20 +377,85 @@ pub fn filter() -> Vec<Insn> {
         J(JMP | JEQ | K, 3, "", "drop"), // version 3.x
         I(LD | B | IND, 5),
         J(JMP | JEQ | K, 1, "accept", "drop"), // ClientHello
-        // UDP, X = start of the UDP header.
+        // UDP, X = start of the UDP header, the payload at X + 8.
         L("udp"),
+        I(LD | H | IND, 0),
+        J(JMP | JEQ | K, IKE_PORT, "ike", ""),
+        J(JMP | JEQ | K, NAT_T_PORT, "natt", ""),
+        I(LD | H | IND, 2),
+        J(JMP | JEQ | K, IKE_PORT, "ike", ""),
+        J(JMP | JEQ | K, NAT_T_PORT, "natt", "udp2"),
+        // IKEv2 on 500: version 2.0 at header byte 17.
+        L("ike"),
+        I(LD | B | IND, 8 + 17),
+        J(JMP | JEQ | K, IKE_V2, "accept", "udp2"),
+        // On 4500: the non-ESP marker and IKEv2 behind it pass; the marker alone (a short
+        // keepalive) does not; ESP (a non-zero SPI) goes on to the other signatures.
+        L("natt"),
+        I(LD | W | IND, 8),
+        J(JMP | JEQ | K, 0, "", "udp2"),
+        I(LD | B | IND, 8 + 4 + 17),
+        J(JMP | JEQ | K, IKE_V2, "accept", "drop"),
+        L("udp2"),
         I(LD | B | IND, 8),
         I(ALU | AND | K, 0xc0),
         J(JMP | JEQ | K, 0xc0, "quic", ""),
+        J(JMP | JEQ | K, 0x80, "rtp", ""),
         I(LD | W | IND, 8),
         J(JMP | JEQ | K, WG_INITIATION, "wg1", ""),
         J(JMP | JEQ | K, WG_RESPONSE, "wg2", ""),
+        J(JMP | JEQ | K, word(DHT_WORD), "dht", ""),
+        I(LD | W | IND, 12),
+        J(JMP | JEQ | K, STUN_COOKIE, "stun", ""),
         I(LD | B | IND, 8),
-        J(JMP | JEQ | K, OVPN_CLIENT_V1, "ovudp", ""),
-        J(JMP | JEQ | K, OVPN_SERVER_V1, "ovudp", ""),
-        J(JMP | JEQ | K, OVPN_CLIENT_V2, "ovudp", ""),
+        J(JMP | JEQ | K, UTP_SYN, "utp", ""),
+        J(JMP | JEQ | K, OVPN_CLIENT_V2, "ov38", ""),
+        J(JMP | JEQ | K, OVPN_CLIENT_V1, "ov1194", ""),
+        J(JMP | JEQ | K, OVPN_SERVER_V1, "ov1194", ""),
         J(JMP | JEQ | K, OVPN_SERVER_V2, "ov1194", ""),
         J(JMP | JEQ | K, OVPN_CLIENT_V3, "ov1194", "drop"),
+        // RTP, one packet in 256 of a stream (sequence number low byte 0), with a media
+        // payload type: two of them name the stream; the rest of the media is dropped.
+        L("rtp"),
+        I(LD | H | IND, 4),
+        J(JMP | JGE | K, 8 + RTP_HEADER, "", "drop"),
+        I(LD | B | IND, 8 + 3),
+        J(JMP | JEQ | K, 0, "", "drop"),
+        I(LD | B | IND, 8 + 1),
+        I(ALU | AND | K, 0x7f),
+        J(JMP | JGT | K, RTP_STATIC_MAX, "", "accept"),
+        J(JMP | JGE | K, RTP_DYNAMIC_MIN, "accept", "drop"),
+        // A DHT query: `d1:ad2:id20:`.
+        L("dht"),
+        I(LD | W | IND, 12),
+        J(JMP | JEQ | K, word(DHT_WORD2), "accept", "drop"),
+        // STUN: two zero bits, then the magic cookie, at least a header long.
+        L("stun"),
+        I(LD | B | IND, 8),
+        J(JMP | JSET | K, 0xc0, "drop", ""),
+        I(LD | H | IND, 4),
+        J(JMP | JGE | K, 8 + STUN_HEADER, "accept", "drop"),
+        // A uTP SYN: extension 0 to 2, no timestamp difference yet, 20 to 60 bytes.
+        L("utp"),
+        I(LD | B | IND, 8 + 1),
+        J(JMP | JGT | K, 2, "drop", ""),
+        I(LD | W | IND, 8 + 8),
+        J(JMP | JEQ | K, 0, "", "drop"),
+        I(LD | H | IND, 4),
+        J(JMP | JGE | K, UTP_UDP_MIN, "", "drop"),
+        J(JMP | JGT | K, UTP_UDP_MAX, "drop", "accept"),
+        // OpenVPN client v2 reset (0x38) off port 1194: only the plain layout (no tls-auth or
+        // tls-crypt): session ID, an empty ACK array, packet ID 0.
+        L("ov38"),
+        I(LD | H | IND, 0),
+        J(JMP | JEQ | K, OVPN_PORT, "ovudp", ""),
+        I(LD | H | IND, 2),
+        J(JMP | JEQ | K, OVPN_PORT, "ovudp", ""),
+        I(LD | B | IND, 8 + 9),
+        J(JMP | JEQ | K, 0, "", "drop"),
+        I(LD | W | IND, 8 + 10),
+        J(JMP | JEQ | K, 0, "ovudp", "drop"),
+        // Every other OpenVPN reset only to or from port 1194.
         L("ov1194"),
         I(LD | H | IND, 0),
         J(JMP | JEQ | K, OVPN_PORT, "ovudp", ""),
@@ -563,6 +714,7 @@ mod tests {
                     };
                 }
                 ST => mem[i.k as usize] = Some(a),
+                STX => mem[i.k as usize] = Some(x),
                 ALU => {
                     let v = if i.code & X != 0 { x } else { i.k };
                     a = match i.code & 0xf0 {
@@ -901,6 +1053,372 @@ mod tests {
         }
     }
 
+    // R3 first payloads, built from the public specs (see pfarm-classify's fixtures).
+
+    /// An IKEv2 IKE_SA_INIT header (RFC 7296 section 3.1) and 8 more bytes.
+    fn ike() -> Vec<u8> {
+        let mut m = vec![1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+        m.extend_from_slice(&[33, 0x20, 34, 0x08, 0, 0, 0, 0, 0, 0, 0, 36]);
+        m.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0]);
+        m
+    }
+
+    fn behind_marker(m: &[u8]) -> Vec<u8> {
+        [&[0u8; 4][..], m].concat()
+    }
+
+    /// A STUN Binding request (RFC 8489 section 5) with one 8-byte attribute.
+    fn stun() -> Vec<u8> {
+        let mut m = vec![0, 1, 0, 12, 0x21, 0x12, 0xa4, 0x42];
+        m.extend_from_slice(&[7; 12]);
+        m.extend_from_slice(&[0x80, 0x22, 0, 8]);
+        m.extend_from_slice(b"example1");
+        m
+    }
+
+    /// An RTP packet (RFC 3550 section 5.1) with 160 bytes of payload.
+    fn rtp(seq: u16, pt: u8) -> Vec<u8> {
+        let mut p = vec![0x80, pt];
+        p.extend_from_slice(&seq.to_be_bytes());
+        p.extend_from_slice(&[0, 0, 0x10, 0, 0xca, 0xfe, 0xf0, 0x0d]);
+        p.resize(12 + 160, 0xd5);
+        p
+    }
+
+    const DHT_PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+
+    /// A uTP SYN (BEP 29), 20 bytes.
+    fn utp_syn() -> Vec<u8> {
+        let mut m = vec![0x41, 0, 0x12, 0x34, 0, 0, 0x10, 0, 0, 0, 0, 0];
+        m.extend_from_slice(&[0, 0x10, 0, 0, 0, 1, 0, 0]);
+        m
+    }
+
+    fn bt_handshake() -> Vec<u8> {
+        let mut m = b"\x13BitTorrent protocol".to_vec();
+        m.extend_from_slice(&[0; 8]);
+        m.extend_from_slice(&[0xab; 20]);
+        m.extend_from_slice(b"-XX0001-example12345");
+        m
+    }
+
+    /// An RDP connection request (MS-RDPBCGR 2.2.1.1) with a cookie and a negotiation request.
+    fn rdp() -> Vec<u8> {
+        let mut rest = b"Cookie: mstshash=example\r\n".to_vec();
+        rest.extend_from_slice(&[1, 0, 8, 0, 3, 0, 0, 0]);
+        let total = 11 + rest.len();
+        let mut m = vec![3, 0, 0, total as u8, (total - 5) as u8, 0xe0, 0, 0, 0, 0, 0];
+        m.extend_from_slice(&rest);
+        m
+    }
+
+    /// An SMB2 message (MS-SMB2 2.2.1.2) with `command` behind the 4-byte transport header.
+    fn smb2(command: u8, body: &[u8]) -> Vec<u8> {
+        let mut h = vec![0xfe, b'S', b'M', b'B', 64, 0, 0, 0, 0, 0, 0, 0, command, 0];
+        h.resize(64, 0);
+        h.extend_from_slice(body);
+        let mut m = vec![0];
+        m.extend_from_slice(&(h.len() as u32).to_be_bytes()[1..]);
+        m.extend_from_slice(&h);
+        m
+    }
+
+    fn smb1_negotiate() -> Vec<u8> {
+        let mut h = vec![0xff, b'S', b'M', b'B', 0x72];
+        h.resize(32, 0);
+        h.extend_from_slice(&[0, 12, 0, 2]);
+        h.extend_from_slice(b"NT LM 0.12\0");
+        let mut m = vec![0, 0, 0, h.len() as u8];
+        m.extend_from_slice(&h);
+        m
+    }
+
+    /// An MQTT CONNECT (MQTT 3.1.1 and 5.0 section 3.1) with the client ID "example".
+    fn mqtt(level: u8) -> Vec<u8> {
+        let mut v = vec![0, 4, b'M', b'Q', b'T', b'T', level, 2, 0, 60];
+        if level == 5 {
+            v.push(0);
+        }
+        v.extend_from_slice(&[0, 7]);
+        v.extend_from_slice(b"example");
+        let mut m = vec![0x10, v.len() as u8];
+        m.extend_from_slice(&v);
+        m
+    }
+
+    #[test]
+    fn filter_passes_the_r3_first_packets() {
+        let prog = filter();
+        let mut mqtt_long = vec![0x10, 0xc8, 0x01];
+        mqtt_long.extend_from_slice(&mqtt(4)[2..]);
+        mqtt_long.resize(3 + 200, 0);
+        let passing = [
+            ("v4 ikev2 on 500", v4(17, &udp(500, 500, &ike()), false)),
+            ("v6 ikev2 answer from 500", v6(17, &udp(500, 40000, &ike()))),
+            (
+                "v4 ikev2 behind the marker on 4500",
+                v4(17, &udp(40000, 4500, &behind_marker(&ike())), false),
+            ),
+            ("v4 stun to 3478", v4(17, &udp(40000, 3478, &stun()), false)),
+            ("v6 stun to 19302", v6(17, &udp(40000, 19302, &stun()))),
+            (
+                "v4 sampled rtp pt 0",
+                v4(17, &udp(40000, 40002, &rtp(0x1200, 0)), false),
+            ),
+            (
+                "v6 sampled rtp pt 111",
+                v6(17, &udp(40000, 40002, &rtp(0x0000, 111))),
+            ),
+            ("v4 dht ping", v4(17, &udp(6881, 40000, DHT_PING), false)),
+            ("v6 utp syn", v6(17, &udp(40000, 51413, &utp_syn()))),
+            (
+                "v4 bittorrent handshake",
+                v4(6, &tcp(51000, 51413, &bt_handshake()), false),
+            ),
+            ("v4 rdp, ip options", v4(6, &tcp(51000, 3389, &rdp()), true)),
+            ("v6 rdp on 13389", v6(6, &tcp(51000, 13389, &rdp()))),
+            (
+                "v4 smb2 negotiate",
+                v4(6, &tcp(51000, 445, &smb2(0, &[36, 0, 1, 0])), false),
+            ),
+            (
+                "v6 smb1 negotiate",
+                v6(6, &tcp(51000, 139, &smb1_negotiate())),
+            ),
+            ("v4 mqtt 3.1.1", v4(6, &tcp(51000, 1883, &mqtt(4)), false)),
+            ("v6 mqtt 5 on 8000", v6(6, &tcp(51000, 8000, &mqtt(5)))),
+            (
+                "v4 mqtt, 2-byte length",
+                v4(6, &tcp(51000, 1883, &mqtt_long), false),
+            ),
+        ];
+        for (what, p) in &passing {
+            assert_eq!(run_filter(&prog, p), ACCEPT, "{what}");
+            for cut in 0..p.len() {
+                let r = run_filter(&prog, &p[..cut]);
+                assert!(r == 0 || r == ACCEPT, "{what} cut at {cut}");
+            }
+        }
+
+        let mut ikev1 = ike();
+        ikev1[17] = 0x10;
+        let mut esp = vec![0, 0, 0x12, 0x34, 0, 0, 0, 1];
+        esp.extend_from_slice(&[0x5a; 100]);
+        let mut rtcp = rtp(0, 0);
+        rtcp[1] = 200; // a sender report, with the marker bit read as part of the type
+        let mut stun_top = stun();
+        stun_top[0] = 0x40;
+        let mut utp_late = utp_syn();
+        utp_late[11] = 1; // a timestamp difference: not the first packet
+        let mut utp_data = utp_syn();
+        utp_data[0] = 0x01;
+        let mut rdp_data = vec![3, 0, 0, 7, 2, 0xf0, 0x80];
+        rdp_data.extend_from_slice(&[0x5a; 300]);
+        rdp_data[3] = 7 + 44; // a length that does not end the packet
+        let mut piece = vec![0, 0, 0x40, 9, 7, 0, 0, 0, 1, 0, 0, 0x40, 0];
+        piece.extend_from_slice(&[0x5a; 1200]);
+        let mut smb_read_resp = smb2(8, &[17, 0, 0x50, 0, 0, 0x10, 0, 0]);
+        smb_read_resp.extend_from_slice(&[0x5a; 1000]);
+        let mut publish = vec![0x30, 0x7f, 0, 5];
+        publish.extend_from_slice(b"topic");
+        publish.resize(0x81, 0x5a);
+        let drop = [
+            ("v4 ikev1 on 500", v4(17, &udp(500, 500, &ikev1), false)),
+            ("v4 esp in udp 4500", v4(17, &udp(4500, 4500, &esp), false)),
+            ("v4 nat keepalive", v4(17, &udp(4500, 4500, &[0xff]), false)),
+            (
+                "v4 marker, then not ike",
+                v4(17, &udp(40000, 4500, &behind_marker(&[0x5a; 40])), false),
+            ),
+            ("v4 esp", v4(50, &esp, false)),
+            ("v6 esp", v6(50, &esp)),
+            (
+                "v4 unsampled rtp",
+                v4(17, &udp(40000, 40002, &rtp(0x1201, 0)), false),
+            ),
+            (
+                "v4 rtp, unassigned type",
+                v4(17, &udp(40000, 40002, &rtp(0x1200, 50)), false),
+            ),
+            ("v4 rtcp", v4(17, &udp(40000, 40003, &rtcp), false)),
+            (
+                "v4 stun, top bits",
+                v4(17, &udp(40000, 3478, &stun_top), false),
+            ),
+            (
+                "v4 stun, short",
+                v4(17, &udp(40000, 3478, &stun()[..19]), false),
+            ),
+            (
+                "v4 utp, not first",
+                v4(17, &udp(40000, 51413, &utp_late), false),
+            ),
+            ("v4 utp data", v4(17, &udp(40000, 51413, &utp_data), false)),
+            (
+                "v4 bittorrent piece",
+                v4(6, &tcp(51413, 51000, &piece), false),
+            ),
+            ("v4 rdp data", v4(6, &tcp(3389, 51000, &rdp_data), false)),
+            (
+                "v4 smb2 read request",
+                v4(6, &tcp(51000, 445, &smb2(8, &[49, 0])), false),
+            ),
+            (
+                "v4 smb2 read response",
+                v4(6, &tcp(445, 51000, &smb_read_resp), false),
+            ),
+            (
+                "v4 smb2 session setup",
+                v4(6, &tcp(51000, 445, &smb2(1, &[25, 0])), false),
+            ),
+            ("v4 mqtt publish", v4(6, &tcp(1883, 51000, &publish), false)),
+            // Design PF-2 D1: a port already names these; they are not captured.
+            (
+                "v4 mdns",
+                v4(
+                    17,
+                    &udp(
+                        5353,
+                        5353,
+                        &[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 1],
+                    ),
+                    false,
+                ),
+            ),
+            (
+                "v4 ssdp",
+                v4(17, &udp(40000, 1900, b"M-SEARCH * HTTP/1.1\r\n\r\n"), false),
+            ),
+            (
+                "v4 dhcp",
+                v4(
+                    17,
+                    &udp(68, 67, &{
+                        let mut m = vec![1, 1, 6, 0];
+                        m.resize(236, 0);
+                        m.extend_from_slice(&[99, 130, 83, 99, 53, 1, 1, 255]);
+                        m
+                    }),
+                    false,
+                ),
+            ),
+        ];
+        for (what, p) in &drop {
+            assert_eq!(run_filter(&prog, p), 0, "{what}");
+        }
+    }
+
+    #[test]
+    fn filter_drops_media_pieces_and_smb_reads_after_the_first_packets() {
+        let prog = filter();
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        // One RTP stream of 10000 packets from a random sequence number: one in 256 passes,
+        // so two headers of the stream reach the classifier within seconds, and the rest of
+        // the media stays in the kernel.
+        let start = rng.next() as u16;
+        let mut passed = 0;
+        for i in 0..10_000u16 {
+            let seq = start.wrapping_add(i);
+            let p = v4(17, &udp(40000, 40002, &rtp(seq, 111)), false);
+            let r = run_filter(&prog, &p);
+            assert_eq!(r == ACCEPT, seq & 0xff == 0, "seq {seq}");
+            passed += usize::from(r == ACCEPT);
+        }
+        assert!((39..=40).contains(&passed), "{passed}");
+        for i in 0..2_000u32 {
+            // BitTorrent piece messages and the TCP segments after them.
+            let n = 1 + (rng.next() % 1400) as usize;
+            let mut piece = vec![0, 0, 0x40, 9, 7];
+            piece.extend(rng.bytes(n));
+            let p = v4(6, &tcp(51413, 51000, &piece), i % 2 == 0);
+            assert_eq!(run_filter(&prog, &p), 0, "piece {i}");
+            let p = v6(6, &tcp(51000, 51413, &rng.bytes(n)));
+            assert_eq!(run_filter(&prog, &p), 0, "piece data {i}");
+            // uTP data packets (type 0) carrying pieces.
+            let mut data = vec![0x01, 0];
+            data.extend(rng.bytes(18 + n));
+            assert_eq!(
+                run_filter(&prog, &v4(17, &udp(51413, 40000, &data), false)),
+                0
+            );
+            // SMB2 READ responses and their following segments.
+            let mut resp = smb2(8, &[17, 0, 0x50, 0]);
+            resp.extend(rng.bytes(n));
+            assert_eq!(run_filter(&prog, &v4(6, &tcp(445, 51000, &resp), false)), 0);
+            assert_eq!(
+                run_filter(&prog, &v6(6, &tcp(445, 51000, &rng.bytes(n)))),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn filter_drops_bulk_udp() {
+        let prog = filter();
+        let mut rng = Rng(0x5851_f42d_4c95_7f2d);
+        let runs = 20_000;
+        let mut passed = 0;
+        for i in 0..runs {
+            let n = 1 + (rng.next() % 1400) as usize;
+            let payload = rng.bytes(n);
+            let port = |r: &mut Rng| loop {
+                let p = r.next() as u16;
+                if ![500, 4500, 1194].contains(&p) {
+                    return p;
+                }
+            };
+            let (sport, dport) = (port(&mut rng), port(&mut rng));
+            let p = if i % 2 == 0 {
+                v4(17, &udp(sport, dport, &payload), false)
+            } else {
+                v6(17, &udp(sport, dport, &payload))
+            };
+            if run_filter(&prog, &p) == ACCEPT {
+                // Only the sampled RTP shape lets random bytes through.
+                let pt = payload[1] & 0x7f;
+                assert!(
+                    payload.len() >= 12
+                        && payload[0] & 0xc0 == 0x80
+                        && payload[3] == 0
+                        && (pt <= 34 || pt >= 96),
+                    "{i}: {payload:02x?}"
+                );
+                passed += 1;
+            }
+        }
+        // About 1 in 2000 (a quarter of first bytes, 1 in 256 sequence numbers, half the types).
+        assert!(passed * 1000 <= runs, "{passed} of {runs}");
+    }
+
+    #[test]
+    fn filter_passes_openvpn_resets_only_on_1194_or_in_the_plain_layout() {
+        let prog = filter();
+        let mut rng = Rng(0x1405_7b7e_f767_814f);
+        for i in 0..10_000u32 {
+            // Random payloads that start like an OpenVPN reset, on ports other than 1194.
+            let n = 14 + (rng.next() % 1000) as usize;
+            let mut payload = rng.bytes(n);
+            payload[0] = [0x08, 0x10, 0x38, 0x40, 0x50][i as usize % 5];
+            let (sport, dport) = (40000 + (i % 1000) as u16, 443);
+            let p = v4(17, &udp(sport, dport, &payload), false);
+            assert_eq!(run_filter(&prog, &p), 0, "{i}: {:#x}", payload[0]);
+        }
+        // A client v1 reset off 1194; a client v2 reset with tls-auth (an HMAC after the session
+        // ID) off 1194; both on 1194 pass.
+        let v1 = ovpn(1 << 3);
+        let mut tls_auth = vec![0x38, 1, 2, 3, 4, 5, 6, 7, 8];
+        tls_auth.extend_from_slice(&[0x77; 20]); // HMAC
+        tls_auth.extend_from_slice(&[0, 0, 0, 1, 0x60, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for m in [&v1, &tls_auth] {
+            assert_eq!(run_filter(&prog, &v4(17, &udp(40000, 443, m), false)), 0);
+            assert_eq!(
+                run_filter(&prog, &v4(17, &udp(40000, 1194, m), false)),
+                ACCEPT
+            );
+            assert_eq!(run_filter(&prog, &v6(17, &udp(1194, 40000, m))), ACCEPT);
+        }
+    }
+
     #[test]
     fn filter_program_is_valid_classic_bpf() {
         let prog = filter();
@@ -963,6 +1481,30 @@ mod tests {
         assert!(out.len() < crate::MAX_ANSWER);
         assert!(out.starts_with(b"handshakes capture=on packets=2048 dropped=3\n"));
         assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 2049);
+    }
+
+    #[test]
+    fn the_largest_answer_fits_under_max_answer() {
+        // The largest answer: the longest header (every count at its widest) and a full ring of
+        // packets cut to MAX_PACKET bytes, each as hex plus a newline.
+        let header = format!(
+            "handshakes capture=failed packets={MAX_PACKETS} dropped={}\n",
+            u64::MAX
+        );
+        let largest = header.len() + MAX_PACKETS * (2 * MAX_PACKET + 1);
+        assert_eq!(largest, header.len() + 6_146_048);
+        assert!(largest < crate::MAX_ANSWER, "{largest}");
+        // About 2.2 MiB of headroom.
+        assert!(crate::MAX_ANSWER - largest > 2 * 1024 * 1024);
+        // And a real full ring of oversized packets comes out at exactly that size (with its
+        // own, shorter header).
+        let c = Capture::new(State::On);
+        for _ in 0..MAX_PACKETS {
+            c.ring.lock().unwrap().push(&[0xff; 9000]);
+        }
+        let out = c.answer();
+        let own = "handshakes capture=on packets=2048 dropped=0\n".len();
+        assert_eq!(out.len(), own + MAX_PACKETS * (2 * MAX_PACKET + 1));
     }
 
     #[test]

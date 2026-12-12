@@ -65,3 +65,74 @@ name = "OpenVPN"
 category = "vpn"
 transport = ["udp", "tcp"]
 ports = [1194]
+
+# IKEv2 on UDP 500, and behind the non-ESP marker on 4500 (RFC 7296, RFC 3948). ESP and AH
+# (IP protocols 50 and 51) have no ports: conntrack's protocol number names them.
+[[protocol]]
+name = "IPsec"
+category = "vpn"
+transport = ["udp"]
+ports = [500, 4500]
+
+[[protocol]]
+name = "STUN"
+category = "calls"
+transport = ["udp"]
+ports = [3478]
+
+# STUN, then RTP or RTCP on the same flow (RFC 8445, RFC 7983); found only from payloads.
+[[protocol]]
+name = "WebRTC"
+category = "calls"
+transport = ["udp"]
+ports = []
+
+# Dynamic ports; two headers of one stream detect it, a lone header is a guess.
+[[protocol]]
+name = "RTP"
+category = "calls"
+transport = ["udp"]
+ports = []
+
+# mDNS, SSDP and DHCP are counted only when the router itself sends or receives them.
+[[protocol]]
+name = "mDNS"
+category = "local network"
+transport = ["udp"]
+ports = [5353]
+
+[[protocol]]
+name = "SSDP"
+category = "local network"
+transport = ["udp"]
+ports = [1900]
+
+[[protocol]]
+name = "DHCP"
+category = "system"
+transport = ["udp"]
+ports = [67, 68]
+
+[[protocol]]
+name = "BitTorrent"
+category = "file sharing"
+transport = ["tcp", "udp"]
+ports = [6881]
+
+[[protocol]]
+name = "RDP"
+category = "remote access"
+transport = ["tcp"]
+ports = [3389]
+
+[[protocol]]
+name = "SMB"
+category = "file sharing"
+transport = ["tcp"]
+ports = [445, 139]
+
+[[protocol]]
+name = "MQTT"
+category = "iot"
+transport = ["tcp"]
+ports = [1883]
