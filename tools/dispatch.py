@@ -114,7 +114,11 @@ def run_proof(ctx, wt: Path, evdir: Path) -> str:
     limit = 60 * (ctx.profile["budgets"]["check_minutes"] or 10)
     for i, c in enumerate(cmds):
         try:
-            with fl.timed(f"verify.proof.{c[1]}", cwd=ctx.root):
+            # Factory scripts in the proof come from the main tree, so a packet started before a proof change
+            # still runs the current check against its own code.
+            if len(c) > 1 and c[0] == "python" and c[1].startswith("tools/"):
+                c = [sys.executable, str(ctx.root / c[1]), *c[2:]]
+            with fl.timed(f"verify.proof.{Path(c[1]).stem}", cwd=ctx.root):
                 p = subprocess.run(c, cwd=wt, capture_output=True, text=True, timeout=limit, env=env)
             log, code = p.stdout + p.stderr, p.returncode
         except (subprocess.TimeoutExpired, FileNotFoundError) as e:

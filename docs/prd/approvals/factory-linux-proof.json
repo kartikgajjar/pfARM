@@ -1,0 +1,9 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-11",
+  "decision": "Add the Linux check to the proof: tools/linux_proof.py (router-target clippy via cargo-zigbuild, Linux test binaries run in WSL). Install target x86_64-unknown-linux-musl.",
+  "user_words": "yes install the target and add the Linux check",
+  "paths": [
+    "config/factory-profile.yaml"
+  ]
+}
