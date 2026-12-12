@@ -342,6 +342,28 @@
           "action": "For root steps, open a key-authenticated terminal that already runs the exact command and leave only the sudo password to the user. R6 Packaging should ship install and uninstall scripts and a post-install check that the lead runs from the laptop."
         }
       ]
+    },
+    {
+      "id": "PF-2",
+      "title": "Rust traffic classifier (clean-room, inspired by nDPI-class libraries)",
+      "status": "decided",
+      "created": "2026-12-11",
+      "rows": [],
+      "goal": "Name the site, app and protocol of every connection through the router in pure Rust, including devices that bypass Pi-hole DNS. The user asked: \"should we port? if so, put it in the backlog\" about a 450+-protocol C classifier.",
+      "out_of_scope": [
+        "Translating the C library line by line: it is LGPL-3.0, and a translation is a derivative work that cannot be relicensed under Apache-2.0. Protocol knowledge comes from public specs and our own captures; its source is not copied.",
+        "Blocking or shaping traffic (read-only, like PF-1).",
+        "Decrypting anything except QUIC Initial packets, whose keys are public by design (RFC 9001)."
+      ],
+      "needs": [
+        "PF-1 R5 (traffic flows, apps, categories) on main"
+      ],
+      "notes": [
+        "Stage 1: site names without DNS: the helper reads TLS ClientHello SNI and QUIC Initial SNI from outgoing packets, through an AF_PACKET socket with a kernel BPF filter so only handshakes reach user space; no firewall change. ECH hides the name.",
+        "Stage 2: a signature engine: data-driven rules (ports, first-payload byte patterns, SNI and domain suffixes) in an embedded TOML file, covering the protocols seen on a home network first (TLS, QUIC, DNS, DoT, DoH, NTP, SSH, WireGuard, OpenVPN, IPsec, STUN and WebRTC calls, BitTorrent, game platforms, streaming).",
+        "Stage 3: passive device fingerprinting (DHCP options, TCP SYN, TLS ClientHello JA4-style) to label devices by type and OS on the Devices page.",
+        "Targets stay U20: helper CPU under 1% at home traffic levels, bounded memory, no per-packet work in user space beyond handshakes."
+      ]
     }
   ]
 }
