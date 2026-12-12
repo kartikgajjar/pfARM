@@ -1,9 +1,11 @@
 //! The Traffic page: one sampler every 60 s turns conntrack flows into bytes per device, app,
 //! category and domain; the page shows speed now and the last hour and 24 h.
 //!
-//! The sampler asks the helper for `conntrack`, reads new DNS answers from the Pi-hole query
-//! log, names devices from the DHCP leases and keeps history in fixed-size rings
-//! (`history.rs`). Parsing and counting are pure (`Core`); OS reads happen in `Traffic`, and
+//! The sampler asks the helper for `conntrack` and `handshakes`, reads new DNS answers from the
+//! Pi-hole query log, names devices from the DHCP leases and keeps history in fixed-size rings
+//! (`history.rs`). A flow is named by the server name in its captured handshake first
+//! (`handshakes.rs`), then by the DNS log, then by reverse DNS; a handshake name that is only an
+//! ECH outer name ranks after the DNS log. Parsing and counting are pure (`Core`); OS reads happen in `Traffic`, and
 //! off Unix they report "unavailable".
 //!
 //! Limits: counting starts at pfarm's first sample, so bytes that connections already open at
@@ -23,6 +25,7 @@ use askama::Template;
 use crate::apps::{self, Apps};
 use crate::conntrack::{self, Flow, FlowTracker};
 use crate::dnslog::{DnsAnswers, LogTail};
+use crate::handshakes::{self, Names};
 use crate::history::{self, HistoryFile, Stats, DAY, HOUR, OTHER};
 use crate::netdev::{self, IfCounters, Speed};
 use crate::rdns::{self, RdnsCache};
@@ -134,6 +137,8 @@ fn is_private(ip: &IpAddr) -> bool {
 #[derive(Debug, Default)]
 pub struct SampleInput {
     pub conntrack: Option<Result<String, String>>,
+    /// The helper's `handshakes` answer.
+    pub handshakes: Option<Result<String, String>>,
     pub leases: Option<Vec<crate::devices::Lease>>,
     pub netdev: Option<Vec<IfCounters>>,
     pub local: Option<LocalInfo>,
@@ -165,6 +170,10 @@ struct Status {
     log_error: bool,
     local_known: bool,
     history_error: Option<String>,
+    /// Handshake capture state from the last answer (`on`, `off`, `failed`).
+    capture: Option<String>,
+    /// Handshake packets the helper dropped since start.
+    handshakes_dropped: u64,
 }
 
 /// All counting state. Pure: inputs are passed in, time too.
@@ -177,6 +186,7 @@ pub struct Core {
     tail: LogTail,
     dns: DnsAnswers,
     rdns: RdnsCache,
+    names: Names,
     pub stats: Stats,
     history: HistoryFile,
     last_netdev: Option<Vec<IfCounters>>,
@@ -199,6 +209,7 @@ impl Core {
             tail,
             dns: DnsAnswers::default(),
             rdns: RdnsCache::default(),
+            names: Names::default(),
             stats: Stats::default(),
             history: HistoryFile::new(cfg.history_dir.clone()),
             last_netdev: None,
@@ -250,6 +261,20 @@ impl Core {
                 }
             }
             self.last_netdev = Some(now_dev);
+        }
+        match input.handshakes.as_ref().map(|r| r.as_deref()) {
+            Some(Ok(text)) => match handshakes::parse_answer(text) {
+                Some(answer) => {
+                    self.names.feed(&answer.packets, now);
+                    self.status.handshakes_dropped += answer.dropped;
+                    self.status.capture = Some(answer.capture);
+                }
+                None => self.status.capture = None,
+            },
+            _ => {
+                self.names.expire(now);
+                self.status.capture = None;
+            }
         }
         let text = match input.conntrack {
             Some(Ok(text)) => {
@@ -313,7 +338,10 @@ impl Core {
             if !is_device(&f.src) || is_local(&f.dst) {
                 continue;
             }
-            if self.dns.lookup(&f.dst).is_none() && self.rdns.get(&f.dst).is_none() {
+            let named = handshakes::key(f.proto, f.src, f.dst, f.sport, f.dport)
+                .and_then(|k| self.names.get(&k, now))
+                .is_some();
+            if !named && self.dns.lookup(&f.dst).is_none() && self.rdns.get(&f.dst).is_none() {
                 *unknown.entry(f.dst).or_default() += up + down;
             }
             pending.counted.push((f.clone(), up, down));
@@ -336,9 +364,16 @@ impl Core {
             self.rdns.insert(ip, name);
         }
         for (f, up, down) in &pending.counted {
-            let name = self
-                .dns
-                .lookup(&f.dst)
+            let shake = handshakes::key(f.proto, f.src, f.dst, f.sport, f.dport)
+                .and_then(|k| self.names.touch(&k, now));
+            let (sni, outer) = match shake {
+                Some((n, false)) => (Some(n), None),
+                Some((n, true)) => (None, Some(n)),
+                None => (None, None),
+            };
+            let name = sni
+                .or_else(|| self.dns.lookup(&f.dst))
+                .or(outer)
                 .or_else(|| self.rdns.get(&f.dst).flatten());
             let (app, category) = name
                 .and_then(|n| self.apps.classify(n))
@@ -437,6 +472,10 @@ impl Traffic {
                 &cfg.helper_socket,
                 "conntrack",
             )),
+            handshakes: Some(crate::helper_client::request(
+                &cfg.helper_socket,
+                "handshakes",
+            )),
             leases: crate::devices::read_small(&cfg.leases_file)
                 .ok()
                 .map(|t| crate::devices::parse_leases(&t)),
@@ -517,6 +556,26 @@ impl Traffic {
                     ", including the last one"
                 } else {
                     ""
+                },
+            ));
+        }
+        if st.capture.as_deref() == Some("failed") {
+            notes.push(
+                "Handshake capture could not start in the helper, so websites are named from DNS \
+                 only."
+                    .to_string(),
+            );
+        }
+        if st.handshakes_dropped > 0 {
+            notes.push(format!(
+                "{} handshake packet{} arrived faster than the helper's 512-packet buffer between \
+                 two samples and {} not used for naming.",
+                st.handshakes_dropped,
+                if st.handshakes_dropped == 1 { "" } else { "s" },
+                if st.handshakes_dropped == 1 {
+                    "was"
+                } else {
+                    "were"
                 },
             ));
         }
@@ -1079,6 +1138,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
                     t,
                     SampleInput {
                         conntrack: Some(Ok(conntrack(k))),
+                        handshakes: None,
                         leases: Some(parse_leases(LEASES)),
                         netdev: Some(netdev::parse(&dev)),
                         local: Some(local()),
@@ -1535,5 +1595,215 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         let n = count.load(std::sync::atomic::Ordering::SeqCst);
         assert!(n >= 2, "ran {n} times");
         assert_eq!(SAMPLE_EVERY, Duration::from_secs(60));
+    }
+
+    /// Conntrack lines for host-b (192.0.2.11), which asks an outside resolver.
+    fn host_b_flows(k: u64) -> String {
+        let line = |proto: &str, num: u8, dst: &str, sport: u16, dport: u16| {
+            format!(
+                "ipv4 2 {proto} {num} 100 ESTABLISHED src=192.0.2.11 dst={dst} sport={sport} \
+                 dport={dport} packets=1 bytes={k} src={dst} dst=198.51.100.2 sport={dport} \
+                 dport={sport} packets=1 bytes={} mark=0 use=2\n",
+                k * 1000
+            )
+        };
+        [
+            line("udp", 17, "198.51.100.53", 40000, 53),
+            line("tcp", 6, "203.0.113.80", 40010, 443),
+            line("udp", 17, "203.0.113.81", 40011, 443),
+            line("tcp", 6, "203.0.113.5", 40012, 443),
+            line("tcp", 6, "203.0.113.5", 40013, 443),
+            line("tcp", 6, "203.0.113.90", 40014, 443),
+            line("tcp", 6, "203.0.113.91", 40015, 443),
+        ]
+        .concat()
+    }
+
+    /// The `handshakes` answer for host-b's flows: TLS hellos, an ECH hello and the RFC 9001
+    /// QUIC Initial (server name example.com).
+    fn host_b_handshakes() -> String {
+        use pfarm_classify::fixtures::{self as fx, Hello};
+        let tls = |dst: [u8; 4], sport: u16, hello: Hello| {
+            fx::ipv4(
+                fx::TCP,
+                [192, 0, 2, 11],
+                dst,
+                sport,
+                443,
+                &fx::record(&fx::hello(&hello)),
+            )
+        };
+        let ech = || Hello {
+            ech: true,
+            ..Hello::named("public.example.net")
+        };
+        let quic = fx::unhex(pfarm_classify::rfc_vectors::V1_CLIENT_INITIAL);
+        let packets = [
+            tls([203, 0, 113, 80], 40010, Hello::named("video.example.com")),
+            fx::ipv4(
+                fx::UDP,
+                [192, 0, 2, 11],
+                [203, 0, 113, 81],
+                40011,
+                443,
+                &quic,
+            ),
+            tls([203, 0, 113, 5], 40012, Hello::named("app.example.org")),
+            tls([203, 0, 113, 5], 40013, ech()),
+            tls([203, 0, 113, 90], 40014, ech()),
+        ];
+        let mut out = format!(
+            "handshakes capture=on packets={} dropped=0\n",
+            packets.len()
+        );
+        for p in packets {
+            for b in p {
+                out.push_str(&format!("{b:02x}"));
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Two samples of host-b's flows; returns the core and the reverse lookups asked.
+    fn host_b_core(handshakes: Option<String>) -> (Core, Vec<IpAddr>) {
+        let mut core = Core::new(&TrafficConfig {
+            apps_file: PathBuf::from("/nonexistent/apps.toml"),
+            history_dir: PathBuf::from("/nonexistent/history"),
+            ..TrafficConfig::default()
+        });
+        core.feed_log(
+            &mut Cursor::new(LOG.as_bytes().to_vec()),
+            LOG.len() as u64,
+            None,
+        )
+        .unwrap();
+        let mut asked = Vec::new();
+        for (k, t, shakes) in [(1, T0, handshakes), (2, T0 + 60, None)] {
+            core.sample(
+                t,
+                SampleInput {
+                    conntrack: Some(Ok(host_b_flows(k))),
+                    handshakes: shakes.map(Ok),
+                    leases: Some(parse_leases(LEASES)),
+                    local: Some(local()),
+                    ..SampleInput::default()
+                },
+                &mut |ips| {
+                    asked.extend_from_slice(ips);
+                    ips.iter()
+                        .map(|i| {
+                            (
+                                *i,
+                                Some(format!(
+                                    "rdns-{}.example.net",
+                                    i.to_string().replace('.', "-")
+                                )),
+                            )
+                        })
+                        .collect()
+                },
+            );
+        }
+        asked.sort();
+        (core, asked)
+    }
+
+    #[test]
+    fn device_with_outside_dns_gets_websites_named_from_handshakes() {
+        let host_b = ip("192.0.2.11");
+        let now = T0 + 60;
+        let (core, asked) = host_b_core(Some(host_b_handshakes()));
+        assert!(core.stats.outside_dns(&host_b, now).is_some());
+        let doms: Vec<&str> = domain_totals(&core.stats, now, HOUR, Some(&host_b))
+            .into_iter()
+            .map(|d| d.0)
+            .collect();
+        for name in [
+            // Named by its TLS ClientHello and its QUIC Initial: the DNS log knows neither.
+            "video.example.com",
+            "example.com",
+            // Handshake name first, even where the DNS log has another name for the address.
+            "app.example.org",
+            // An ECH outer name ranks after the DNS log...
+            "www.example.com",
+            // ...and before reverse DNS.
+            "public.example.net",
+            // No handshake, no DNS log: reverse DNS.
+            "rdns-203-0-113-91.example.net",
+            "rdns-198-51-100-53.example.net",
+        ] {
+            assert!(doms.contains(&name), "{name} not in {doms:?}");
+        }
+        assert_eq!(doms.len(), 7, "{doms:?}");
+        // Flows named by a handshake are not looked up.
+        assert_eq!(asked, vec![ip("198.51.100.53"), ip("203.0.113.91")]);
+
+        // Without captured handshakes the same device's websites are only reverse DNS names.
+        let (core, asked) = host_b_core(None);
+        let doms: Vec<&str> = domain_totals(&core.stats, now, HOUR, Some(&host_b))
+            .into_iter()
+            .map(|d| d.0)
+            .collect();
+        for name in [
+            "video.example.com",
+            "example.com",
+            "app.example.org",
+            "public.example.net",
+        ] {
+            assert!(!doms.contains(&name), "{name}");
+        }
+        assert!(doms.contains(&"rdns-203-0-113-80.example.net"));
+        assert_eq!(asked.len(), 5);
+    }
+
+    #[test]
+    fn handshake_names_expire_when_the_flow_is_idle() {
+        let (mut core, _) = host_b_core(Some(host_b_handshakes()));
+        let k = (6, ip("192.0.2.11"), ip("203.0.113.80"), 40010, 443);
+        // Seen in the counted sample at T0 + 60.
+        assert!(core
+            .names
+            .get(&k, T0 + 60 + handshakes::NAME_TTL - 1)
+            .is_some());
+        core.sample(
+            T0 + 60 + handshakes::NAME_TTL,
+            SampleInput::default(),
+            &mut |_| Vec::new(),
+        );
+        assert_eq!(core.names.len(), 0);
+    }
+
+    #[test]
+    fn page_notes_capture_failure_and_dropped_packets() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        });
+        let notes = |t: &Traffic| t.page_with(T0, Instant::now(), None, None).notes;
+        assert!(!notes(&t).iter().any(|n| n.contains("andshake")));
+        t.with_core(|core| {
+            core.sample(
+                T0,
+                SampleInput {
+                    handshakes: Some(Ok("handshakes capture=failed packets=0 dropped=3\n".into())),
+                    ..SampleInput::default()
+                },
+                &mut |_| Vec::new(),
+            )
+        });
+        let n = notes(&t);
+        assert!(
+            n.iter()
+                .any(|n| n.starts_with("Handshake capture could not start")),
+            "{n:?}"
+        );
+        assert!(
+            n.iter()
+                .any(|n| n.starts_with("3 handshake packets arrived")),
+            "{n:?}"
+        );
     }
 }
