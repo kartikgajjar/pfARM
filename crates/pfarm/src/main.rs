@@ -2,6 +2,7 @@
 
 mod config;
 mod cred;
+mod devices;
 mod server;
 mod tls;
 mod web;

@@ -120,6 +120,7 @@ struct Inner {
     limiter: Mutex<Limiter>,
     /// One secret check at a time: bounds the memory Argon2 uses.
     check_gate: tokio::sync::Semaphore,
+    devices: crate::devices::DevicesState,
 }
 
 #[derive(Clone)]
@@ -133,7 +134,19 @@ impl AppState {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             check_gate: tokio::sync::Semaphore::new(1),
+            devices: crate::devices::DevicesState::new(
+                crate::devices::DEFAULT_LEASES_FILE.into(),
+                crate::devices::DEFAULT_QUERY_LOG.into(),
+            ),
         }))
+    }
+
+    /// Sets the Devices page sources. Call before the state is cloned.
+    pub fn with_devices(mut self, devices: crate::devices::DevicesState) -> AppState {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.devices = devices;
+        }
+        self
     }
 
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
@@ -197,10 +210,6 @@ struct HealthPage;
 struct RulesPage;
 
 #[derive(Template)]
-#[template(path = "devices.html")]
-struct DevicesPage;
-
-#[derive(Template)]
 #[template(path = "traffic.html")]
 struct TrafficPage;
 
@@ -229,7 +238,14 @@ async fn rules(State(s): State<AppState>, h: HeaderMap) -> Response {
 }
 
 async fn devices(State(s): State<AppState>, h: HeaderMap) -> Response {
-    protected(&s, &h, &DevicesPage)
+    if !s.has_session(&h) {
+        return Redirect::to("/login").into_response();
+    }
+    let devices = s.0.devices.clone();
+    match tokio::task::spawn_blocking(move || devices.page()).await {
+        Ok(page) => render(StatusCode::OK, &page),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn traffic(State(s): State<AppState>, h: HeaderMap) -> Response {
