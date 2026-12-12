@@ -1,0 +1,11 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-12",
+  "decision": "Add deny.toml (cargo-deny policy: permissive licenses only, crates.io only, no wildcard versions) and publish = false on the workspace crates, for the release gate of PF-2.",
+  "user_words": "Approve (deny.toml and the Cargo.toml changes)",
+  "paths": [
+    "deny.toml",
+    "Cargo.toml",
+    "crates/*/Cargo.toml"
+  ]
+}
