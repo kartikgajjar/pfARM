@@ -1,0 +1,126 @@
+# Continuous integration: the checks every change must pass, on Linux (the laptop factory proves on Windows).
+# Runs with a read-only token and no secrets, so code from forks is safe to run here.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1" # weekly: new advisories and runner changes show up without a push
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (pinned in .github/rust-version)
+        run: |
+          v="$(cat .github/rust-version)"
+          rustup toolchain install "$v" --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default "$v"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-rust-${{ hashFiles('.github/rust-version', 'Cargo.lock') }}
+          restore-keys: cargo-rust-
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --all --locked
+
+  deny:
+    name: licenses, sources, advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # On pull requests a newly published advisory must not block an unrelated change: advisories are
+      # checked on main, weekly, and again by the release gate (tools/ship.py).
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          command-arguments: ${{ github.event_name == 'pull_request' && 'bans licenses sources' || '' }}
+
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      cache: true
+
+  # The one required status check. It fails when any job above failed, was cancelled or was skipped.
+  ok:
+    name: ci
+    if: ${{ always() }}
+    needs: [rust, deny, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All jobs passed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          if echo "$RESULTS" | grep -Eq 'failure|cancelled|skipped'; then
+            echo "::error::a required job did not pass"
+            exit 1
+          fi
+
+  # On main (push, schedule, manual): one open issue while CI is red, closed when it is green again.
+  report:
+    name: report main status
+    if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    needs: ok
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.ok.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      EVENT: ${{ github.event_name }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Open, update or close the ci-failure issue
+        run: |
+          n="$(gh issue list --label ci-failure --state open --json number --jq '.[0].number // empty')"
+          if [ "$RESULT" = "success" ]; then
+            if [ -n "$n" ]; then
+              gh issue close "$n" --comment "CI passes again on main at $SHA ($EVENT): $RUN_URL"
+            fi
+            exit 0
+          fi
+          body="CI did not pass on main at $SHA (trigger: $EVENT). Run: $RUN_URL
+
+          See docs/MAINTAINING.md, section Recovery. This issue is closed automatically when CI passes on main again."
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh label create ci-failure --color B60205 --description "CI is red on main" 2>/dev/null || true
+            gh issue create --title "CI is failing on main" --label ci-failure --body "$body"
+          fi

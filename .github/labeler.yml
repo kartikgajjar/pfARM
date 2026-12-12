@@ -1,0 +1,13 @@
+# Path labels for pull requests (.github/workflows/pr-labels.yml). The classes follow config/factory-profile.yaml.
+"area: product":
+  - changed-files:
+      - any-glob-to-any-file: ["crates/**", "Cargo.toml", "Cargo.lock", "deny.toml", "packaging/**"]
+"area: factory":
+  - changed-files:
+      - any-glob-to-any-file: ["tools/**", "config/**", ".claude/**", "lab/**", "AGENTS.md", "CLAUDE.md"]
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file: [".github/**"]
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md", ".github/*.md"]

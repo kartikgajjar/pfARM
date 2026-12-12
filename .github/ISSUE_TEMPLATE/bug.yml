@@ -1,0 +1,49 @@
+name: Bug report
+description: Something pfArm does wrong
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove private network details before you submit: MAC addresses, internal IP addresses and IPv6 prefixes, hostnames, serial numbers, account names. Use placeholders such as `<LAN_CIDR>`, `192.0.2.10` or `00:00:5e:00:53:01`. Issues are public.
+        A vulnerability is not a bug report: use "Report a security vulnerability" instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `pfarm --version`
+      placeholder: pfArm 0.2.0 (abcdef12, built 2026-12-12)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Board and OS
+      placeholder: an arm64 board, Debian 13, nftables 1.1
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Rules, Devices, Traffic, Health, Login, Install or build, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest list of steps that shows the problem
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (with private details removed)
+      render: text

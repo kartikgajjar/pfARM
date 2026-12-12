@@ -1,0 +1,31 @@
+name: Feature request
+description: Something pfArm cannot do yet
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove private network details before you submit: MAC addresses, internal IP addresses and IPv6 prefixes, hostnames, serial numbers, account names. Use placeholders such as `<LAN_CIDR>`, `192.0.2.10` or `00:00:5e:00:53:01`. Issues are public.
+        The vision and the current milestone are in the README; the plan is docs/prd/backlog.json.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do on your router, and what stops you today
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How we would know it works
+      description: One or two checks a person could run. These become the item's Bar lines.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

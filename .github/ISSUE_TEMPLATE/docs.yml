@@ -1,0 +1,21 @@
+name: Documentation
+description: Something in the docs is missing, wrong or unclear
+labels: ["documentation", "needs-triage"]
+body:
+  - type: input
+    id: where
+    attributes:
+      label: Page or file
+      placeholder: README.md, docs/ARCHITECTURE.md
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What is missing, wrong or unclear
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested text

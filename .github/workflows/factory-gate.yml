@@ -14,9 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Git identity for the self-tests
         run: |
           git config --global user.name "factory-ci"
@@ -25,6 +26,7 @@ jobs:
         run: python3 -m unittest discover -s tools/tests -v
       - name: Generated files are in sync
         run: python3 tools/gen.py --check && python3 tools/profile.py settings --check
+      # The proof commands (fmt, clippy, tests, cross-build) run natively in ci.yml, so the gate skips them here.
       - name: Gate (judged with the default branch's copy)
         env:
           EVENT: ${{ github.event_name }}
@@ -41,4 +43,4 @@ jobs:
             echo "bootstrap: base has no gate, using this tree's copy"
             cp -r tools config "$JUDGE/"
           fi
-          python3 "$JUDGE/tools/gate.py" --base "$BASE" --head HEAD --config "$JUDGE/config"
+          python3 "$JUDGE/tools/gate.py" --base "$BASE" --head HEAD --config "$JUDGE/config" --no-proof
