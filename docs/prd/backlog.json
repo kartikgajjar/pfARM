@@ -222,6 +222,20 @@
           ],
           "human_look": false,
           "brief": "docs/briefs/PF-1-R6.md"
+        },
+        {
+          "id": "R7",
+          "title": "Version on every page",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Every page (login included) shows the version in the footer next to the warranty line: \"pfArm <crate version> (<short git commit>, built <UTC date>)\", and `pfarm --version` prints the same text.",
+            "The commit and date are captured at build time by a build script: the commit from `git rev-parse --short=8 HEAD` with \"-dirty\" appended when the tree has uncommitted changes, \"unknown\" when git is not available; PFARM_BUILD_COMMIT and SOURCE_DATE_EPOCH, when set, override them (for reproducible builds); the cross-build still works.",
+            "The workspace version is bumped to 0.2.0 (the Traffic release) and the /health page shows the version under System.",
+            "No <script; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop, with a test that the footer contains the version text."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/PF-1-R7.md"
         }
       ],
       "design": "docs/design/PF-1.md",
