@@ -78,22 +78,31 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R2.md",
           "timing": {
-            "wall_s": 2121,
+            "wall_s": 3409,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-11T22:01:40-08:00",
+            "last": "2026-12-11T22:23:08-08:00",
             "steps": {
               "status.ready": 0.2,
               "start.worktree_add": 0.2,
               "dispatch.start": 0.7,
-              "verify.proof": 10.1,
-              "verify.verifier_call": 34.5,
-              "dispatch.verify": 46.2
+              "verify.proof": 39.3,
+              "verify.verifier_call": 73.0,
+              "dispatch.verify": 115.6,
+              "dispatch.look": 0.2,
+              "integrate.gate": 57.4,
+              "dispatch.integrate": 41.0
             },
             "marks": [
               "lead.brief_ready",
               "lead.dev_spawned",
               "lead.dev_done",
-              "lead.user_asked"
+              "lead.user_asked",
+              "lead.user_answered",
+              "lead.dev_spawned",
+              "lead.user_asked",
+              "lead.user_answered",
+              "lead.dev_spawned",
+              "lead.dev_done"
             ]
           }
         },
@@ -113,16 +122,19 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R3.md",
           "timing": {
-            "wall_s": 2121,
+            "wall_s": 2828,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-11T22:01:40-08:00",
+            "last": "2026-12-11T22:13:27-08:00",
             "steps": {
               "status.ready": 0.2,
               "start.worktree_add": 0.2,
               "dispatch.start": 0.7,
               "verify.proof": 31.8,
               "verify.verifier_call": 122.3,
-              "dispatch.verify": 158.2
+              "dispatch.verify": 158.2,
+              "dispatch.look": 0.2,
+              "integrate.gate": 50.0,
+              "dispatch.integrate": 34.9
             },
             "marks": [
               "lead.brief_ready",
@@ -131,7 +143,8 @@
               "lead.dev_returned",
               "lead.dev_spawned",
               "lead.dev_done",
-              "lead.user_asked"
+              "lead.user_asked",
+              "lead.user_answered"
             ]
           }
         },
@@ -151,22 +164,28 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R4.md",
           "timing": {
-            "wall_s": 2122,
+            "wall_s": 3650,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-11T22:01:41-08:00",
+            "last": "2026-12-11T22:27:09-08:00",
             "steps": {
               "status.ready": 0.2,
               "start.worktree_add": 0.2,
               "dispatch.start": 0.7,
-              "verify.proof": 16.3,
-              "verify.verifier_call": 44.4,
-              "dispatch.verify": 62.7
+              "verify.proof": 45.1,
+              "verify.verifier_call": 80.6,
+              "dispatch.verify": 129.3,
+              "dispatch.look": 0.3,
+              "integrate.gate": 27.7,
+              "dispatch.integrate": 36.2
             },
             "marks": [
               "lead.brief_ready",
               "lead.dev_spawned",
               "lead.dev_done",
-              "lead.user_asked"
+              "lead.user_asked",
+              "lead.user_answered",
+              "lead.dev_spawned",
+              "lead.dev_done"
             ]
           }
         }
@@ -273,6 +292,13 @@
           "seconds": 0.0,
           "finding": "status show printed only done/todo per row: it hid that R2 and R4 were verified but not on main, 10 commits behind, and in conflict. The user saw four rows done while two could not be integrated.",
           "action": "status show now prints per item: rows on main, verify runs and FAILs, row time, findings; per row: verdict history, look (current/stale), commits behind main, conflicting files (git merge-tree) and the next step."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "deploy (trial install)",
+          "seconds": 170.0,
+          "finding": "From all rows on main to a staged router install took about 3 min: cross-build 70 s, copy and a non-root smoke test on the router about 100 s (most of it SSH round trips). The root step cannot be automated: the router admin account has no passwordless sudo, so the user runs one command.",
+          "action": "R6 Packaging should ship this as a tracked install bundle (units, install and uninstall scripts, placeholder config) and a smoke command, so the trial bundle in the lead scratchpad becomes product code."
         }
       ]
     }
