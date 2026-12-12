@@ -1,0 +1,10 @@
+body { font-family: system-ui, sans-serif; margin: 0; color: #1b1b1b; background: #f6f7f9; }
+header { display: flex; gap: 1.5rem; align-items: center; padding: 0.75rem 1.5rem; background: #1f2937; color: #fff; }
+header nav { display: flex; gap: 1rem; flex: 1; }
+header a { color: #cbd5e1; text-decoration: none; }
+header a:hover { color: #fff; }
+header form { margin: 0; }
+main { padding: 1.5rem; max-width: 60rem; }
+footer { padding: 1rem 1.5rem; font-size: 0.85rem; color: #555; }
+.error { color: #b91c1c; }
+label { display: block; margin-bottom: 0.75rem; }

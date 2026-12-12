@@ -1,0 +1,110 @@
+{
+  "item": "PF-1",
+  "row": "R1",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "faed1c9e45b08e7a5913ca211f2a4246ce80eaefdda29d3196d72025ee94509e",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "cdbab2cb70a7bb7d4c64c40be520f7105bad16d1",
+    "Cargo.toml": "548302ef05577b699ab230a2085f65c1aaa3d660",
+    "crates/pfarm/Cargo.toml": "0dcf5739af9997aa0332cb9124c30e91ea4731e5",
+    "crates/pfarm/src/config.rs": "7b02e7a612ba7780f68cd68944af0826736472b7",
+    "crates/pfarm/src/cred.rs": "96824a98b8d2298f3bb3511656d594180816d88f",
+    "crates/pfarm/src/main.rs": "8aba6425e0b3ac76fb5abf9145492ca1459d2c53",
+    "crates/pfarm/src/server.rs": "ec4398ab4009e6475501573a775f4a416370d3f1",
+    "crates/pfarm/src/tls.rs": "776b7518db869d3c5afe14188611d2e9931e465d",
+    "crates/pfarm/src/web.rs": "689e9ec4d95243b5e7dd3a22b88f772d686fbcac",
+    "crates/pfarm/static/style.css": "d27e5f9770b76692dfac306ce7e106f2bd6773c3",
+    "crates/pfarm/templates/base.html": "a970fa38ac1f5217d74a185df8750d0a43dcd00d",
+    "crates/pfarm/templates/devices.html": "e25ae59037c460c87a2d4e68649266349d8d76f2",
+    "crates/pfarm/templates/health.html": "04d819a56c2224d097a3fcd2647d8a417c62dd40",
+    "crates/pfarm/templates/login.html": "f3265f68c8c12d3969173a23fd6bef4d355d60f9",
+    "crates/pfarm/templates/rules.html": "4cde49e47455d55090b517936534b7a32619ed57",
+    "crates/pfarm/templates/traffic.html": "be5330ff3c3a2c2e1bc992aa3a30338d93ac6846",
+    "packaging/cross-build.py": "608c1173dcc27286e0aeb15e51695bd81c39054a"
+  },
+  "head": "c46966895f02cffbf989a3113909e7c2b1213386",
+  "checked": [
+    {
+      "bar": "The repo root Cargo.toml is a workspace with member crates/pfarm (binary `pfarm`); [profile.release] sets opt-level = \"s\", lto = true, codegen-units = 1, panic = \"abort\", strip = true.",
+      "result": "met",
+      "evidence": "Cargo.toml:1-3 [workspace] members = [\"crates/pfarm\"]; Cargo.toml:16-21 [profile.release] has all five settings; crates/pfarm/Cargo.toml:9-11 [[bin]] name = \"pfarm\""
+    },
+    {
+      "bar": "`pfarm serve [--config PATH]` serves HTTPS with axum on a tokio current-thread runtime using rustls (ring); config is TOML with listen (default 127.0.0.1:8443), state_dir (default /var/lib/pfarm) and hash_file (default /etc/pfarm/admin.hash); a test loads a sample config and the defaults.",
+      "result": "met",
+      "evidence": "main.rs run(): serve with single_option --config; server.rs new_current_thread() plus a TlsAcceptor serving axum through hyper http1; tls.rs server_config builder_with_provider(ring::default_provider()); config.rs Default has 127.0.0.1:8443, /var/lib/pfarm, /etc/pfarm/admin.hash; tests config::defaults_apply_to_empty_config and config::sample_config_loads_from_file passed"
+    },
+    {
+      "bar": "On first start a self-signed certificate and key are generated with rcgen into state_dir (key file mode 0600 on unix) and reused on later starts; a test shows generate-then-reuse returns the same certificate.",
+      "result": "met",
+      "evidence": "tls.rs load_or_create uses rcgen::generate_simple_self_signed, write_private sets 0o600 (OpenOptionsExt and set_permissions) and reuses existing cert.pem/key.pem; test tls::generate_then_reuse_returns_same_certificate passed; tls::key_file_is_private is cfg(unix), so it did not run on Windows"
+    },
+    {
+      "bar": "`pfarm passwd [--hash-file PATH]` reads the password twice from the terminal without echo, refuses a mismatch or fewer than 12 characters, and writes only an Argon2id PHC string (mode 0600 on unix); tests cover hash-verify round trip, mismatch refusal, and that the written file never contains the plaintext.",
+      "result": "met",
+      "evidence": "cred.rs run(): rpassword::prompt_password twice, then check_new (mismatch, MIN_LEN=12 counted in chars), hash, write_hash_file 0600; tests cred::hash_verify_round_trip (checks the $argon2id$ prefix), cred::mismatch_and_short_are_refused and cred::file_holds_only_the_hash passed"
+    },
+    {
+      "bar": "GET /login shows a form; POST /login with the right password sets cookie pfarm_session (HttpOnly; Secure; SameSite=Strict; Path=/) holding a 256-bit random id and redirects 303 to /health; a wrong password returns 401; more than 5 failed logins from one client address within 60 s returns 429; sessions expire after 12 h; POST /logout ends the session. Tests use tower::ServiceExt::oneshot.",
+      "result": "met",
+      "evidence": "web.rs login_submit: Limiter::reserve counts the attempt under the mutex before the Argon2 check (fixes the run-1 blocker) and release() runs on success; new_session_id fills 32 bytes with getrandom; cookie attributes as required; tests web::login_form_is_shown, right_secret_sets_cookie_and_redirects (64 hex chars, attributes, 303 /health), wrong_secret_is_401_without_cookie, sixth_failure_from_one_client_is_429, concurrent_wrong_logins_are_limited (12 parallel requests: exactly 5 get 401, 7 get 429), limiter_window_slides, sessions_expire_after_12_hours, logout_ends_the_session, all through oneshot, all passed"
+    },
+    {
+      "bar": "/health, /rules, /devices and /traffic are Askama templates extending templates/base.html with a placeholder body, and without a valid session each returns 303 to /login; / redirects to /health.",
+      "result": "met",
+      "evidence": "crates/pfarm/templates/{health,rules,devices,traffic}.html each {% extends \"base.html\" %} with a 'Nothing to show yet.' body; web.rs protected() returns Redirect::to(\"/login\") (303); route \"/\" uses Redirect::to(\"/health\"); tests web::pages_need_a_session (no cookie and a bogus cookie) and web::root_redirects_to_health passed"
+    },
+    {
+      "bar": "Every response carries Content-Security-Policy \"default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'\", X-Content-Type-Options nosniff, Referrer-Policy no-referrer and Cache-Control no-store; a test checks the headers, and a test fails if any template or served file contains \"<script\".",
+      "result": "met",
+      "evidence": "web.rs CSP const matches the Bar text exactly; the map_response(security_headers) layer covers every route and the 404 fallback; test web::every_response_has_security_headers covers /login, /health with and without a session, css, /missing and a 401; test web::no_template_or_served_file_contains_script lowercases and scans templates/ and static/; both passed"
+    },
+    {
+      "bar": "The page footer shows \"pfArm comes with ABSOLUTELY NO WARRANTY\"; one CSS file is embedded in the binary and served at /static/style.css.",
+      "result": "met",
+      "evidence": "crates/pfarm/templates/base.html:23 footer; web.rs STYLE = include_str!(\"../static/style.css\") on route /static/style.css; tests web::stylesheet_is_served and web::pages_need_a_session (footer assertion) passed"
+    },
+    {
+      "bar": "`python packaging/cross-build.py` finds zig from the pip ziglang package (no machine path committed), runs cargo zigbuild --release --target aarch64-unknown-linux-musl and prints the path and size of the static pfarm binary.",
+      "result": "met",
+      "evidence": "packaging/cross-build.py find_zig() works out the path from ziglang.__file__ and passes it in CARGO_ZIGBUILD_ZIG_PATH, with no hard-coded path; main() runs cargo zigbuild --release --target aarch64-unknown-linux-musl and prints binary: and size:. Met by inspection only: the proof has no run output"
+    },
+    {
+      "bar": "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop.",
+      "result": "met",
+      "evidence": "Proof results: fmt exit 0; clippy exit 0; cargo test --all exit 0 with 26 passed, 0 failed"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "packaging/cross-build.py",
+      "text": "The cross-build was not run: the proof has no output from it. The Bar is met by inspection only. Run it once, after the user confirms the ziglang, cargo-zigbuild and musl target installs, to show the static aarch64 binary builds and to record its size."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/tls.rs",
+      "text": "The deprecation claim is confirmed: rustls-0.23.49/src/crypto/ring/mod.rs:32 marks default_provider as #[deprecated(since = \"0.23.48\", note = \"no support for post-quantum algorithms\")]. The #[allow(deprecated)] is narrow and justified. Revisit it when rustls offers a ring-compatible replacement. Separately, create_dir_all(state_dir) uses the default umask. The key file is 0600, but a 0700 state_dir would be stricter for later rows that store history there."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "The run-1 concern is resolved: in hyper-1.13.1/src/proto/h1/conn.rs:1167-1173 the header read timer is re-armed when a connection goes idle, so idle keep-alive connections close after HEADER_TIMEOUT and give back their semaphore permit."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "Run-1 blocker fixed: Limiter::reserve counts the attempt under the lock before the await on check_gate, and concurrent_wrong_logins_are_limited proves it. The table also fails closed when full, which answers the run-1 note. Remaining minor points: (1) POST /login has no CSRF token, so login CSRF is possible; the impact is low for a single-admin, LAN-only console, but consider an Origin/Sec-Fetch-Site check in a later row. (2) Without the ClientIp extension, requests fall back to 0.0.0.0. The server always adds the extension, so this only affects tests."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, privacy and safety: all changed files are within the row. Only 192.0.2.0/24 documentation addresses and placeholder paths appear. No secrets, no shell or nft calls from Rust, and nothing touches a live router. Askama auto-escaping is on. The default listen address is 127.0.0.1. Request bodies are limited to 4 KiB, Argon2 checks run one at a time, and the session and limiter tables are bounded."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R1-2",
+  "time": "2026-12-11T21:37:27-08:00"
+}

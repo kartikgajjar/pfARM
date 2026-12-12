@@ -1,0 +1,82 @@
+//! Configuration, loaded from a TOML file. Every key has a default.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Address and port of the HTTPS listener.
+    pub listen: SocketAddr,
+    /// Directory for the certificate, key and (later) history.
+    pub state_dir: PathBuf,
+    /// File holding the Argon2id PHC string of the admin password.
+    pub hash_file: PathBuf,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8443)),
+            state_dir: PathBuf::from("/var/lib/pfarm"),
+            hash_file: PathBuf::from(DEFAULT_HASH_FILE),
+        }
+    }
+}
+
+pub const DEFAULT_HASH_FILE: &str = "/etc/pfarm/admin.hash";
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config, String> {
+        toml::from_str(text).map_err(|e| format!("config: {e}"))
+    }
+
+    pub fn load(path: &Path) -> Result<Config, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("config: cannot read {}: {e}", path.display()))?;
+        Config::parse(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_apply_to_empty_config() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.listen, "127.0.0.1:8443".parse().unwrap());
+        assert_eq!(c.state_dir, PathBuf::from("/var/lib/pfarm"));
+        assert_eq!(c.hash_file, PathBuf::from("/etc/pfarm/admin.hash"));
+        assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn sample_config_loads_from_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pfarm.toml");
+        std::fs::write(
+            &path,
+            "listen = \"192.0.2.1:9443\"\nstate_dir = \"/tmp/pfarm-state\"\nhash_file = \"/tmp/admin.hash\"\n",
+        )
+        .unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.listen, "192.0.2.1:9443".parse().unwrap());
+        assert_eq!(c.state_dir, PathBuf::from("/tmp/pfarm-state"));
+        assert_eq!(c.hash_file, PathBuf::from("/tmp/admin.hash"));
+    }
+
+    #[test]
+    fn partial_config_keeps_other_defaults() {
+        let c = Config::parse("listen = \"192.0.2.1:9443\"").unwrap();
+        assert_eq!(c.state_dir, Config::default().state_dir);
+    }
+
+    #[test]
+    fn unknown_key_and_bad_address_are_refused() {
+        assert!(Config::parse("lisen = \"x\"").is_err());
+        assert!(Config::parse("listen = \"not an address\"").is_err());
+    }
+}

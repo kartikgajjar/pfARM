@@ -1,0 +1,116 @@
+{
+  "item": "PF-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "a383314a8b5dd20c2f77d4e0d5a2401ec841f3d21734e7826e02b33125e6bb86",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "cdbab2cb70a7bb7d4c64c40be520f7105bad16d1",
+    "Cargo.toml": "548302ef05577b699ab230a2085f65c1aaa3d660",
+    "crates/pfarm/Cargo.toml": "0dcf5739af9997aa0332cb9124c30e91ea4731e5",
+    "crates/pfarm/src/config.rs": "7b02e7a612ba7780f68cd68944af0826736472b7",
+    "crates/pfarm/src/cred.rs": "96824a98b8d2298f3bb3511656d594180816d88f",
+    "crates/pfarm/src/main.rs": "8aba6425e0b3ac76fb5abf9145492ca1459d2c53",
+    "crates/pfarm/src/server.rs": "eadb50aa61e02b60507b7eca09e766e2bb626b3f",
+    "crates/pfarm/src/tls.rs": "20bc0a47a991534db64cce103e27837dafbb6f89",
+    "crates/pfarm/src/web.rs": "b5d980779845672aceeb58377a5c3c4eda0458fd",
+    "crates/pfarm/static/style.css": "d27e5f9770b76692dfac306ce7e106f2bd6773c3",
+    "crates/pfarm/templates/base.html": "a970fa38ac1f5217d74a185df8750d0a43dcd00d",
+    "crates/pfarm/templates/devices.html": "e25ae59037c460c87a2d4e68649266349d8d76f2",
+    "crates/pfarm/templates/health.html": "04d819a56c2224d097a3fcd2647d8a417c62dd40",
+    "crates/pfarm/templates/login.html": "f3265f68c8c12d3969173a23fd6bef4d355d60f9",
+    "crates/pfarm/templates/rules.html": "4cde49e47455d55090b517936534b7a32619ed57",
+    "crates/pfarm/templates/traffic.html": "be5330ff3c3a2c2e1bc992aa3a30338d93ac6846",
+    "packaging/cross-build.py": "608c1173dcc27286e0aeb15e51695bd81c39054a"
+  },
+  "head": "42fc37609ba34ef27b0f4f935b838b52cd6ab00b",
+  "checked": [
+    {
+      "bar": "Root Cargo.toml is a workspace with member crates/pfarm (binary pfarm); [profile.release] opt-level=\"s\", lto=true, codegen-units=1, panic=\"abort\", strip=true",
+      "result": "met",
+      "evidence": "Cargo.toml:1-3 workspace members [\"crates/pfarm\"]; Cargo.toml:16-21 release profile with all five settings; crates/pfarm/Cargo.toml:9-11 [[bin]] name=\"pfarm\""
+    },
+    {
+      "bar": "pfarm serve [--config PATH] serves HTTPS with axum on tokio current-thread runtime using rustls (ring); TOML config listen/state_dir/hash_file with defaults; test loads sample config and defaults",
+      "result": "met",
+      "evidence": "server.rs:30 new_current_thread; server.rs:39 TlsAcceptor; tls.rs:70 builder_with_provider(ring::default_provider()); config.rs:20-27 defaults 127.0.0.1:8443, /var/lib/pfarm, /etc/pfarm/admin.hash; tests config::defaults_apply_to_empty_config, config::sample_config_loads_from_file; main.rs:25-31 serve --config"
+    },
+    {
+      "bar": "Self-signed cert+key generated with rcgen into state_dir on first start (key 0600 on unix), reused later; test shows generate-then-reuse returns same certificate",
+      "result": "met",
+      "evidence": "tls.rs:20-41 load_or_create with rcgen::generate_simple_self_signed; tls.rs:43-59 write_private mode 0o600; tests tls::generate_then_reuse_returns_same_certificate, tls::key_file_is_private (cfg(unix))"
+    },
+    {
+      "bar": "pfarm passwd [--hash-file PATH] reads twice without echo, refuses mismatch or <12 chars, writes only Argon2id PHC (0600 on unix); tests for round trip, mismatch refusal, file never contains plaintext",
+      "result": "met",
+      "evidence": "cred.rs:76-86 rpassword::prompt_password twice, check_new, write_hash_file; cred.rs:13-21 check_new MIN_LEN=12; cred.rs:37-60 mode 0600; tests cred::hash_verify_round_trip, cred::mismatch_and_short_are_refused, cred::file_holds_only_the_hash"
+    },
+    {
+      "bar": "GET /login form; POST /login right password sets pfarm_session (HttpOnly; Secure; SameSite=Strict; Path=/) 256-bit random id, 303 to /health; wrong 401; >5 failed logins from one client within 60 s returns 429; sessions expire 12 h; POST /logout ends session; tests use oneshot",
+      "result": "not met",
+      "evidence": "Sequential behaviour is tested (web::right_secret_sets_cookie_and_redirects, wrong_secret_is_401_without_cookie, sixth_failure_from_one_client_is_429, sessions_expire_after_12_hours, logout_ends_the_session, all via tower::ServiceExt::oneshot). But web.rs login_submit checks limiter().is_blocked before awaiting check_gate.acquire() and never re-checks after acquiring it: concurrent POSTs from one address all pass the check, queue on the gate, and each runs a full password verification. With MAX_CONNECTIONS=64 an attacker gets up to 64 guesses per round, not 5 per 60 s, so the 429 limit is not enforced under concurrency."
+    },
+    {
+      "bar": "/health, /rules, /devices, /traffic are Askama templates extending templates/base.html with placeholder body; without valid session each returns 303 to /login; / redirects to /health",
+      "result": "met",
+      "evidence": "templates/{health,rules,devices,traffic}.html each {% extends \"base.html\" %}; web.rs protected() Redirect::to(\"/login\"); route \"/\" Redirect::to(\"/health\"); tests web::pages_need_a_session, web::root_redirects_to_health"
+    },
+    {
+      "bar": "Every response carries the exact CSP, nosniff, Referrer-Policy no-referrer, Cache-Control no-store; header test; test fails on \"<script\" in any template or served file",
+      "result": "met",
+      "evidence": "web.rs security_headers via map_response layer over all routes incl. 404 fallback; CSP const matches Bar text exactly; tests web::every_response_has_security_headers (includes /missing and 401), web::no_template_or_served_file_contains_script"
+    },
+    {
+      "bar": "Footer shows \"pfArm comes with ABSOLUTELY NO WARRANTY\"; one CSS file embedded and served at /static/style.css",
+      "result": "met",
+      "evidence": "templates/base.html:23 footer text; web.rs STYLE = include_str!(\"../static/style.css\") and route /static/style.css; tests web::stylesheet_is_served, web::pages_need_a_session asserts footer text"
+    },
+    {
+      "bar": "python packaging/cross-build.py finds zig from pip ziglang (no machine path), runs cargo zigbuild --release --target aarch64-unknown-linux-musl, prints path and size",
+      "result": "met",
+      "evidence": "packaging/cross-build.py:17-26 locates zig via ziglang.__file__, sets CARGO_ZIGBUILD_ZIG_PATH; :31 cmd cargo zigbuild --release --target aarch64-unknown-linux-musl; :40-41 prints binary path and size. Met by inspection only: no run output in the proof and no target/aarch64-unknown-linux-musl/release/pfarm present."
+    },
+    {
+      "bar": "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all pass on the laptop",
+      "result": "met",
+      "evidence": "Proof results: fmt exit 0, clippy exit 0, cargo test --all exit 0 (the test summary lines are cut off in the proof output; the exit code is the evidence)"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "Concurrent requests get round the login rate limit. login_submit calls is_blocked() before `check_gate.acquire().await` and does not check again after getting the permit. N parallel POST /login requests from one client all pass the check, then each runs Argon2 verification in turn and records a failure. That gives up to MAX_CONNECTIONS (64) guesses per burst instead of 5 per 60 s. Fix: re-check is_blocked after taking the permit, or count the attempt (reserve a slot) atomically before verifying. Add a test that sends more than 5 concurrent wrong logins from one address and expects at most 5 verifications or 401s, with the rest getting 429."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "Limiter.record_failure silently stops tracking a new address once 1024 clients each have a live failure, so that address is never limited. This is low risk while the console is LAN-only, but an IPv6 LAN client that rotates addresses could fill the table. Consider failing closed (treat as blocked) or using a global failure bucket when the table is full."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/cross-build.py",
+      "text": "No evidence that the cross-build was run: there is no output in the proof and no aarch64 musl binary in target/. The script logic matches the Bar. Running it once (after the user confirms toolchain installs) would show that the static binary builds."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/tls.rs",
+      "text": "#[allow(deprecated)] on server_config is justified by a comment saying rustls deprecates the ring provider. That claim was not checked against the rustls docs. Keep the allow narrow and revisit when rustls offers a ring-based replacement."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "The connection semaphore (64) is held for the life of a keep-alive connection. Idle HTTP/1 keep-alive connections could hold all permits unless hyper's header_read_timeout also covers the wait between requests. Worth confirming, or adding an idle timeout."
+    },
+    {
+      "severity": "note",
+      "text": "Scope and privacy: every changed file is inside the row's scope. Only documentation addresses (192.0.2.0/24) and placeholder paths are used. No secrets, no live router access, and no shell or nft invocation from Rust. Askama auto-escaping is on for the .html templates. The default listen address is 127.0.0.1."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R1-1",
+  "time": "2026-12-11T21:34:37-08:00",
+  "cause": "bar-gap"
+}
