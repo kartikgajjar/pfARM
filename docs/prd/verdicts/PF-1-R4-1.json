@@ -1,0 +1,84 @@
+{
+  "item": "PF-1",
+  "row": "R4",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "a482597e57e1318ecfa628bef1542744dabffc5f1b6d93d08141dc10ecd852ee",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/config.rs": "74a6e04a1aa38b7a03844545d8b2c7432df1d049",
+    "crates/pfarm/src/devices.rs": "1b3a994f17583c81613fbefcb6f3d95fdce999c7",
+    "crates/pfarm/src/main.rs": "7c21e6782da9fe8d834b4f11022505d94423a329",
+    "crates/pfarm/src/server.rs": "b05164dde2432bad4c221b60d2f5be1c04616dd7",
+    "crates/pfarm/src/web.rs": "0ca8ceb024eae47d76c7ca7d095608fcced3eb13",
+    "crates/pfarm/templates/devices.html": "0d7a67c5e38e814517271d7a99f8d2759d5c5a99"
+  },
+  "head": "6a52b56810ed6d37a493ce3e3eb22edeb7355115",
+  "checked": [
+    {
+      "bar": "Pure parsers for the dnsmasq leases file (expiry, MAC, IP, hostname, client id; \"*\" = unknown) and /proc/net/arp (IP, flags, MAC, device); tests use fixture text",
+      "result": "met",
+      "evidence": "devices.rs parse_leases / parse_arp take &str; tests leases_parse_with_unknown_hostname (asserts name None for \"*\", expiry, MAC lowercased, header/garbage/duid skipped) and arp_parses_flags_and_skips_header use LEASES/ARP fixture constants with 192.0.2.0/24 and 00:00:5e:00:53:xx placeholders"
+    },
+    {
+      "bar": "Leases path and query log path come from Config (defaults /etc/pihole/dhcp.leases, /var/log/pihole/pihole.log)",
+      "result": "met",
+      "evidence": "config.rs adds leases_file/query_log with defaults from devices::DEFAULT_*; config test asserts both defaults and parsing of overrides; server.rs passes config.leases_file/query_log into DevicesState::new via AppState::with_devices"
+    },
+    {
+      "bar": "Online = IP in /proc/net/arp with flags 0x2; page lists name, IP, MAC, online, lease expiry, sorted by IP; ARP-only devices listed as \"no lease\"",
+      "result": "met",
+      "evidence": "ArpEntry::complete() tests flags & 0x2; merge() sorts by IpAddr and inserts ARP-only entries with lease None, rendered as \"no lease\"; test merge_sorts_and_marks_online_and_no_lease; devices.html has Name/IP/MAC/Status/Lease expiry columns; test page_lists_devices_from_files"
+    },
+    {
+      "bar": "DNS counts per client: incremental read with byte offset, restart on shrink/rotation, count query[ lines and gravity blocked/blacklisted/denied as blocked; counts since console start shown; test covers rotation and a queries+blocks fixture",
+      "result": "met",
+      "evidence": "LogCounter::advance keeps offset, resets on len < offset or ident (inode on unix) change; DevicesState::new starts at current log length; tests query_log_counts_queries_and_blocks, query_log_restarts_on_shrink_and_rotation, query_log_is_read_incrementally_and_across_cuts, counting_starts_at_the_given_offset; template shows queries/blocked and 'DNS counts are since the console started.'"
+    },
+    {
+      "bar": "Query log never loaded whole: chunks <= 64 KiB per read, <= 4 MiB per page view",
+      "result": "met",
+      "evidence": "CHUNK = 64 KiB buffer, VIEW_BUDGET = 4 MiB loop in advance(); carry bounded by MAX_LINE, recent by MAX_RECENT, counts by MAX_CLIENTS; test reads_are_chunked_and_bounded_per_view (Spy reader asserts every read <= 64 KiB and total == 4 MiB, next view continues) and overlong_line_is_skipped_without_growing_memory"
+    },
+    {
+      "bar": "/devices has no <script; cargo fmt --check, clippy -D warnings, cargo test --all pass on the laptop",
+      "result": "met",
+      "evidence": "Proof: fmt exit 0, clippy exit 0, test exit 0 (38 passed); web::tests::no_template_or_served_file_contains_script and page_without_files_shows_notes assert no <script; devices.html contains none"
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/devices.rs",
+      "text": "parse_leases does not keep the client id field (Lease has no client_id). The Bar lists it as part of the format, not as a displayed field, so it is accepted, but a later row that needs it must add it."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/devices.rs",
+      "text": "Real dnsmasq IPv6 lease lines after the 'duid' line have the form 'expiry iaid ipv6 hostname duid'. These parse as a Lease whose 'mac' is the numeric IAID. The fixture only has the 'duid' line, which is skipped. Think about rejecting a mac field that is not a MAC."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "AppState::with_devices silently does nothing if the Arc was already cloned, and AppState::new builds a DevicesState on the default paths, calling metadata on /var/log/pihole/pihole.log. This is harmless today because server.rs calls it right after new(), but a debug_assert or a constructor argument would make it robust."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/devices.rs",
+      "text": "Off unix, file_ident is None, so a rotation to an equal or larger file is detected only by shrink. That is fine for the aarch64 Linux target. If the log is missing at startup, counting later starts from offset 0 of the file when it appears, so it counts more than 'since the console started'."
+    },
+    {
+      "severity": "note",
+      "text": "Security checks: /devices checks has_session the same way protected() does. Hostnames that DHCP clients control are rendered through an askama .html template, which escapes by default (no askama.toml overrides it). The product makes no shell or nft calls. It only reads the leases file, /proc/net/arp and the query log. Fixtures use only documentation ranges and placeholder MACs. The scope is limited to the row's files."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R4-1",
+  "time": "2026-12-11T21:47:58-08:00"
+}
