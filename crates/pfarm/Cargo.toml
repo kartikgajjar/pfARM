@@ -1,0 +1,29 @@
+[package]
+name = "pfarm"
+description = "pfArm: read-only router console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pfarm"
+path = "src/main.rs"
+
+[dependencies]
+argon2 = "0.6.0"
+askama = "0.16.1"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "form", "tokio"] }
+getrandom = "0.4.4"
+hyper = { version = "1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["server", "http1", "tokio", "service"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
+rpassword = "7.5.5"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time", "sync"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt"] }
+tower = { version = "0.5.3", features = ["util"] }

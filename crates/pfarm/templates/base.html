@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}pfArm{% endblock %} - pfArm</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{% block nav %}<header>
+<strong>pfArm</strong>
+<nav>
+<a href="/health">Health</a>
+<a href="/rules">Rules</a>
+<a href="/devices">Devices</a>
+<a href="/traffic">Traffic</a>
+</nav>
+<form method="post" action="/logout"><button type="submit">Log out</button></form>
+</header>{% endblock %}
+<main>
+{% block content %}{% endblock %}
+</main>
+<footer>pfArm comes with ABSOLUTELY NO WARRANTY.</footer>
+</body>
+</html>
