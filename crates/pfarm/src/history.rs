@@ -25,6 +25,8 @@ pub const MAX_DEVICE_INFO: usize = 256;
 /// History files older than this many days are deleted.
 pub const KEEP_DAYS: u64 = 30;
 pub const OTHER: &str = "other";
+/// Device key of domain entries for devices without their own slot in `Stats::devices`.
+pub const OTHER_DEVICE: IpAddr = IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED);
 
 /// Fixed number of time buckets of `width` seconds; each holds two byte counts.
 #[derive(Debug, Clone)]
@@ -142,6 +144,11 @@ impl<K: Eq + Hash + Clone> Series<K> {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// True when `key` has its own ring (not folded into "other").
+    pub fn contains(&self, key: &K) -> bool {
+        self.map.contains_key(key)
     }
 
     #[cfg(test)]
@@ -268,15 +275,22 @@ impl Stats {
         self.apps
             .add(&(app.to_string(), category.to_string()), now, down, up);
         self.categories.add(&category.to_string(), now, down, up);
-        let key = (device, domain.to_string());
+        // Devices folded into "other" share one device key, so the map never holds more than
+        // MAX_DOMAINS entries plus one shared (other, other) entry, whatever the number of
+        // source addresses (IPv6 privacy addresses change often).
+        let owner = if self.devices.contains(&device) {
+            device
+        } else {
+            OTHER_DEVICE
+        };
+        let key = (owner, domain.to_string());
         let entry = if self.domains.contains_key(&key) || self.domains.len() < MAX_DOMAINS {
             self.domains
                 .entry(key)
                 .or_insert_with(|| DomainEntry::new(app, category))
         } else {
-            // Past the cap: one "other" entry per device (bounded by the device count).
             self.domains
-                .entry((device, OTHER.to_string()))
+                .entry((OTHER_DEVICE, OTHER.to_string()))
                 .or_insert_with(|| DomainEntry::new("Other", OTHER))
         };
         entry.hour.add(now, down, up);
@@ -541,7 +555,7 @@ mod tests {
         assert_eq!(s.apps.len(), MAX_APPS);
         assert!(s.apps.has_other());
         assert_eq!(s.categories.len(), MAX_CATEGORIES);
-        assert!(s.domains.len() <= MAX_DOMAINS + 200);
+        assert!(s.domains.len() <= MAX_DOMAINS + 1);
         assert!(s.info.len() <= MAX_DEVICE_INFO);
         for r in s.devices.rings().chain(s.apps.rings()) {
             assert_eq!(r.capacity(), DAY_MINUTES);
@@ -559,6 +573,36 @@ mod tests {
         assert_eq!(s.devices.len(), 0);
         assert!(!s.devices.has_other());
         assert!(s.domains.is_empty());
+    }
+
+    #[test]
+    fn every_map_is_bounded_with_10000_device_addresses() {
+        let mut s = Stats::default();
+        for i in 0..10_000u128 {
+            // IPv6 privacy addresses: a new source address every time.
+            let dev = IpAddr::V6(std::net::Ipv6Addr::from(0x2001_0db8_u128 << 96 | (i + 1)));
+            for d in 0..3 {
+                let domain = format!("d{}.example.com", i * 3 + d);
+                let app = format!("app-{}", i % 500);
+                let cat = format!("cat-{}", i % 100);
+                s.record(T0 + i as u64 % 60, dev, &domain, &app, &cat, 10, 1);
+            }
+            s.set_name(dev, Some(format!("host-{i}")));
+            s.mark_outside_dns(dev, T0, ip("203.0.113.53"));
+        }
+        assert_eq!(s.devices.len(), MAX_DEVICES);
+        assert_eq!(s.apps.len(), MAX_APPS);
+        assert_eq!(s.categories.len(), MAX_CATEGORIES);
+        assert_eq!(s.domains.len(), MAX_DOMAINS + 1);
+        assert!(s.domains.contains_key(&(OTHER_DEVICE, OTHER.to_string())));
+        assert_eq!(s.info.len(), MAX_DEVICE_INFO);
+        // Domains of devices without a slot are kept under the shared device key only.
+        assert!(s
+            .domains
+            .keys()
+            .all(|(d, _)| *d == OTHER_DEVICE || s.devices.contains(d)));
+        let sum: u64 = s.domains.values().map(|e| total(e.sum(T0 + 60, DAY))).sum();
+        assert_eq!(sum, 10_000 * 3 * 11);
     }
 
     #[test]

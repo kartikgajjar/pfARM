@@ -28,6 +28,9 @@ const NFT: &str = "/usr/sbin/nft";
 pub const CONNTRACK_PROC: &str = "/proc/net/nf_conntrack";
 /// Used only when `CONNTRACK_PROC` does not exist; it prints the same line layout.
 const CONNTRACK: &str = "/usr/sbin/conntrack";
+/// Last line of a `conntrack` answer that was cut at `MAX_ANSWER`. It is not a flow line, so
+/// parsers skip it; pfarm shows the sample as partial.
+pub const TRUNCATED_MARKER: &str = "# pfarm-helper: truncated\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -60,12 +63,25 @@ pub fn conntrack_answer(
     read: &dyn Fn(&str, usize) -> std::io::Result<Vec<u8>>,
     run_command: &dyn Fn() -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
-    match read(CONNTRACK_PROC, MAX_ANSWER) {
-        Ok(bytes) if bytes.len() > MAX_ANSWER => Err("answer too large".to_string()),
-        Ok(bytes) => Ok(bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run_command(),
-        Err(_) => Err("cannot read the conntrack table".to_string()),
+    let bytes = match read(CONNTRACK_PROC, MAX_ANSWER) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run_command()?,
+        Err(_) => return Err("cannot read the conntrack table".to_string()),
+    };
+    Ok(truncate_lines(bytes))
+}
+
+/// Text longer than `MAX_ANSWER` is cut after its last whole line that fits together with
+/// `TRUNCATED_MARKER`, and the marker is appended. Shorter text is unchanged.
+pub fn truncate_lines(mut bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.len() <= MAX_ANSWER {
+        return bytes;
     }
+    bytes.truncate(MAX_ANSWER - TRUNCATED_MARKER.len());
+    let keep = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    bytes.truncate(keep);
+    bytes.extend_from_slice(TRUNCATED_MARKER.as_bytes());
+    bytes
 }
 
 /// Reads at most `limit + 1` bytes of `path`, so an over-large file is detected without
@@ -111,12 +127,14 @@ mod unix {
     use std::time::Instant;
 
     /// Runs `program` with `args` (no shell), keeps at most `limit` bytes of its output and
-    /// stops it after `timeout`.
+    /// stops it after `timeout`. Longer output is an error, or with `keep_partial` the first
+    /// `limit + 1` bytes (the command is stopped).
     pub fn run_command(
         program: &str,
         args: &[&str],
         timeout: Duration,
         limit: usize,
+        keep_partial: bool,
     ) -> Result<Vec<u8>, String> {
         let mut child = Command::new(program)
             .args(args)
@@ -144,10 +162,14 @@ mod unix {
                 Ok(status) if status.success() => Ok(buf),
                 _ => Err("command failed".to_string()),
             },
-            Ok(Ok(_)) => {
+            Ok(Ok(buf)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                Err("answer too large".to_string())
+                if keep_partial {
+                    Ok(buf)
+                } else {
+                    Err("answer too large".to_string())
+                }
             }
             Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = child.kill();
@@ -164,10 +186,11 @@ mod unix {
 
     pub fn run_request(request: Request) -> Result<Vec<u8>, String> {
         let (program, args) = request.command();
-        let run = || run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER);
         match request {
-            Request::Ruleset => run(),
-            Request::Conntrack => conntrack_answer(&read_capped, &run),
+            Request::Ruleset => run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER, false),
+            Request::Conntrack => conntrack_answer(&read_capped, &|| {
+                run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER, true)
+            }),
         }
     }
 
@@ -294,24 +317,39 @@ mod unix {
                 &["-c", "head -c 5000 /dev/zero"],
                 COMMAND_TIMEOUT,
                 100,
+                false,
             );
             assert_eq!(out, Err("answer too large".to_string()));
-            let out = run_command("sh", &["-c", "printf abc"], COMMAND_TIMEOUT, 100);
+            let out = run_command(
+                "sh",
+                &["-c", "head -c 5000 /dev/zero"],
+                COMMAND_TIMEOUT,
+                100,
+                true,
+            );
+            assert_eq!(out.map(|b| b.len()), Ok(101));
+            let out = run_command("sh", &["-c", "printf abc"], COMMAND_TIMEOUT, 100, false);
             assert_eq!(out, Ok(b"abc".to_vec()));
         }
 
         #[test]
         fn slow_command_is_stopped() {
             let started = Instant::now();
-            let out = run_command("sh", &["-c", "sleep 30"], Duration::from_millis(200), 100);
+            let out = run_command(
+                "sh",
+                &["-c", "sleep 30"],
+                Duration::from_millis(200),
+                100,
+                false,
+            );
             assert_eq!(out, Err("command timed out".to_string()));
             assert!(started.elapsed() < Duration::from_secs(10));
         }
 
         #[test]
         fn failing_or_missing_command_is_an_error() {
-            assert!(run_command("sh", &["-c", "exit 3"], COMMAND_TIMEOUT, 100).is_err());
-            assert!(run_command("/nonexistent/pfarm-x", &[], COMMAND_TIMEOUT, 100).is_err());
+            assert!(run_command("sh", &["-c", "exit 3"], COMMAND_TIMEOUT, 100, false).is_err());
+            assert!(run_command("/nonexistent/pfarm-x", &[], COMMAND_TIMEOUT, 100, false).is_err());
         }
 
         #[test]
@@ -472,12 +510,33 @@ mod tests {
 
     #[test]
     fn conntrack_file_is_capped() {
-        let big = |_: &str, limit: usize| Ok(vec![b'x'; limit + 1]);
+        // An over-large table is cut at a line boundary and marked, not refused.
+        let line = CONNTRACK_FIXTURE.as_bytes();
+        let big = |_: &str, limit: usize| {
+            Ok(line
+                .iter()
+                .copied()
+                .cycle()
+                .take(limit + 1)
+                .collect::<Vec<u8>>())
+        };
         let never = || -> Result<Vec<u8>, String> { panic!("command must not run") };
-        assert_eq!(
-            conntrack_answer(&big, &never),
-            Err("answer too large".to_string())
-        );
+        let out = conntrack_answer(&big, &never).unwrap();
+        assert!(out.len() <= MAX_ANSWER);
+        assert!(out.ends_with(TRUNCATED_MARKER.as_bytes()));
+        let body = &out[..out.len() - TRUNCATED_MARKER.len()];
+        assert_eq!(body.len() % line.len(), 0, "cut inside a line");
+        assert!(body.chunks(line.len()).all(|c| c == line));
+        let run = |_: Request| conntrack_answer(&big, &never);
+        assert_eq!(answer(Some(b"conntrack"), &run), out);
+        // The command's output is cut the same way.
+        let missing = |_: &str, _: usize| -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        };
+        let big_cmd = || Ok(line.iter().copied().cycle().take(MAX_ANSWER + 1).collect());
+        assert_eq!(conntrack_answer(&missing, &big_cmd).unwrap(), out);
+        // Text that fits is unchanged.
+        assert_eq!(truncate_lines(line.to_vec()), line);
         let dir = tempdir();
         let path = dir.join("ct");
         std::fs::write(&path, vec![b'y'; 100]).unwrap();

@@ -5,6 +5,11 @@
 //! log, names devices from the DHCP leases and keeps history in fixed-size rings
 //! (`history.rs`). Parsing and counting are pure (`Core`); OS reads happen in `Traffic`, and
 //! off Unix they report "unavailable".
+//!
+//! Limits: counting starts at pfarm's first sample, so bytes that connections already open at
+//! start carried before it are not counted. WAN and LAN history (and the WAN/LAN tables) need
+//! `wan_if` and `lan_if` in the config; without them only the speed of every interface shows.
+//! A conntrack answer the helper cut at 8 MiB is a partial sample (shown on the page).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -153,6 +158,9 @@ struct Status {
     counted: u64,
     primed: bool,
     accounting_off: bool,
+    /// The last conntrack answer was cut by the helper; `partial_samples` counts them all.
+    partial: bool,
+    partial_samples: u64,
     helper_error: Option<String>,
     log_error: bool,
     local_known: bool,
@@ -258,6 +266,10 @@ impl Core {
             }
         };
         let flows = conntrack::parse(&text);
+        self.status.partial = conntrack::truncated(&text);
+        if self.status.partial {
+            self.status.partial_samples += 1;
+        }
         self.status.accounting_off = conntrack::accounting_off(&flows);
         self.status.local_known = input.local.is_some();
         let local = input.local.unwrap_or_default();
@@ -284,9 +296,10 @@ impl Core {
                 self.stats.mark_outside_dns(f.src, now, f.dst);
             }
         }
-        let growth = self.tracker.growth(&flows);
+        let growth = self.tracker.growth(&flows, self.status.partial);
         if !self.status.primed {
-            // The first sample only sets the starting point of every flow.
+            // The first sample only sets the starting point of every flow: bytes that flows
+            // already open when pfarm starts carried before then are never counted.
             self.status.primed = true;
             return pending;
         }
@@ -489,6 +502,19 @@ impl Traffic {
         let st = &core.status;
         if let Some(e) = &st.helper_error {
             notes.push(format!("Connection data is unavailable ({e})."));
+        }
+        if st.partial_samples > 0 {
+            notes.push(format!(
+                "Partial sample: the connection table was larger than the helper's 8 MiB answer \
+                 limit, so some connections were not counted ({} partial sample{} since start{}).",
+                st.partial_samples,
+                if st.partial_samples == 1 { "" } else { "s" },
+                if st.partial {
+                    ", including the last one"
+                } else {
+                    ""
+                },
+            ));
         }
         if st.log_error {
             notes.push(
@@ -1313,6 +1339,40 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
     }
 
     #[test]
+    fn cut_answer_counts_as_a_partial_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        });
+        t.with_core(|core| {
+            for (k, now) in [(1, T0), (2, T0 + 60)] {
+                let text = format!("{}{}\n", conntrack(k), conntrack::TRUNCATED_MARKER);
+                core.sample(
+                    now,
+                    SampleInput {
+                        conntrack: Some(Ok(text)),
+                        leases: Some(parse_leases(LEASES)),
+                        ..SampleInput::default()
+                    },
+                    &mut |_| Vec::new(),
+                );
+            }
+            // The flows in the cut answer are still counted.
+            assert!(!core.stats.devices.totals(T0 + 60, HOUR).is_empty());
+        });
+        let html = t
+            .page_with(T0 + 60, Instant::now(), None, None)
+            .render()
+            .unwrap();
+        assert!(html.contains("Partial sample"));
+        assert!(html.contains("(2 partial samples since start, including the last one)"));
+        assert!(html.contains("connections already open then"));
+        assert!(html.contains("needs wan_if and lan_if"));
+    }
+
+    #[test]
     fn helper_failure_is_a_note() {
         let dir = tempfile::tempdir().unwrap();
         let t = Traffic::new(TrafficConfig {
@@ -1346,14 +1406,12 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             history_dir: dir.path().join("history"),
             ..TrafficConfig::default()
         });
-        // 200 devices on 10.0.0.0/16 (private, so they count without leases), 30 domains each,
-        // with DNS answers for half the destinations.
+        // 200 devices in the LAN prefix 2001:db8::/64 (so they count without leases), 30
+        // domains each in 2001:db8:ffff::/48, with DNS answers for half the destinations.
         let mut log = String::new();
         for d in 0..3000u32 {
             log.push_str(&format!(
-                "Dec 11 10:00:00 dnsmasq[1]: reply site{d}.example.com is 203.0.{}.{}\n",
-                d / 250,
-                d % 250
+                "Dec 11 10:00:00 dnsmasq[1]: reply site{d}.example.com is 2001:db8:ffff::{d:x}\n"
             ));
         }
         let ct = |k: u64| -> String {
@@ -1362,15 +1420,14 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
                 for j in 0..30u32 {
                     let d = (dev * 30 + j) % 6000;
                     s.push_str(&format!(
-                        "ipv4 2 tcp 6 100 ESTABLISHED src=10.0.{}.{} dst=198.51.{}.{} sport={} dport=443 bytes={} src=198.51.{}.{} dst=198.51.100.2 sport=443 dport={} bytes={}\n",
-                        dev / 250, dev % 250 + 1, d / 250, d % 250, 1024 + j, k * 10, d / 250, d % 250, 1024 + j, k * 1000
+                        "ipv6 10 tcp 6 100 ESTABLISHED src=2001:db8::{:x} dst=2001:db8:ffff::{d:x} sport={} dport=443 bytes={} src=2001:db8:ffff::{d:x} dst=2001:db8::{:x} sport=443 dport={} bytes={}\n",
+                        0x100 + dev, 1024 + j, k * 10, 0x100 + dev, 1024 + j, k * 1000
                     ));
                 }
             }
             s
         };
         t.with_core(|core| {
-            let log = log.replace("203.0.", "198.51.");
             core.feed_log(
                 &mut Cursor::new(log.clone().into_bytes()),
                 log.len() as u64,
@@ -1392,7 +1449,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             assert_eq!(s.devices.len(), history::MAX_DEVICES);
             assert!(s.devices.has_other());
             assert!(s.apps.len() <= history::MAX_APPS);
-            assert!(s.domains.len() <= history::MAX_DOMAINS + 200);
+            assert!(s.domains.len() <= history::MAX_DOMAINS + 1);
             for r in s
                 .devices
                 .rings()
@@ -1411,14 +1468,14 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             .render()
             .unwrap();
         let detail = t
-            .page_with(T0 + 120, Instant::now(), None, Some(ip("10.0.0.1")))
+            .page_with(T0 + 120, Instant::now(), None, Some(ip("2001:db8::100")))
             .render()
             .unwrap();
         let took = start.elapsed();
         assert!(took < Duration::from_millis(300), "took {took:?}");
-        assert!(html.contains("href=\"/traffic?device=10.0."));
+        assert!(html.contains("href=\"/traffic?device=2001:db8::"));
         assert!(html.contains("more devices"));
-        assert!(detail.contains("10.0.0.1"));
+        assert!(detail.contains("2001:db8::100"));
         assert!(detail.contains("Websites"));
     }
 

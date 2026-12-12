@@ -96,6 +96,15 @@ pub fn parse_line(line: &str) -> Option<Flow> {
     })
 }
 
+/// Last line pfarm-helper adds when it cut the table at its answer limit
+/// (`pfarm_helper::TRUNCATED_MARKER`).
+pub const TRUNCATED_MARKER: &str = "# pfarm-helper: truncated";
+
+/// True when the helper cut the answer: some flows are missing from this sample.
+pub fn truncated(text: &str) -> bool {
+    text.trim_end().ends_with(TRUNCATED_MARKER)
+}
+
 /// All flows in the text, at most `MAX_FLOWS`.
 pub fn parse(text: &str) -> Vec<Flow> {
     text.lines()
@@ -119,8 +128,10 @@ pub struct FlowTracker {
 impl FlowTracker {
     /// For each flow with counters: (flow, upload growth, download growth) since the last call.
     /// A flow not seen before counts fully; a counter that went down (a new flow with the same
-    /// addresses and ports) also counts fully. Only the current flows are remembered.
-    pub fn growth<'a>(&mut self, flows: &'a [Flow]) -> Vec<(&'a Flow, u64, u64)> {
+    /// addresses and ports) also counts fully. Only the current flows are remembered, except
+    /// after a `partial` sample: then flows missing from it keep their last counters (up to
+    /// `MAX_FLOWS`), so they are not counted again in full when they come back.
+    pub fn growth<'a>(&mut self, flows: &'a [Flow], partial: bool) -> Vec<(&'a Flow, u64, u64)> {
         let mut next = HashMap::with_capacity(flows.len().min(MAX_FLOWS));
         let mut out = Vec::new();
         for f in flows {
@@ -139,6 +150,14 @@ impl FlowTracker {
             next.insert(f.key(), (up, down));
             if du > 0 || dd > 0 {
                 out.push((f, du, dd));
+            }
+        }
+        if partial {
+            for (k, v) in self.last.drain() {
+                if next.len() >= MAX_FLOWS {
+                    break;
+                }
+                next.entry(k).or_insert(v);
             }
         }
         self.last = next;
@@ -217,33 +236,50 @@ ipv4     2 udp      17 29 src=192.0.2.11 dst=198.51.100.53 sport=40000 dport=53 
     fn only_growth_is_counted() {
         let mut t = FlowTracker::default();
         let a = parse(LINES);
-        let g = t.growth(&a);
+        let g = t.growth(&a, false);
         // New flows count fully.
         assert_eq!(g.len(), 4);
         assert_eq!((g[0].1, g[0].2), (1200, 15000));
         // Same counters again: nothing.
-        assert!(t.growth(&a).is_empty());
+        assert!(t.growth(&a, false).is_empty());
         // Growth only.
         let mut b = a.clone();
         b[0].orig_bytes = Some(1500);
         b[0].reply_bytes = Some(20000);
-        let g = t.growth(&b);
+        let g = t.growth(&b, false);
         assert_eq!(g.len(), 1);
         assert_eq!((g[0].1, g[0].2), (300, 5000));
         // Counter went down: a new flow on the same ports counts fully.
         let mut c = b.clone();
         c[0].orig_bytes = Some(100);
         c[0].reply_bytes = Some(200);
-        let g = t.growth(&c);
+        let g = t.growth(&c, false);
         assert_eq!((g[0].1, g[0].2), (100, 200));
         // Flows that ended are forgotten.
-        t.growth(&c[..1]);
+        t.growth(&c[..1], false);
         assert_eq!(t.len(), 1);
+    }
+
+    #[test]
+    fn partial_sample_keeps_missing_flows() {
+        let mut t = FlowTracker::default();
+        let a = parse(LINES);
+        t.growth(&a, false);
+        // A cut sample holds only the first flow; the others keep their counters.
+        let text = format!("{}\n{TRUNCATED_MARKER}\n", LINES.lines().next().unwrap());
+        assert!(truncated(&text));
+        assert!(!truncated(LINES));
+        let cut = parse(&text);
+        assert_eq!(cut.len(), 1);
+        assert!(t.growth(&cut, true).is_empty());
+        assert_eq!(t.len(), 4);
+        // When they come back unchanged, nothing is counted again.
+        assert!(t.growth(&a, false).is_empty());
     }
 
     #[test]
     fn flows_without_bytes_are_not_counted() {
         let mut t = FlowTracker::default();
-        assert!(t.growth(&parse(NO_BYTES)).is_empty());
+        assert!(t.growth(&parse(NO_BYTES), false).is_empty());
     }
 }

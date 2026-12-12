@@ -66,4 +66,5 @@
 {% call table(s.rows, "Website", "App") %}{% endcall %}
 {% endfor %}
 {% endfor %}
+<p class="note">Counting starts when pfarm starts: bytes that connections already open then carried before it are not counted. WAN and LAN history needs wan_if and lan_if in the pfarm config.</p>
 {% endblock %}

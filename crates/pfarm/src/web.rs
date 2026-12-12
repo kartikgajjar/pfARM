@@ -156,12 +156,16 @@ impl AppState {
         self
     }
 
-    /// Sets the Traffic page state (shared with the sampler). Call before the state is cloned.
-    pub fn with_traffic(mut self, traffic: crate::traffic::Traffic) -> AppState {
-        if let Some(inner) = Arc::get_mut(&mut self.0) {
-            inner.traffic = traffic;
+    /// Sets the Traffic page state (shared with the sampler). Fails, instead of doing nothing,
+    /// when the state is already shared (cloned).
+    pub fn with_traffic(mut self, traffic: crate::traffic::Traffic) -> Result<AppState, String> {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => {
+                inner.traffic = traffic;
+                Ok(self)
+            }
+            None => Err("internal: Traffic state set after the app state was shared".to_string()),
         }
-        self
     }
 
     /// Like `new`, with the Health page reading below `sysroot`.
@@ -632,6 +636,14 @@ mod tests {
         }
         let res = send(&app, get_with("/traffic?device=192.0.2.10", None)).await;
         assert_eq!(res.headers()[LOCATION], "/login");
+    }
+
+    #[test]
+    fn with_traffic_refuses_a_shared_state() {
+        let state = AppState::new(String::new());
+        let traffic = crate::traffic::Traffic::new(Default::default());
+        assert!(state.clone().with_traffic(traffic.clone()).is_err());
+        assert!(state.with_traffic(traffic).is_ok());
     }
 
     #[tokio::test]
