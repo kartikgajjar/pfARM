@@ -86,3 +86,12 @@
 {"time": "2026-12-12T11:39:04-08:00", "item": "PF-1", "kind": "verdict", "row": "R8", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-12T11:39:08-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 25244, "note": "working level A0"}
 {"time": "2026-12-12T11:39:11-08:00", "item": "PF-1", "kind": "merged", "row": "R8"}
+{"time": "2026-12-12T12:29:14-08:00", "item": "PF-1", "kind": "row-added", "row": "R9", "note": "Helper socket: no window between bind and mode or group"}
+{"time": "2026-12-12T12:29:15-08:00", "item": "PF-1", "kind": "row-added", "row": "R10", "note": "Server: request time limit and per-address connection limit"}
+{"time": "2026-12-12T12:29:31-08:00", "item": "PF-1", "kind": "packet-start", "row": "R9", "note": "open"}
+{"time": "2026-12-12T12:29:33-08:00", "item": "PF-1", "kind": "packet-start", "row": "R10", "note": "open"}
+{"time": "2026-12-12T13:46:32-08:00", "item": "PF-1", "kind": "verdict", "row": "R9", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T13:48:16-08:00", "item": "PF-1", "kind": "verdict", "row": "R10", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T13:48:23-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 45048, "note": "working level A0"}
+{"time": "2026-12-12T13:48:26-08:00", "item": "PF-1", "kind": "merged", "row": "R9"}
+{"time": "2026-12-12T13:49:38-08:00", "item": "PF-1", "kind": "merged", "row": "R10"}
