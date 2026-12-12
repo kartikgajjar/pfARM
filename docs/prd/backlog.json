@@ -207,7 +207,35 @@
             "Memory stays bounded (a test checks ring capacity and caps after feeding more devices and apps than the caps); the page handler with fixtures renders in under 300 ms; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
           ],
           "human_look": true,
-          "brief": "docs/briefs/PF-1-R5.md"
+          "brief": "docs/briefs/PF-1-R5.md",
+          "timing": {
+            "wall_s": 2379,
+            "first": "2026-12-11T22:45:33-08:00",
+            "last": "2026-12-11T23:25:12-08:00",
+            "steps": {
+              "status.ready": 0.6,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.0,
+              "verify.proof": 137.1,
+              "verify.verifier_call": 211.0,
+              "dispatch.verify": 356.1,
+              "dispatch.look": 0.2,
+              "integrate.gate": 44.1,
+              "dispatch.integrate": 51.7
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_answered",
+              "lead.user_asked",
+              "lead.user_answered"
+            ]
+          }
         },
         {
           "id": "R6",
@@ -221,7 +249,30 @@
             "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
           ],
           "human_look": false,
-          "brief": "docs/briefs/PF-1-R6.md"
+          "brief": "docs/briefs/PF-1-R6.md",
+          "timing": {
+            "wall_s": 782,
+            "first": "2026-12-11T22:45:34-08:00",
+            "last": "2026-12-11T22:58:36-08:00",
+            "steps": {
+              "status.ready": 0.3,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.8,
+              "verify.proof": 79.4,
+              "verify.verifier_call": 39.0,
+              "dispatch.verify": 119.9,
+              "integrate.gate": 32.4,
+              "dispatch.integrate": 39.6
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_answered",
+              "lead.user_asked",
+              "lead.user_answered"
+            ]
+          }
         },
         {
           "id": "R7",
@@ -235,7 +286,18 @@
             "No <script; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop, with a test that the footer contains the version text."
           ],
           "human_look": false,
-          "brief": "docs/briefs/PF-1-R7.md"
+          "brief": "docs/briefs/PF-1-R7.md",
+          "timing": {
+            "wall_s": 6,
+            "first": "2026-12-11T23:11:47-08:00",
+            "last": "2026-12-11T23:11:53-08:00",
+            "steps": {
+              "status.ready": 0.1
+            },
+            "marks": [
+              "lead.brief_ready"
+            ]
+          }
         }
       ],
       "design": "docs/design/PF-1.md",
@@ -354,6 +416,13 @@
           "seconds": 480,
           "finding": "The root step took about 8 minutes of back-and-forth: the serial console was not logged in, the router allows key-only SSH so a password PuTTY session could not log in, and repeated read-only checks raised prompts. What worked: a terminal window started with the existing key running the install under sudo, so the user typed only the sudo password.",
           "action": "For root steps, open a key-authenticated terminal that already runs the exact command and leave only the sudo password to the user. R6 Packaging should ship install and uninstall scripts and a post-install check that the lead runs from the laptop."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "lead.merge_round",
+          "seconds": 236.0,
+          "finding": "R5 merge round sent without conflicts (author 116 s + verify 120 s)",
+          "action": "merge main only on conflicts or gate failure"
         }
       ]
     },
