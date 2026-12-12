@@ -463,7 +463,15 @@
           "model": "strong",
           "where": "lane",
           "bar": [
-            "Flow classifier with dissectors for TLS, QUIC, HTTP, DNS, DoT, DoH, NTP, SSH, WireGuard, OpenVPN; protocol list in embedded TOML; guesses by port are marked as guesses"
+            "pfarm-classify has a protocol engine: given a flow (transport, ports, server address) and up to its first 4 captured payloads it returns a protocol and how it knew: detected from the payload, or guessed from port or address; guesses are always marked as guesses",
+            "The protocol list (name, category, transport, usual ports) is an embedded TOML file in pfarm-classify; a test checks every entry parses and every dissector has an entry",
+            "Dissectors detect TLS (ClientHello on any TCP port), QUIC (long header with a known version), HTTP/1.x (request line), SSH (banner), WireGuard (handshake initiation and response by type and exact size), OpenVPN (hard reset opcode over UDP and over TCP with its length prefix); each has a positive test and a near-miss negative test from public specs",
+            "DoT is TLS to port 853; DoH is TLS or QUIC to a known DoH resolver (by server name or address from apps.toml); DNS and NTP are named by port 53 and 123 and marked as guesses unless a payload confirms them",
+            "The kernel filter also passes the first-packet signatures the dissectors need (TLS ClientHello and HTTP request lines on any TCP port, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers on any UDP port); the cBPF test interpreter shows each passes and that bulk data (TCP payload mid-stream, WireGuard data packets) is dropped",
+            "The helper ring holds at most 2048 packets of at most 1500 bytes; memory stays bounded and drops are counted",
+            "pfarm keeps each flow's protocol with its name (same 4096-entry table and expiry), and the traffic sample totals bytes per protocol with a bounded map, ready for the R4 page",
+            "No input panics the engine or any dissector: the no_panic tests cover every new entry point with at least 10000 random and mutated payloads",
+            "Fixtures use documentation addresses and example names only; no code from any LGPL or GPL classifier"
           ],
           "human_look": false
         },
