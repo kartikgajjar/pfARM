@@ -311,6 +311,34 @@
           ],
           "human_look": false,
           "brief": "docs/briefs/PF-1-R8.md"
+        },
+        {
+          "id": "R9",
+          "title": "Helper socket: no window between bind and mode or group",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "The helper socket gets mode 0660 from the bind itself: the process umask is set to 0o117 for the bind and restored right after it, and no path-based chmod (set_permissions on the socket path) runs after the bind.",
+            "The socket group is set without following a symbolic link (lchown or a call on the socket file descriptor). A Linux unit test shows that the group-setting step, applied to a path that is a symbolic link to another file, leaves the mode, owner and group of that other file unchanged.",
+            "No other behaviour changes: the request protocol, the commands the helper runs, the capture code and the socket directory rule accept and refuse exactly what they do today (a helper that starts today still starts); no new dependency.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/PF-1-R9.md"
+        },
+        {
+          "id": "R10",
+          "title": "Server: request time limit and per-address connection limit",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "A client that completes the TLS handshake and the request head and then stalls (request body never finished, or response never read) is disconnected within 30 s; an idle keep-alive connection still closes after 10 s. A test with a short test-only limit shows the stalled-body case.",
+            "One client address holds at most 8 open connections: a further connection from that address is closed at once, before the TLS handshake, while connections from other addresses are still served; the global limit of 64 stays. A test shows the ninth connection from one address is refused and that a slot is freed when a connection ends.",
+            "Normal use is unchanged: login, the four pages, static assets and logout answer as before and the existing tests pass unchanged; no new crate in Cargo.lock.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/PF-1-R10.md"
         }
       ],
       "design": "docs/design/PF-1.md",
