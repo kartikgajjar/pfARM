@@ -32,7 +32,7 @@ def settings(ctx) -> dict:
     allow += ["Bash(curl *)", "Bash(python tools/status.py*)", "Bash(python tools/profile.py*)",
               "Bash(python tools/gen.py*)", "Bash(python tools/gate.py*)", "Bash(python tools/dispatch.py *)"]
     allow += [f"PowerShell({c}*)" for c in PS]
-    ask = ["Bash(*dispatch.py integrate*)", "Bash(*dispatch.py look*)", "Bash(*ship.py*)", "Bash(docker *)",
+    ask = ["Bash(*dispatch.py look*)", "Bash(*ship.py*)", "Bash(docker *)",
            "Bash(wsl *)", "Bash(ssh *)", "Bash(scp *)", "Bash(plink*)", "Bash(pscp*)", "Bash(sudo *)",
            "Bash(rustup *)", "Bash(cargo install*)", "Bash(winget *)", "Bash(apt*)", "Bash(pip install*)",
            "Bash(git reset --hard*)", "Bash(git -C * reset --hard*)", "Bash(gh pr merge*)", "Bash(gh repo *)"]

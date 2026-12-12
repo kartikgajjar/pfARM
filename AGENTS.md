@@ -37,7 +37,7 @@ branch) -> `dispatch.py integrate` (gate + proof on the merge result, then `main
 The lead loop is the `pf-lead` skill; the lab is the `verify-pfarm` skill.
 
 Tier T3 (public, auth, always on): every product change is verified by the verifier role. Autonomy ceiling A1,
-working level A0 until the factory proof is accepted (U11): integrate and ship always ask the user.
+working level A0 until the factory proof is accepted (U11): ship always asks the user; integrate runs without asking (U32).
 
 ## Commands
 

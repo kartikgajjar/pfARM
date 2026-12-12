@@ -122,7 +122,6 @@
       "PowerShell(Measure-Object*)"
     ],
     "ask": [
-      "Bash(*dispatch.py integrate*)",
       "Bash(*dispatch.py look*)",
       "Bash(*ship.py*)",
       "Bash(docker *)",

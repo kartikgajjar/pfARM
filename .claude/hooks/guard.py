@@ -301,8 +301,6 @@ def check_command(cmd: str, cwd: str, profile: dict):
                     ask = ask or r
         if head in ("python", "python3", "py") and len(toks) > 1:
             script = toks[1].replace("\\", "/")
-            if script.endswith("dispatch.py") and "integrate" in toks[2:3]:
-                ask = ask or ("ask", "dispatch.py integrate merges into the default branch.")
             if script.endswith("dispatch.py") and "look" in toks[2:3]:
                 ask = ask or ("ask", "A human look is recorded only when the user has looked.")
             if script.endswith("ship.py"):

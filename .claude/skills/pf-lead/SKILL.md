@@ -22,7 +22,7 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 6. **Verify.** When pf-dev has committed: `python tools/dispatch.py verify <item> <row>`. On FAIL, read the cause,
    fix the brief or the bar (lead-side causes) or send pf-dev back, then verify again.
 7. **Look.** For a human_look row, show the user the page and record their answer with `dispatch.py look`.
-8. **Integrate.** `python tools/dispatch.py integrate <item>` (asks the user). It merges, runs the gate and the
+8. **Integrate.** `python tools/dispatch.py integrate <item>` (no prompt, U32). It merges, runs the gate and the
    proof on the merge result, pushes `main`, and removes the packet worktrees.
 9. **Built.** When every row is done: `status.py item-status <item> built`. Shipping is `ship.py` (asks).
 10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`. Mark the lead's own steps as

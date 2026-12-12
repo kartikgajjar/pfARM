@@ -180,7 +180,7 @@ class TestGuard(Base):
         self.assertEqual(b("echo x > .factory/state/rows.json"), "deny")
         self.assertEqual(b("cat .factory/state/rows.json"), "none")
         self.assertEqual(b("python tools/status.py verdict PF-1"), "deny")
-        self.assertEqual(b("python tools/dispatch.py integrate PF-1"), "ask")
+        self.assertEqual(b("python tools/dispatch.py integrate PF-1"), "none")
         self.assertEqual(b("python tools/dispatch.py look PF-1 R1 --note ok"), "ask")
         self.assertEqual(b("python tools/ship.py PF-1 --version 0.1.0"), "ask")
         self.assertEqual(b("python tools/status.py show"), "none")
