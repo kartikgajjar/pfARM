@@ -423,15 +423,71 @@
           "seconds": 236.0,
           "finding": "R5 merge round sent without conflicts (author 116 s + verify 120 s)",
           "action": "merge main only on conflicts or gate failure"
+        },
+        {
+          "date": "2026-12-11",
+          "step": "integrate.gate",
+          "seconds": 43.0,
+          "finding": "proof reuse never fired: the verdict commit changes the packet tree after the proof ran",
+          "action": "proof key ignores docs and Markdown (committed); expect integrate about 10 s"
         }
       ]
     },
     {
       "id": "PF-2",
       "title": "Rust traffic classifier (clean-room, inspired by nDPI-class libraries)",
-      "status": "decided",
+      "status": "in work",
       "created": "2026-12-11",
-      "rows": [],
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Site names from TLS and QUIC handshakes",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "A new crate crates/pfarm-classify (no I/O, no unsafe) returns the server name from a TLS ClientHello; tests cover a normal hello, no SNI, ECH (outer name only, marked), truncated and malformed lengths",
+            "pfarm-classify decrypts QUIC v1 (RFC 9001) and v2 (RFC 9369) client Initial packets with the public initial keys and returns the server name from the CRYPTO frames; the RFC Appendix A test vectors pass",
+            "No input panics pfarm-classify: a test feeds at least 10000 random and mutated packets to every entry point",
+            "pfarm-helper answers the exact word handshakes with the packets captured since the last answer; at most 512 packets of at most 1500 bytes are held, oldest dropped, and the count of dropped packets is in the answer",
+            "pfarm-helper captures only when started with --capture-if <IF>; without it handshakes answers an empty list; the helper never parses or logs packet contents",
+            "The kernel filter passes only TCP to port 443 whose payload starts with a TLS handshake record and UDP to port 443 with a QUIC long header, over IPv4 and IPv6; a test runs the filter program over sample frames with a small cBPF interpreter in the test code",
+            "pfarm asks for handshakes on each sample, parses them, keeps flow-to-name in a table capped at 4096 entries that expire after 10 minutes, and names a flow by handshake name first, then DNS log, then reverse DNS",
+            "A device that uses outside DNS gets its websites named when its handshakes are captured; a test shows it with fixtures",
+            "Fixtures use documentation addresses and example names only"
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R2",
+          "title": "Classifier engine and first 10 protocols",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "Flow classifier with dissectors for TLS, QUIC, HTTP, DNS, DoT, DoH, NTP, SSH, WireGuard, OpenVPN; protocol list in embedded TOML; guesses by port are marked as guesses"
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R3",
+          "title": "Classifier: other 10 protocols",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "Dissectors for IPsec/IKE, STUN/WebRTC, RTP, mDNS, SSDP, DHCP, BitTorrent, RDP, SMB, MQTT with tests from public specs"
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R4",
+          "title": "Traffic page: protocols",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Traffic page shows a Protocol column and a Traffic by protocol table; guesses are marked"
+          ],
+          "human_look": true
+        }
+      ],
       "goal": "Name the site, app and protocol of every connection through the router in pure Rust, including devices that bypass Pi-hole DNS. The user asked: \"should we port? if so, put it in the backlog\" about a 450+-protocol C classifier. Then the user decided: \"in that case, lets understand the solution and reimplent , may be mot all 400+ protocols, top 20 only.\"",
       "out_of_scope": [
         "Translating the C library line by line: it is LGPL-3.0, and a translation is a derivative work that cannot be relicensed under Apache-2.0. Protocol knowledge comes from public specs and our own captures; its source is not copied.",
