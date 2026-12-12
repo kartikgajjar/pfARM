@@ -3,14 +3,17 @@
 //! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers,
 //! IKEv2, STUN, sampled RTP headers, BitTorrent handshakes, uTP SYNs and DHT queries, RDP
 //! connection requests, SMB negotiation, MQTT CONNECT; see [`filter`]) and drops bulk data,
-//! and a bounded ring of their bytes. The helper never parses or logs packet contents: it
-//! copies bytes into the ring and
-//! hands them, hex-encoded, to pfarm, which parses them unprivileged (crate pfarm-classify).
+//! and a bounded ring of their bytes. Cleartext payloads are cut to what the classifier needs
+//! before they reach the ring (in the filter's accept length, and for HTTP in [`trim`]; the
+//! per-protocol list is above `KEEP_BT`), and one flow keeps at most `MAX_PER_FLOW` packets
+//! between two answers. The helper never parses or logs packet contents: it reads fixed header offsets,
+//! copies bytes into the ring and hands them, hex-encoded, to pfarm, which parses them
+//! unprivileged (crate pfarm-classify).
 //!
 //! The socket, the filter attach and the reading thread exist on Linux only; the filter
 //! program, the ring and the answer are plain data and are tested on any system.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Most packets held between two answers; when full, the oldest is dropped (and counted).
@@ -40,28 +43,88 @@ impl State {
     }
 }
 
+/// Most packets of one flow (either direction) kept between two answers (security review
+/// PF-2, finding PF2-S2): the classifier reads at most 4 payloads of a flow, and a flow that
+/// sends more matching packets cannot push other flows' handshakes out of the ring.
+pub const MAX_PER_FLOW: u8 = 4;
+/// Most flows counted between two answers. A packet of a new flow when the table is full is
+/// not kept (and counted as evicted). The table is emptied at each answer.
+pub const MAX_FLOWS: usize = 2 * MAX_PACKETS;
+
+/// A flow from fixed header offsets: the IP protocol, then the two endpoints (address padded to
+/// 16 bytes, port), the lower first, so both directions are one flow. Packets whose headers do
+/// not give one share the all-zero key.
+type FlowKey = [u8; 37];
+
+fn flow_key(p: &[u8]) -> FlowKey {
+    let mut key = [0u8; 37];
+    let fields = match p.first().map(|b| b >> 4) {
+        Some(4) if p.len() >= 20 => {
+            let l4 = usize::from(p[0] & 0x0f) * 4;
+            p.get(l4..l4 + 4)
+                .map(|ports| (p[9], &p[12..16], &p[16..20], ports))
+        }
+        Some(6) if p.len() >= 44 => Some((p[6], &p[8..24], &p[24..40], &p[40..44])),
+        _ => None,
+    };
+    let Some((proto, src, dst, ports)) = fields else {
+        return key;
+    };
+    let mut a = [0u8; 18];
+    let mut b = [0u8; 18];
+    a[..src.len()].copy_from_slice(src);
+    a[16..].copy_from_slice(&ports[..2]);
+    b[..dst.len()].copy_from_slice(dst);
+    b[16..].copy_from_slice(&ports[2..]);
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    key[0] = proto;
+    key[1..19].copy_from_slice(&lo);
+    key[19..].copy_from_slice(&hi);
+    key
+}
+
 /// Captured packets since the last answer, oldest first.
 #[derive(Debug, Default)]
 pub struct Ring {
     packets: VecDeque<Vec<u8>>,
     dropped: u64,
+    /// Packets of each flow kept since the last answer (at most `MAX_FLOWS` flows).
+    per_flow: HashMap<FlowKey, u8>,
+    /// Packets not kept because their flow had `MAX_PER_FLOW` already or the table was full.
+    evicted: u64,
 }
 
 impl Ring {
-    /// Keeps the first `MAX_PACKET` bytes of `packet`; drops the oldest when full.
+    /// Keeps the first `MAX_PACKET` bytes of `packet` ([`trim`]med), unless its flow already
+    /// has `MAX_PER_FLOW` packets since the last answer; drops the oldest when full.
     pub fn push(&mut self, packet: &[u8]) {
+        let key = flow_key(packet);
+        let full = self.per_flow.len() >= MAX_FLOWS;
+        match self.per_flow.get_mut(&key) {
+            Some(n) if *n < MAX_PER_FLOW => *n += 1,
+            None if !full => {
+                self.per_flow.insert(key, 1);
+            }
+            _ => {
+                self.evicted += 1;
+                return;
+            }
+        }
         if self.packets.len() >= MAX_PACKETS {
             self.packets.pop_front();
             self.dropped += 1;
         }
+        let packet = trim(packet);
         self.packets
             .push_back(packet[..packet.len().min(MAX_PACKET)].to_vec());
     }
 
-    /// Everything held and the count dropped, and starts again empty.
-    pub fn take(&mut self) -> (Vec<Vec<u8>>, u64) {
+    /// Everything held, the count dropped and the count evicted, and starts again empty.
+    pub fn take(&mut self) -> (Vec<Vec<u8>>, u64, u64) {
         let dropped = std::mem::take(&mut self.dropped);
-        (std::mem::take(&mut self.packets).into(), dropped)
+        let evicted = std::mem::take(&mut self.evicted);
+        self.per_flow = HashMap::new();
+        (std::mem::take(&mut self.packets).into(), dropped, evicted)
     }
 }
 
@@ -84,21 +147,23 @@ impl Capture {
     /// captured since the last answer, oldest first:
     ///
     /// ```text
-    /// handshakes capture=on packets=2 dropped=0
+    /// handshakes capture=on packets=2 dropped=0 evicted=0
     /// 4500...
     /// 6000...
     /// ```
     ///
     /// `capture` is `on`, `off` (no `--capture-if`: never any packets) or `failed`; `dropped`
-    /// counts packets pushed out of the full ring since the last answer.
+    /// counts packets pushed out of the full ring since the last answer; `evicted` counts
+    /// packets not kept because their flow already had `MAX_PER_FLOW` packets (or the flow
+    /// table was full) since the last answer.
     pub fn answer(&self) -> Vec<u8> {
-        let (packets, dropped) = self
+        let (packets, dropped, evicted) = self
             .ring
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         let mut out = format!(
-            "handshakes capture={} packets={} dropped={dropped}\n",
+            "handshakes capture={} packets={} dropped={dropped} evicted={evicted}\n",
             self.state.word(),
             packets.len()
         )
@@ -163,6 +228,9 @@ pub mod op {
     pub const K: u16 = 0x00;
     pub const X: u16 = 0x08;
     pub const TAX: u16 = 0x00;
+    pub const TXA: u16 = 0x80;
+    /// RET source: the accumulator.
+    pub const A: u16 = 0x10;
 }
 
 /// One line of the filter source: an instruction, a conditional jump to labels, or a label.
@@ -175,8 +243,69 @@ enum Line {
     L(&'static str),
 }
 
-/// Bytes the filter keeps of a packet it passes.
+/// Bytes the filter keeps of a packet it passes whole (and the most it keeps of any packet).
 const ACCEPT: u32 = MAX_PACKET as u32;
+
+// What is kept of each first packet (security review PF-2, finding PF2-S1). Only what the
+// classifier needs reaches the ring, so cleartext secrets after it never leave the kernel or,
+// for HTTP, the helper:
+// - TLS ClientHello and QUIC Initial: whole (up to `MAX_PACKET`): the server name lookup reads
+//   the whole hello (and decrypts the Initial).
+// - SSH banner, WireGuard and OpenVPN handshakes, IKEv2, STUN, RTP, uTP SYN, SMB NEGOTIATE:
+//   whole, as before (no cleartext credentials in them).
+// - BitTorrent peer handshake: `KEEP_BT` = 20 payload bytes, the length byte and `BitTorrent
+//   protocol` (the info hash and peer ID after them are dropped). Cut in the kernel.
+// - MQTT CONNECT: the fixed header (0x10 and a remaining length of 1 or 2 bytes), the protocol
+//   name (6 bytes), the level and the connect flags byte (`KEEP_MQTT_1` = 10 or `KEEP_MQTT_2` =
+//   11 payload bytes). The MQTT dissector needs the flags byte (its reserved bit must be 0);
+//   the keep alive, client ID, will, user name and password are dropped. Cut in the kernel.
+// - RDP connection request: the TPKT header (4) and the X.224 connection request fixed part
+//   (7), `KEEP_RDP` = 11 payload bytes; the `Cookie: mstshash=` line (a user name) and the
+//   negotiation request are dropped. Cut in the kernel.
+// - DHT query: `KEEP_DHT` = 12 payload bytes, `d1:ad2:id20:`; the node ID, the query
+//   arguments (an info hash) and the rest are dropped. Cut in the kernel.
+// - HTTP request: the request line, up to and including its first LF (no header lines, so no
+//   Cookie or Authorization). A request line has no fixed length and a classic BPF program
+//   cannot search, so the kernel passes up to `MAX_PACKET` and the helper cuts ([`trim`]).
+const KEEP_BT: u32 = 20;
+const KEEP_MQTT_1: u32 = 1 + 1 + 6 + 1 + 1;
+const KEEP_MQTT_2: u32 = 1 + 2 + 6 + 1 + 1;
+const KEEP_RDP: u32 = 4 + 7;
+const KEEP_DHT: u32 = 12;
+
+/// Where the TCP payload of an IP packet starts, from the fixed header fields only (IPv4 header
+/// length, IPv6 fixed header with TCP right after it, TCP data offset). None when the packet is
+/// not TCP or is too short.
+fn tcp_payload_start(p: &[u8]) -> Option<usize> {
+    let l4 = match p.first()? >> 4 {
+        4 if *p.get(9)? == 6 => usize::from(p[0] & 0x0f) * 4,
+        6 if *p.get(6)? == 6 => 40,
+        _ => return None,
+    };
+    let start = l4 + usize::from(p.get(l4 + 12)? >> 4) * 4;
+    (start <= p.len()).then_some(start)
+}
+
+/// The part of a captured packet kept in the ring. An HTTP request (a TCP payload starting
+/// with one of the method words the filter matched) is cut after the first LF of its payload:
+/// the request line stays, the header lines go. Every other packet comes back unchanged (the
+/// kernel filter already cut it). The bytes are compared with the filter's words and with LF,
+/// nothing else is read; nothing is logged.
+pub fn trim(p: &[u8]) -> &[u8] {
+    let Some(start) = tcp_payload_start(p) else {
+        return p;
+    };
+    let Some(first) = p.get(start..start + 4) else {
+        return p;
+    };
+    if !HTTP_WORDS.iter().any(|w| first == &w[..]) {
+        return p;
+    }
+    match p[start..].iter().position(|b| *b == b'\n') {
+        Some(lf) => &p[..start + lf + 1],
+        None => p, // the request line fills the packet: no header line in it
+    }
+}
 
 /// HTTP/1.x request methods (RFC 9110 section 9), as the first 4 bytes of a request line.
 const HTTP_WORDS: [&[u8; 4]; 9] = [
@@ -318,9 +447,10 @@ pub fn filter() -> Vec<Insn> {
         J(JMP | JEQ | K, 22, "tls", ""),
         I(LD | W | IND, 0),
     ];
-    for w in HTTP_WORDS.iter().copied().chain([SSH_WORD, BT_WORD]) {
+    for w in HTTP_WORDS.iter().copied().chain([SSH_WORD]) {
         src.push(J(JMP | JEQ | K, word(w), "accept", ""));
     }
+    src.push(J(JMP | JEQ | K, word(BT_WORD), "bt", ""));
     src.extend([
         I(LD | B | IND, 0),
         J(JMP | JEQ | K, MQTT_CONNECT, "mqtt", ""),
@@ -341,9 +471,9 @@ pub fn filter() -> Vec<Insn> {
         // MQTT CONNECT: the protocol name after a remaining length of one or two bytes.
         L("mqtt"),
         I(LD | W | IND, 4),
-        J(JMP | JEQ | K, word(MQTT_WORD), "accept", ""),
+        J(JMP | JEQ | K, word(MQTT_WORD), "mqtt1", ""),
         I(LD | W | IND, 5),
-        J(JMP | JEQ | K, word(MQTT_WORD), "accept", "ovtcp0"),
+        J(JMP | JEQ | K, word(MQTT_WORD), "mqtt2", "ovtcp0"),
         // RDP: TPKT version 3, reserved 0, an X.224 connection request, and the TPKT length
         // ending exactly at the end of the IP packet.
         L("rdp"),
@@ -355,7 +485,7 @@ pub fn filter() -> Vec<Insn> {
         I(LD | H | IND, 2),
         I(ALU | ADD | X, 0),
         I(LDX | MEM, 0),
-        J(JMP | JEQ | X, 0, "accept", "rdpx"),
+        J(JMP | JEQ | X, 0, "rdpcut", "rdpx"),
         L("rdpx"),
         I(LDX | MEM, 1), // X = start of the TCP payload again
         // OpenVPN over TCP: a 2-byte length (its first byte may be 0 or 3), then the opcode.
@@ -428,7 +558,8 @@ pub fn filter() -> Vec<Insn> {
         // A DHT query: `d1:ad2:id20:`.
         L("dht"),
         I(LD | W | IND, 12),
-        J(JMP | JEQ | K, word(DHT_WORD2), "accept", "drop"),
+        J(JMP | JEQ | K, word(DHT_WORD2), "dhtcut", "drop"),
+        // (cut after `d1:ad2:id20:`, before the node ID)
         // STUN: two zero bits, then the magic cookie, at least a header long.
         L("stun"),
         I(LD | B | IND, 8),
@@ -475,6 +606,28 @@ pub fn filter() -> Vec<Insn> {
         I(LD | W | IND, 9),
         J(JMP | JEQ | K, QUIC_V1, "accept", ""),
         J(JMP | JEQ | K, QUIC_V2, "accept", "drop"),
+        // Trimmed accepts (see `KEEP_*`): RET A, A = X + the bytes kept after X.
+        L("bt"),
+        I(MISC | TXA, 0),
+        I(ALU | ADD | K, KEEP_BT),
+        I(RET | A, 0),
+        L("mqtt1"),
+        I(MISC | TXA, 0),
+        I(ALU | ADD | K, KEEP_MQTT_1),
+        I(RET | A, 0),
+        L("mqtt2"),
+        I(MISC | TXA, 0),
+        I(ALU | ADD | K, KEEP_MQTT_2),
+        I(RET | A, 0),
+        L("rdpcut"),
+        I(LDX | MEM, 1), // X = start of the TCP payload again
+        I(MISC | TXA, 0),
+        I(ALU | ADD | K, KEEP_RDP),
+        I(RET | A, 0),
+        L("dhtcut"),
+        I(MISC | TXA, 0), // X = start of the UDP header
+        I(ALU | ADD | K, 8 + KEEP_DHT),
+        I(RET | A, 0),
         L("accept"),
         I(RET | K, ACCEPT),
         L("drop"),
@@ -741,10 +894,11 @@ mod tests {
                     pc += usize::from(if taken { i.jt } else { i.jf });
                 }
                 RET => return if i.code & 0x18 == 0x10 { a } else { i.k },
-                MISC => {
-                    assert_eq!(i.code & 0xf8, TAX);
-                    x = a;
-                }
+                MISC => match i.code & 0xf8 {
+                    TAX => x = a,
+                    TXA => a = x,
+                    m => panic!("misc op {m:#x}"),
+                },
                 c => panic!("class {c:#x}"),
             }
         }
@@ -1193,10 +1347,21 @@ mod tests {
             ),
         ];
         for (what, p) in &passing {
-            assert_eq!(run_filter(&prog, p), ACCEPT, "{what}");
+            // BitTorrent handshakes, DHT queries, RDP requests and MQTT CONNECTs are cut in the
+            // kernel; the rest pass whole.
+            let keep = match *what {
+                "v4 bittorrent handshake" => Some(KEEP_BT),
+                "v4 dht ping" => Some(KEEP_DHT),
+                "v4 rdp, ip options" | "v6 rdp on 13389" => Some(KEEP_RDP),
+                "v4 mqtt 3.1.1" | "v6 mqtt 5 on 8000" => Some(KEEP_MQTT_1),
+                "v4 mqtt, 2-byte length" => Some(KEEP_MQTT_2),
+                _ => None,
+            };
+            let want = keep.map_or(ACCEPT, |k| payload_at(p) as u32 + k);
+            assert_eq!(run_filter(&prog, p), want, "{what}");
             for cut in 0..p.len() {
                 let r = run_filter(&prog, &p[..cut]);
-                assert!(r == 0 || r == ACCEPT, "{what} cut at {cut}");
+                assert!(r == 0 || r == want, "{what} cut at {cut}");
             }
         }
 
@@ -1437,23 +1602,45 @@ mod tests {
         assert_eq!(prog[last].code & 0x07, op::RET);
     }
 
+    /// Where the TCP or UDP payload of a sample packet starts.
+    fn payload_at(p: &[u8]) -> usize {
+        let (l4, proto) = if p[0] >> 4 == 4 {
+            (usize::from(p[0] & 0x0f) * 4, p[9])
+        } else {
+            (40, p[6])
+        };
+        if proto == 17 {
+            l4 + 8
+        } else {
+            l4 + usize::from(p[l4 + 12] >> 4) * 4
+        }
+    }
+
+    /// Packet `i` of distinct flows (one per `i`): an IPv4 UDP packet of `len` bytes.
+    fn flow_packet(i: u32, len: usize) -> Vec<u8> {
+        let mut p = v4(17, &udp(i as u16, 443, &[]), false);
+        p[18] = (i >> 16) as u8; // destination 203.0.<i >> 16>.5
+        p.resize(len.max(28), 0x5a);
+        p
+    }
+
     #[test]
     fn ring_keeps_2048_packets_of_1500_bytes_and_counts_drops() {
         let mut ring = Ring::default();
         for i in 0..2100u32 {
-            ring.push(&i.to_be_bytes());
+            ring.push(&flow_packet(i, 28));
         }
-        ring.push(&[7u8; 4000]);
-        let (packets, dropped) = ring.take();
+        ring.push(&flow_packet(5000, 4000));
+        let (packets, dropped, evicted) = ring.take();
         assert_eq!(packets.len(), MAX_PACKETS);
-        assert_eq!(dropped, 2101 - 2048);
+        assert_eq!((dropped, evicted), (2101 - 2048, 0));
         // The oldest went first.
-        assert_eq!(packets[0], 53u32.to_be_bytes());
+        assert_eq!(packets[0], flow_packet(53, 28));
         assert_eq!(packets[MAX_PACKETS - 1].len(), MAX_PACKET);
         // Memory stays bounded: at most 2048 x 1500 bytes of packets, however many arrive.
         assert!(packets.iter().map(Vec::len).sum::<usize>() <= MAX_PACKETS * MAX_PACKET);
-        // Taking empties the ring and resets the count.
-        assert_eq!(ring.take(), (Vec::new(), 0));
+        // Taking empties the ring and resets the counts.
+        assert_eq!(ring.take(), (Vec::new(), 0, 0));
         assert_eq!(MAX_PACKETS, 2048);
         assert_eq!(MAX_PACKET, 1500);
     }
@@ -1461,7 +1648,10 @@ mod tests {
     #[test]
     fn answer_lists_packets_since_the_last_answer() {
         let c = Capture::new(State::On);
-        assert_eq!(c.answer(), b"handshakes capture=on packets=0 dropped=0\n");
+        assert_eq!(
+            c.answer(),
+            b"handshakes capture=on packets=0 dropped=0 evicted=0\n"
+        );
         {
             let mut ring = c.ring.lock().unwrap();
             ring.push(&[0x45, 0x00, 0xff]);
@@ -1470,16 +1660,19 @@ mod tests {
         }
         assert_eq!(
             String::from_utf8(c.answer()).unwrap(),
-            "handshakes capture=on packets=2 dropped=0\n4500ff\n6572726f723a200a\n"
+            "handshakes capture=on packets=2 dropped=0 evicted=0\n4500ff\n6572726f723a200a\n"
         );
-        assert_eq!(c.answer(), b"handshakes capture=on packets=0 dropped=0\n");
+        assert_eq!(
+            c.answer(),
+            b"handshakes capture=on packets=0 dropped=0 evicted=0\n"
+        );
         // A full ring: the answer stays well under the 8 MiB limit and reports the drops.
-        for _ in 0..MAX_PACKETS + 3 {
-            c.ring.lock().unwrap().push(&[0xab; 2000]);
+        for i in 0..MAX_PACKETS as u32 + 3 {
+            c.ring.lock().unwrap().push(&flow_packet(i, 2000));
         }
         let out = c.answer();
         assert!(out.len() < crate::MAX_ANSWER);
-        assert!(out.starts_with(b"handshakes capture=on packets=2048 dropped=3\n"));
+        assert!(out.starts_with(b"handshakes capture=on packets=2048 dropped=3 evicted=0\n"));
         assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 2049);
     }
 
@@ -1488,7 +1681,8 @@ mod tests {
         // The largest answer: the longest header (every count at its widest) and a full ring of
         // packets cut to MAX_PACKET bytes, each as hex plus a newline.
         let header = format!(
-            "handshakes capture=failed packets={MAX_PACKETS} dropped={}\n",
+            "handshakes capture=failed packets={MAX_PACKETS} dropped={} evicted={}\n",
+            u64::MAX,
             u64::MAX
         );
         let largest = header.len() + MAX_PACKETS * (2 * MAX_PACKET + 1);
@@ -1499,22 +1693,261 @@ mod tests {
         // And a real full ring of oversized packets comes out at exactly that size (with its
         // own, shorter header).
         let c = Capture::new(State::On);
-        for _ in 0..MAX_PACKETS {
-            c.ring.lock().unwrap().push(&[0xff; 9000]);
+        for i in 0..MAX_PACKETS as u32 {
+            c.ring.lock().unwrap().push(&flow_packet(i, 9000));
         }
         let out = c.answer();
-        let own = "handshakes capture=on packets=2048 dropped=0\n".len();
+        let own = "handshakes capture=on packets=2048 dropped=0 evicted=0\n".len();
         assert_eq!(out.len(), own + MAX_PACKETS * (2 * MAX_PACKET + 1));
     }
 
     #[test]
     fn capture_off_answers_an_empty_list() {
         let c = Capture::new(State::Off);
-        assert_eq!(c.answer(), b"handshakes capture=off packets=0 dropped=0\n");
+        assert_eq!(
+            c.answer(),
+            b"handshakes capture=off packets=0 dropped=0 evicted=0\n"
+        );
         assert_eq!(
             Capture::new(State::Failed).answer(),
-            b"handshakes capture=failed packets=0 dropped=0\n"
+            b"handshakes capture=failed packets=0 dropped=0 evicted=0\n"
         );
+    }
+
+    /// What the kernel hands the helper for `p`: nothing, or its first bytes up to the
+    /// filter's accept length.
+    fn through_kernel(prog: &[Insn], p: &[u8]) -> Option<Vec<u8>> {
+        match run_filter(prog, p) as usize {
+            0 => None,
+            n => Some(p[..n.min(p.len())].to_vec()),
+        }
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// An MQTT 3.1.1 CONNECT with a client ID, a user name and a password.
+    fn mqtt_with_password() -> Vec<u8> {
+        let mut v = vec![0, 4, b'M', b'Q', b'T', b'T', 4, 0xc2, 0, 60];
+        for field in [&b"example-client"[..], b"example-user", b"example-password"] {
+            v.extend_from_slice(&(field.len() as u16).to_be_bytes());
+            v.extend_from_slice(field);
+        }
+        let mut m = vec![0x10, v.len() as u8];
+        m.extend_from_slice(&v);
+        m
+    }
+
+    /// A sample: what, the packet, the payload bytes kept, bytes that must not be kept.
+    type Case<'a> = (&'a str, Vec<u8>, &'a [u8], &'a [&'a [u8]]);
+
+    const HTTP_WITH_SECRETS: &[u8] = b"GET /index.html HTTP/1.1\r\nHost: www.example.com\r\n\
+        Cookie: session=example-session\r\n\
+        Authorization: Basic ZXhhbXBsZS11c2VyOmV4YW1wbGUtcGFzc3dvcmQ=\r\n\r\n";
+
+    #[test]
+    fn cleartext_secrets_never_reach_the_ring_or_the_answer() {
+        let prog = filter();
+        let get_peers = b"d1:ad2:id20:abcdefghij01234567899:info_hash20:mnopqrstuvwxyz123456e\
+            1:q9:get_peers1:t2:aa1:y1:qe";
+        let (mq, rd) = (mqtt_with_password(), rdp());
+        let cases: [Case; 8] = [
+            (
+                "v4 http",
+                v4(6, &tcp(51000, 80, HTTP_WITH_SECRETS), false),
+                b"GET /index.html HTTP/1.1\r\n",
+                &[
+                    b"Cookie",
+                    b"example-session",
+                    b"Authorization",
+                    b"ZXhhbXBsZ",
+                    b"Host",
+                ],
+            ),
+            (
+                "v6 http",
+                v6(6, &tcp(51000, 8080, HTTP_WITH_SECRETS)),
+                b"GET /index.html HTTP/1.1\r\n",
+                &[b"Cookie", b"Authorization"],
+            ),
+            (
+                "v4 mqtt",
+                v4(6, &tcp(51000, 1883, &mqtt_with_password()), true),
+                &mq[..10],
+                &[b"example-client", b"example-user", b"example-password"],
+            ),
+            (
+                "v6 mqtt",
+                v6(6, &tcp(51000, 1883, &mqtt_with_password())),
+                &mq[..10],
+                &[b"example"],
+            ),
+            (
+                "v4 rdp",
+                v4(6, &tcp(51000, 3389, &rdp()), false),
+                &rd[..11],
+                &[b"Cookie", b"mstshash", b"example"],
+            ),
+            (
+                "v4 bittorrent",
+                v4(6, &tcp(51000, 51413, &bt_handshake()), false),
+                b"\x13BitTorrent protocol",
+                &[&[0xab; 20], b"example12345"],
+            ),
+            (
+                "v4 dht get_peers",
+                v4(17, &udp(40000, 6881, get_peers), false),
+                b"d1:ad2:id20:",
+                &[b"abcdefghij", b"info_hash", b"mnopqrstuvwxyz"],
+            ),
+            (
+                "v6 dht ping",
+                v6(17, &udp(40000, 6881, DHT_PING)),
+                b"d1:ad2:id20:",
+                &[b"abcdefghij0123456789"],
+            ),
+        ];
+        let c = Capture::new(State::On);
+        for (what, p, kept, secrets) in &cases {
+            let seen = through_kernel(&prog, p).unwrap_or_else(|| panic!("{what} dropped"));
+            c.ring.lock().unwrap().push(&seen);
+            let ring = c.ring.lock().unwrap();
+            let held = ring.packets.back().unwrap();
+            // Exactly the headers and the kept bytes of the payload.
+            assert_eq!(&held[payload_at(p)..], *kept, "{what}");
+            for s in *secrets {
+                assert!(!held.windows(s.len()).any(|w| w == *s), "{what}");
+            }
+        }
+        let out = String::from_utf8(c.answer()).unwrap();
+        assert!(out.starts_with("handshakes capture=on packets=8 dropped=0 evicted=0\n"));
+        for (what, _, _, secrets) in &cases {
+            for s in *secrets {
+                assert!(!out.contains(&hex(s)), "{what}");
+            }
+        }
+        for s in [&b"Cookie"[..], b"Authorization", b"example-password"] {
+            assert!(!out.contains(&hex(s)));
+        }
+        // TLS ClientHellos and QUIC Initials stay whole.
+        for p in [
+            v4(6, &tcp(51000, 443, HELLO), false),
+            v6(17, &udp(40000, 443, QUIC)),
+        ] {
+            assert_eq!(through_kernel(&prog, &p), Some(p.clone()));
+            assert_eq!(trim(&p), &p[..]);
+        }
+    }
+
+    #[test]
+    fn trim_cuts_only_http_requests_after_the_request_line() {
+        let req = v4(6, &tcp(51000, 80, HTTP_WITH_SECRETS), true);
+        let at = payload_at(&req);
+        assert_eq!(&trim(&req)[at..], b"GET /index.html HTTP/1.1\r\n");
+        assert_eq!(&trim(&req)[..at], &req[..at]);
+        // A bare LF ends the line too; a line that fills the packet is kept whole.
+        let lf = v6(6, &tcp(51000, 80, b"POST /a HTTP/1.1\nCookie: x=1\n\n"));
+        assert_eq!(&trim(&lf)[payload_at(&lf)..], b"POST /a HTTP/1.1\n");
+        let mut long = b"GET /".to_vec();
+        long.resize(1300, b'a');
+        let long = v4(6, &tcp(51000, 80, &long), false);
+        assert_eq!(trim(&long), &long[..]);
+        // Anything else comes back unchanged: SSH, a response, UDP, other text, short packets.
+        for p in [
+            v4(
+                6,
+                &tcp(22, 51000, b"SSH-2.0-Example_1.0\r\nmore\r\n"),
+                false,
+            ),
+            v4(
+                6,
+                &tcp(80, 51000, b"HTTP/1.1 200 OK\r\nSet-Cookie: a\r\n"),
+                false,
+            ),
+            v4(
+                17,
+                &udp(40000, 80, b"GET / HTTP/1.1\r\nCookie: a\r\n"),
+                false,
+            ),
+            v4(6, &tcp(51000, 80, b"GE"), false),
+            vec![0x45, 0, 0],
+            Vec::new(),
+        ] {
+            assert_eq!(trim(&p), &p[..]);
+        }
+        // Each cut of a request either keeps the whole cut or ends at its first LF.
+        for cut in 0..req.len() {
+            let t = trim(&req[..cut]);
+            assert!(t == &req[..cut] || t == &req[..at + 26], "{cut}");
+        }
+    }
+
+    #[test]
+    fn one_flow_cannot_push_other_flows_out_of_the_ring() {
+        let prog = filter();
+        let mut ring = Ring::default();
+        // A LAN host floods with 10000 matching ClientHellos on one flow (both directions).
+        let flood = v4(6, &tcp(51000, 443, HELLO), false);
+        let mut back = v4(6, &tcp(443, 51000, HELLO), false);
+        back[12..16].copy_from_slice(&[203, 0, 113, 5]);
+        back[16..20].copy_from_slice(&[192, 0, 2, 10]);
+        for i in 0..10_000 {
+            let p = if i % 2 == 0 { &flood } else { &back };
+            ring.push(&through_kernel(&prog, p).unwrap());
+        }
+        // Another flow's ClientHello still gets in.
+        let other = v6(6, &tcp(50000, 443, HELLO));
+        ring.push(&through_kernel(&prog, &other).unwrap());
+        let (packets, dropped, evicted) = ring.take();
+        assert_eq!(packets.len(), usize::from(MAX_PER_FLOW) + 1);
+        assert_eq!(packets.last(), Some(&other));
+        assert_eq!((dropped, evicted), (0, 10_000 - u64::from(MAX_PER_FLOW)));
+        // The next answer starts a new count for every flow.
+        ring.push(&flood);
+        assert_eq!(ring.take().0, vec![flood.clone()]);
+        // The flow table is bounded: past MAX_FLOWS flows, new flows are not kept (and counted).
+        for i in 0..(MAX_FLOWS + 100) as u32 {
+            ring.push(&flow_packet(i, 28));
+        }
+        assert_eq!(ring.per_flow.len(), MAX_FLOWS);
+        let (packets, dropped, evicted) = ring.take();
+        assert_eq!(packets.len(), MAX_PACKETS);
+        assert_eq!(dropped, (MAX_FLOWS - MAX_PACKETS) as u64);
+        assert_eq!(evicted, 100);
+        assert!(ring.per_flow.is_empty());
+        assert_eq!(MAX_PER_FLOW, 4);
+        let answer = Capture::new(State::On);
+        for _ in 0..10 {
+            answer.ring.lock().unwrap().push(&flood);
+        }
+        assert!(answer
+            .answer()
+            .starts_with(b"handshakes capture=on packets=4 dropped=0 evicted=6\n"));
+    }
+
+    #[test]
+    fn flow_keys_come_from_fixed_offsets_in_either_direction() {
+        let a = v4(17, &udp(40000, 443, QUIC), false);
+        let mut b = v4(17, &udp(443, 40000, QUIC), false);
+        b[12..16].copy_from_slice(&[203, 0, 113, 5]);
+        b[16..20].copy_from_slice(&[192, 0, 2, 10]);
+        assert_eq!(flow_key(&a), flow_key(&b));
+        // IP options move the ports; a different port, protocol or family is another flow.
+        let opts = v4(17, &udp(40000, 443, QUIC), true);
+        assert_eq!(flow_key(&a), flow_key(&opts));
+        assert_ne!(
+            flow_key(&a),
+            flow_key(&v4(17, &udp(40001, 443, QUIC), false))
+        );
+        assert_ne!(
+            flow_key(&a),
+            flow_key(&v4(6, &tcp(40000, 443, HELLO), false))
+        );
+        assert_ne!(flow_key(&a), flow_key(&v6(17, &udp(40000, 443, QUIC))));
+        // Too short for the ports: the shared all-zero key.
+        assert_eq!(flow_key(&a[..21]), [0; 37]);
+        assert_eq!(flow_key(&[]), [0; 37]);
     }
 
     #[test]

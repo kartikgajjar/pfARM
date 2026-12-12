@@ -10,10 +10,17 @@
 //! last `handshakes` answer, or one line starting with `error: `. The connection is closed after
 //! the answer.
 //!
+//! Socket: SOCKET_PATH (default `/run/pfarm/helper.sock`) is created with mode 0660 and the
+//! group of its directory. The deploy unit makes that directory owned by root and the pfarm
+//! service's group, mode 0750 (or 0770), so only root and pfarm can reach the socket. The
+//! helper refuses to start when the directory is readable or writable by others (o+r or o+w).
+//!
 //! `handshakes` answer (text): a header line `handshakes capture=<on|off|failed> packets=<N>
-//! dropped=<D>`, then N lines, each one captured IP packet (at most 1500 bytes, from the IP
-//! header on) in lower-case hex, oldest first. At most 2048 packets are held; when full, the
-//! oldest is dropped and counted in D (drops since the last answer). Capture runs only with
+//! dropped=<D> evicted=<E>`, then N lines, each one captured IP packet (at most 1500 bytes,
+//! from the IP header on, cleartext payloads trimmed to what the classifier needs) in lower-case
+//! hex, oldest first. At most 2048 packets are held; when full, the oldest is dropped and
+//! counted in D (drops since the last answer). At most 4 packets of one flow are held between
+//! two answers; the rest are counted in E. Capture runs only with
 //! `--capture-if <IF>` (it needs CAP_NET_RAW): a packet socket on IF with a kernel filter that
 //! passes only the first-packet signatures pfarm's classifier reads (TLS ClientHellos, HTTP
 //! request lines, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers,
@@ -134,6 +141,13 @@ pub fn truncate_lines(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes.truncate(keep);
     bytes.extend_from_slice(TRUNCATED_MARKER.as_bytes());
     bytes
+}
+
+/// The socket directory's mode is safe: others can neither read nor write it (so they cannot
+/// list, replace or remove the socket). Search (o+x) alone is allowed; the socket's own mode
+/// 0660 keeps others from connecting.
+pub fn socket_dir_mode_ok(mode: u32) -> bool {
+    mode & 0o006 == 0
 }
 
 /// Reads at most `limit + 1` bytes of `path`, so an over-large file is detected without
@@ -280,7 +294,34 @@ mod unix {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 
+    /// The group of the socket's directory, after checking the directory: refused when others
+    /// may read or write it (see [`socket_dir_mode_ok`]).
+    pub fn socket_dir_group(path: &Path) -> Result<u32, String> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        let meta = std::fs::metadata(dir)
+            .map_err(|e| format!("cannot read the socket directory {}: {e}", dir.display()))?;
+        if !meta.is_dir() {
+            return Err(format!("{} is not a directory", dir.display()));
+        }
+        if !socket_dir_mode_ok(meta.mode()) {
+            return Err(format!(
+                "the socket directory {} is readable or writable by others (mode {:o}); \
+                 refusing to start",
+                dir.display(),
+                meta.mode() & 0o7777
+            ));
+        }
+        Ok(meta.gid())
+    }
+
+    /// Listens on `path`: mode 0660, group the socket directory's group (pfarm's), and only in
+    /// a directory others cannot read or write.
     pub fn bind(path: &Path) -> Result<UnixListener, String> {
+        let gid = socket_dir_group(path)?;
         if let Ok(meta) = std::fs::symlink_metadata(path) {
             if meta.file_type().is_socket() {
                 let _ = std::fs::remove_file(path);
@@ -290,6 +331,8 @@ mod unix {
             .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
             .map_err(|e| format!("cannot set socket mode: {e}"))?;
+        std::os::unix::fs::chown(path, None, Some(gid))
+            .map_err(|e| format!("cannot set socket group: {e}"))?;
         Ok(listener)
     }
 
@@ -316,7 +359,9 @@ mod unix {
             match request {
                 Request::Ruleset => Ok(b"{\"nftables\":[]}".to_vec()),
                 Request::Conntrack => Ok(b"tcp 6 ESTABLISHED\n".to_vec()),
-                Request::Handshakes => Ok(b"handshakes capture=off packets=0 dropped=0\n".to_vec()),
+                Request::Handshakes => {
+                    Ok(b"handshakes capture=off packets=0 dropped=0 evicted=0\n".to_vec())
+                }
             }
         }
 
@@ -337,7 +382,7 @@ mod unix {
             assert_eq!(exchange(b"conntrack\n"), b"tcp 6 ESTABLISHED\n");
             assert_eq!(
                 exchange(b"handshakes\n"),
-                b"handshakes capture=off packets=0 dropped=0\n"
+                b"handshakes capture=off packets=0 dropped=0 evicted=0\n"
             );
         }
 
@@ -348,13 +393,19 @@ mod unix {
             let out = run_request(Request::Handshakes, &capture).unwrap();
             assert_eq!(
                 out,
-                b"handshakes capture=on packets=1 dropped=0\n45000014\n"
+                b"handshakes capture=on packets=1 dropped=0 evicted=0\n45000014\n"
             );
             let out = run_request(Request::Handshakes, &capture).unwrap();
-            assert_eq!(out, b"handshakes capture=on packets=0 dropped=0\n");
+            assert_eq!(
+                out,
+                b"handshakes capture=on packets=0 dropped=0 evicted=0\n"
+            );
             let off = capture::Capture::new(capture::State::Off);
             let out = run_request(Request::Handshakes, &off).unwrap();
-            assert_eq!(out, b"handshakes capture=off packets=0 dropped=0\n");
+            assert_eq!(
+                out,
+                b"handshakes capture=off packets=0 dropped=0 evicted=0\n"
+            );
         }
 
         #[test]
@@ -428,18 +479,49 @@ mod unix {
             assert!(run_command("/nonexistent/pfarm-x", &[], COMMAND_TIMEOUT, 100, false).is_err());
         }
 
+        fn private_dir(name: &str, mode: u32) -> std::path::PathBuf {
+            let dir =
+                std::env::temp_dir().join(format!("pfarm-helper-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            dir
+        }
+
         #[test]
         fn socket_is_bound_and_replaced() {
-            let dir = std::env::temp_dir().join(format!("pfarm-helper-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            let dir = private_dir("bind", 0o750);
             let path = dir.join("h.sock");
             drop(bind(&path).unwrap());
             // A stale socket file from an earlier run is replaced.
             let listener = bind(&path).unwrap();
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o660);
+            let meta = std::fs::metadata(&path).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o660);
+            // The socket's group is the directory's group (pfarm's, set by the deploy unit).
+            assert_eq!(meta.gid(), std::fs::metadata(&dir).unwrap().gid());
             drop(listener);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn refuses_a_socket_directory_open_to_others() {
+            for (i, mode) in [0o755, 0o757, 0o752, 0o1777, 0o704].into_iter().enumerate() {
+                let dir = private_dir(&format!("open{i}"), mode);
+                let path = dir.join("h.sock");
+                let err = bind(&path).unwrap_err();
+                assert!(err.contains("refusing to start"), "{mode:o}: {err}");
+                // Nothing was created.
+                assert!(std::fs::symlink_metadata(&path).is_err(), "{mode:o}");
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            for (i, mode) in [0o700, 0o750, 0o770, 0o751].into_iter().enumerate() {
+                let dir = private_dir(&format!("ok{i}"), mode);
+                assert!(bind(&dir.join("h.sock")).is_ok(), "{mode:o}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            // A missing directory is an error too.
+            assert!(bind(Path::new("/nonexistent/pfarm/h.sock")).is_err());
         }
     }
 }
@@ -454,20 +536,20 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The socket first: a directory others can read or write stops the helper before capture.
+    let listener = match unix::bind(std::path::Path::new(&args.socket)) {
+        Ok(listener) => listener,
+        Err(msg) => {
+            eprintln!("pfarm-helper: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
     let capture = match &args.capture_if {
         Some(name) => capture::start(name),
         None => capture::Capture::new(capture::State::Off),
     };
-    match unix::bind(std::path::Path::new(&args.socket)) {
-        Ok(listener) => {
-            unix::serve(&listener, &capture);
-            ExitCode::SUCCESS
-        }
-        Err(msg) => {
-            eprintln!("pfarm-helper: {msg}");
-            ExitCode::FAILURE
-        }
-    }
+    unix::serve(&listener, &capture);
+    ExitCode::SUCCESS
 }
 
 #[cfg(not(unix))]
@@ -676,6 +758,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pfarm-helper-ct-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn socket_directory_must_be_closed_to_others() {
+        for ok in [0o40700, 0o40750, 0o40770, 0o40751, 0o42750] {
+            assert!(socket_dir_mode_ok(ok), "{ok:o}");
+        }
+        for bad in [0o40755, 0o40757, 0o40752, 0o41777, 0o40704, 0o40702] {
+            assert!(!socket_dir_mode_ok(bad), "{bad:o}");
+        }
     }
 
     #[test]

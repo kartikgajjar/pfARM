@@ -87,6 +87,24 @@ mod tests {
     }
 
     #[test]
+    fn the_trimmed_connect_is_mqtt() {
+        // What the capture keeps: the fixed header, the protocol name, the level and the
+        // connect flags; the keep alive, client ID, user name and password are not there.
+        for level in [4, 5] {
+            let full = mqtt_connect(level);
+            assert_eq!(detect(&flow(), &full[..10]), Answer::Yes, "{level}");
+        }
+        let mut long = vec![0x10, 0xc8, 0x01];
+        long.extend_from_slice(&mqtt_connect(4)[2..]);
+        long.resize(3 + 200, 0);
+        assert_eq!(detect(&flow(), &long[..11]), Answer::Yes);
+        // The reserved flag is still checked in the trimmed form.
+        let mut reserved = mqtt_connect(4)[..10].to_vec();
+        reserved[9] |= 1;
+        assert_eq!(detect(&flow(), &reserved), Answer::No);
+    }
+
+    #[test]
     fn near_misses_are_not_mqtt() {
         let good = mqtt_connect(4);
         // CONNACK (0x20); CONNECT with flags in the fixed header; MQTT 3.1 (MQIsdp); level 3

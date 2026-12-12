@@ -3,7 +3,9 @@
 //! most `MAX_NAMES` flows with its protocol engine state (decided after at most
 //! `engine::MAX_PAYLOADS` payloads) and the server name of its TLS or QUIC handshake. An entry
 //! expires `NAME_TTL` seconds after its flow was last seen (in a handshake or in a counted
-//! sample), so a long-lived flow keeps its name and protocol while it carries traffic. Packet
+//! sample), so a long-lived flow keeps its name and protocol while it carries traffic. The
+//! first name seen for a flow stays until its entry expires; a later, different name (a
+//! forged hello with the flow's addresses and ports) does not replace it. Packet
 //! bytes are dropped as soon as they are parsed; only the flow, its engine state and its name
 //! are kept.
 
@@ -33,6 +35,9 @@ pub struct Answer {
     pub packets: Vec<Vec<u8>>,
     /// Packets the helper dropped since its last answer.
     pub dropped: u64,
+    /// Packets the helper did not keep since its last answer because their flow had reached
+    /// its per-flow cap (0 from a helper without the field).
+    pub evicted: u64,
 }
 
 fn unhex(line: &str) -> Option<Vec<u8>> {
@@ -57,6 +62,11 @@ pub fn parse_answer(text: &str) -> Option<Answer> {
     let capture = head.next()?.strip_prefix("capture=")?.to_string();
     let _count: usize = head.next()?.strip_prefix("packets=")?.parse().ok()?;
     let dropped = head.next()?.strip_prefix("dropped=")?.parse().ok()?;
+    // `evicted` (packets over the helper's per-flow cap) is absent in an older helper's answer.
+    let evicted = match head.next() {
+        Some(field) => field.strip_prefix("evicted=")?.parse().ok()?,
+        None => 0,
+    };
     if head.next().is_some() {
         return None;
     }
@@ -65,6 +75,7 @@ pub fn parse_answer(text: &str) -> Option<Answer> {
         capture,
         packets,
         dropped,
+        evicted,
     })
 }
 
@@ -162,7 +173,9 @@ impl Names {
                 (true, Some(engine::QUIC)) => quic::server_name(payload).ok().flatten(),
                 _ => None,
             };
-            if let Some(n) = name {
+            // The first name wins while the entry lives (security review PF-2, finding
+            // PF2-S3): a later hello on the same flow, forged or not, does not replace it.
+            if let (Some(n), None) = (name, &e.name) {
                 e.name = Some((n.name, n.ech));
                 named += 1;
             }
@@ -274,6 +287,17 @@ mod tests {
         ] {
             assert_eq!(parse_answer(bad), None, "{bad:?}");
         }
+        // The helper's evicted count, when it sends one.
+        let a = parse_answer("handshakes capture=on packets=0 dropped=2 evicted=9996\n").unwrap();
+        assert_eq!((a.dropped, a.evicted), (2, 9996));
+        assert_eq!(
+            parse_answer("handshakes capture=on packets=0 dropped=0 evicted=x\n"),
+            None
+        );
+        assert_eq!(
+            parse_answer("handshakes capture=on packets=0 dropped=0 evicted=1 more\n"),
+            None
+        );
         // At most 2048 packets are read from one answer.
         let mut many = "handshakes capture=on packets=2100 dropped=0\n".to_string();
         for _ in 0..2100 {
@@ -350,6 +374,33 @@ mod tests {
         assert_eq!(names.len(), 1);
         names.expire(900);
         assert_eq!(names.len(), 0);
+    }
+
+    #[test]
+    fn the_first_name_of_a_flow_wins_until_it_expires() {
+        let mut names = Names::default();
+        let k = (6, ip("192.0.2.10"), ip("203.0.113.5"), 51000, 443);
+        let real = tls_packet([192, 0, 2, 10], 51000, [203, 0, 113, 5], "www.example.com");
+        let forged = tls_packet(
+            [192, 0, 2, 10],
+            51000,
+            [203, 0, 113, 5],
+            "forged.example.net",
+        );
+        assert_eq!(names.feed(std::slice::from_ref(&real), 100), 1);
+        // A forged hello with the flow's addresses and ports, in the same answer or a later one.
+        assert_eq!(names.feed(&[forged.clone(), forged.clone()], 101), 0);
+        assert_eq!(names.get(&k, 101), Some(("www.example.com", false)));
+        assert_eq!(names.feed(std::slice::from_ref(&forged), 400), 0);
+        assert_eq!(names.get(&k, 400), Some(("www.example.com", false)));
+        // Once the entry expired (not seen for NAME_TTL), the flow is new and takes a new name.
+        names.expire(400 + NAME_TTL);
+        assert_eq!(names.get(&k, 400 + NAME_TTL), None);
+        assert_eq!(names.feed(std::slice::from_ref(&forged), 400 + NAME_TTL), 1);
+        assert_eq!(
+            names.get(&k, 400 + NAME_TTL),
+            Some(("forged.example.net", false))
+        );
     }
 
     #[test]

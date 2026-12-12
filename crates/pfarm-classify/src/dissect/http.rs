@@ -120,6 +120,20 @@ mod tests {
     }
 
     #[test]
+    fn the_trimmed_request_line_is_http() {
+        // What the capture keeps: the request line up to its LF, no header lines.
+        let f = any_flow();
+        for line in [
+            &b"GET /index.html HTTP/1.1\r\n"[..],
+            b"POST /login HTTP/1.1\r\n",
+            b"HEAD / HTTP/1.0\n",
+        ] {
+            assert_eq!(detect(&f, line), Answer::Yes);
+            assert!(is_request(line));
+        }
+    }
+
+    #[test]
     fn near_misses_are_not_http() {
         let f = any_flow();
         for bad in [

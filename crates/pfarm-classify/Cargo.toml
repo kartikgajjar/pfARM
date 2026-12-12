@@ -4,6 +4,7 @@ description = "pfArm classifier: pure parsers for captured packet bytes (no I/O,
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 ring = "0.17.14"
