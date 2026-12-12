@@ -2,5 +2,30 @@
 {% block title %}Rules{% endblock %}
 {% block content %}
 <h1>Rules</h1>
-<p>Nothing to show yet.</p>
+{% if let Some(message) = view.error %}
+<p class="notice">{{ message }}</p>
+{% else %}
+{% if view.tables.is_empty() %}
+<p>No firewall rules are loaded.</p>
+{% endif %}
+{% for table in view.tables %}
+<section>
+<h2>Table {{ table.name }} ({{ table.family }})</h2>
+{% for chain in table.chains %}
+<h3>Chain {{ chain.name }}{% if !chain.hook.is_empty() %} ({{ chain.hook }}){% endif %}</h3>
+{% if !chain.policy.is_empty() %}<p>{{ chain.policy }}</p>{% endif %}
+{% if chain.rules.is_empty() %}
+<p>No rules in this chain.</p>
+{% else %}
+<ol>
+{% for rule in chain.rules %}
+<li>{{ rule.sentence }}
+<details><summary>Raw rule</summary><pre>{{ rule.raw }}</pre></details></li>
+{% endfor %}
+</ol>
+{% endif %}
+{% endfor %}
+</section>
+{% endfor %}
+{% endif %}
 {% endblock %}
