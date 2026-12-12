@@ -2,7 +2,9 @@
 """pfArm factory status: the one writer of backlog rows, row state and the event log.
 
 Usage:
-  status.py show [--json]                          items and rows: verdicts, look, merged, behind main, conflicts, next step
+  status.py show [--json] [--tasks]                items and rows: verdicts, look, merged, behind main, conflicts, next step;
+                                                   tasks (brief, author rounds, verify runs, user decisions, look,
+                                                   integrate) for open rows, for all rows with --tasks
   status.py --console                              one short line per item (for the lead's console)
   status.py next-id                                next free item id (checks the remote default branch too)
   status.py add-item --title T                     new item, status decided
@@ -146,6 +148,90 @@ def row_insight(st, item, r, state, evs, looks):
     return info
 
 
+def _ts(s):
+    from datetime import datetime, timezone
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, AttributeError):
+        return None
+
+
+def row_tasks(st, item, rid, evs):
+    """The row's tasks in time order, from timing records and events: what ran, when, how long, how it ended.
+    A task that has started but not ended (author at work, user not answered yet) is 'running'."""
+    from datetime import datetime, timezone
+    p = st.ctx.state / "timings.jsonl"
+    recs = []
+    if p.exists():
+        for line in fl.read_text(p).split("\n"):
+            if line.strip():
+                try:
+                    t = json.loads(line)
+                except ValueError:
+                    continue
+                if t.get("item") == item and t.get("row") == rid and _ts(t.get("time")):
+                    recs.append(t)
+    recs.sort(key=lambda t: _ts(t["time"]))
+    verdicts = [e.get("verdict") for e in evs if e.get("row") == rid and e["kind"] == "verdict"]
+    now = datetime.now(timezone.utc)
+    tasks, open_dev, open_ask, nv, ndev = [], None, None, 0, 0
+
+    def add(name, start, secs, outcome, note=""):
+        tasks.append({"task": name, "start": start, "seconds": secs, "outcome": outcome, "note": note or ""})
+
+    for t in recs:
+        s, at = t["step"], _ts(t["time"])
+        if s == "lead.brief_ready":
+            add("brief", t["time"], 0, "done", t.get("note"))
+        elif s == "dispatch.start":
+            add("start packet", t["time"], t.get("seconds"), "done" if t.get("ok") else "failed")
+        elif s == "lead.dev_spawned":
+            ndev += 1
+            open_dev = (t, ndev)
+        elif s in ("lead.dev_done", "lead.dev_returned") and open_dev:
+            st0, n = open_dev
+            add(f"author round {n}", st0["time"], (at - _ts(st0["time"])).total_seconds(), "done",
+                t.get("note") or st0.get("note"))
+            open_dev = None
+        elif s == "dispatch.verify":
+            v = verdicts[nv] if nv < len(verdicts) else ("failed" if not t.get("ok") else "?")
+            nv += 1
+            add(f"verify run {nv}", t["time"], t.get("seconds"), v)
+        elif s == "lead.user_asked":
+            open_ask = t
+        elif s == "lead.user_answered" and open_ask:
+            add("user decision", open_ask["time"], (at - _ts(open_ask["time"])).total_seconds(), "answered",
+                t.get("note") or open_ask.get("note"))
+            open_ask = None
+        elif s == "dispatch.look":
+            add("human look", t["time"], t.get("seconds"), "recorded")
+        elif s == "dispatch.integrate":
+            add("integrate", t["time"], t.get("seconds"), "done" if t.get("ok") else "failed")
+    if open_dev:
+        st0, n = open_dev
+        add(f"author round {n}", st0["time"], (now - _ts(st0["time"])).total_seconds(), "running", st0.get("note"))
+    if open_ask:
+        add("user decision", open_ask["time"], (now - _ts(open_ask["time"])).total_seconds(), "waiting",
+            open_ask.get("note"))
+    tasks.sort(key=lambda x: _ts(x["start"]))
+    return tasks
+
+
+def _local_hm(s):
+    t = _ts(s)
+    return t.astimezone().strftime("%m-%d %H:%M") if t else "?"
+
+
+def print_tasks(tasks, indent="        "):
+    if not tasks:
+        print(f"{indent}tasks: none recorded yet")
+        return
+    print(f"{indent}{'task':<16}{'started':<13}{'took':<9}{'outcome':<12}note")
+    for t in tasks:
+        note = (t["note"] or "")[:60]
+        print(f"{indent}{t['task']:<16}{_local_hm(t['start']):<13}{_fmt_s(t['seconds']):<9}{t['outcome']:<12}{note}")
+
+
 def cmd_show(st, a):
     b, rows = st.backlog(), st.rows()
     looks_p = st.ctx.state / "looks.json"
@@ -157,8 +243,13 @@ def cmd_show(st, a):
         for r in it["rows"]:
             rs = rows.get(f"{it['id']}/{r['id']}", {})
             state = rs.get("state", "todo")
-            out_rows.append({**r, "state": state, "updated": rs.get("updated"),
-                             "insight": row_insight(st, it["id"], r, state, evs, looks)})
+            ins = row_insight(st, it["id"], r, state, evs, looks)
+            tasks = row_tasks(st, it["id"], r["id"], evs)
+            running = [t for t in tasks if t["outcome"] in ("running", "waiting")]
+            if running and not ins["merged"]:
+                cur = running[-1]
+                ins["next"] = f"{ins['next']} ({cur['task']} {cur['outcome']} for {_fmt_s(cur['seconds'])})"
+            out_rows.append({**r, "state": state, "updated": rs.get("updated"), "insight": ins, "tasks": tasks})
         data.append({**it, "rows": out_rows})
     if a.json:
         print(json.dumps({"items": data}, indent=2))
@@ -186,6 +277,8 @@ def cmd_show(st, a):
                 print(f"        conflicts with {st.ctx.default}: {', '.join(ins['conflicts'])}")
             if not ins["merged"]:
                 print(f"        next: {ins['next']}")
+            if a.tasks or (not ins["merged"] and r["state"] != "todo"):
+                print_tasks(r["tasks"])
         print()
     return 0
 
@@ -400,6 +493,7 @@ def main():
     ap = argparse.ArgumentParser(prog="status.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("show"); p.add_argument("--json", action="store_true")
+    p.add_argument("--tasks", action="store_true", help="list every row's tasks, merged rows too")
     sp.add_parser("console")
     sp.add_parser("next-id")
     p = sp.add_parser("add-item"); p.add_argument("--title", required=True)

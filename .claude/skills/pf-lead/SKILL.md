@@ -43,7 +43,9 @@ usage: status.py [-h]
 pfArm factory status: the one writer of backlog rows, row state and the event log.
 
 Usage:
-  status.py show [--json]                          items and rows: verdicts, look, merged, behind main, conflicts, next step
+  status.py show [--json] [--tasks]                items and rows: verdicts, look, merged, behind main, conflicts, next step;
+                                                   tasks (brief, author rounds, verify runs, user decisions, look,
+                                                   integrate) for open rows, for all rows with --tasks
   status.py --console                              one short line per item (for the lead's console)
   status.py next-id                                next free item id (checks the remote default branch too)
   status.py add-item --title T                     new item, status decided
