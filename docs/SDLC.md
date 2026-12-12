@@ -245,7 +245,7 @@ Refusals:
 
 Not exercised: the `release` workflow end to end (it needs a release tag, which only `ship.py` creates), the
 `ci-failure` issue (it needs a red `main`), `pr-labels` and Dependabot (they start once the files are on
-`main`). The first release after the merge is their first real run; `MAINTAINING.md` has the recovery steps.
+`main`; for `pr-labels` see the second pass below). The first release after the merge is their first real run; `MAINTAINING.md` has the recovery steps.
 
 Automated reviewers on the pull request found four real defects, all fixed there: the build refused the normal
 version-bump order, the ruleset comparison was shallow, a manual release run could attest the wrong commit, and
@@ -253,6 +253,40 @@ an unreadable setting was reported as off.
 
 Known limit: an approval record covers its paths from then on (how the gate works today), so the record for
 this work names the five workflow files instead of a wildcard. A new workflow file needs a new record.
+
+### Second pass (U38), 2026-12-12, pull request #2
+
+Each capability is in exactly one state. Configured: the file is in the repository. Locally validated: a command
+on the laptop proved it. Executed in Actions: a run on GitHub did it. End to end: the outcome was seen where it
+lands. Waiting: needs the maintainer or an event that has not happened.
+
+| Capability | State | Evidence |
+|---|---|---|
+| `tools/dev.py` (fmt, lint, test) as the one command interface | executed in Actions | `dev.py check` passes locally; the `ci` job runs the same three commands |
+| `ci` run summary with reproduce commands | executed in Actions | the step ran green; the table text was checked by running the same `printf` lines locally |
+| `factory-gate` with the new restricted path `tools/dev.py` | executed in Actions | green on the pull request; the new entry is judged from `main` only after the merge |
+| Factory self-tests (37, six new) | executed in Actions | green in `factory-gate`; locally see the known limit below |
+| `pr-labels` | end to end | pull request #2 carries `documentation`, `area: factory`, `area: ci`, `restricted` |
+| `tools/reconcile.py` | locally validated | reports the two backlog items without an issue (true), exit 1 |
+| Issue forms, pull request template | configured | they parse as YAML and are self-tested; GitHub reads forms from `main`, so first use is after the merge |
+| Release: generated notes, `verify`, `announce` | configured | parse and self-test only; first real run is the next release tag |
+| Labels, squash-only merges, stale-review dismissal | waiting | in `tools/repo_settings.py`; the comparison lists them as different until the maintainer applies |
+| Issues for PF-1 and R020-1 | waiting | only the maintainer opens and accepts issues |
+
+Found by running it, fixed on the pull request:
+
+- `pr-labels` had never started. GitHub blocks `pull_request_target` on public repositories by default (enforced
+  2026-12-02). The repository keeps that default: the labeler runs on `pull_request` for branches of this
+  repository, and the maintainer labels pull requests from forks and Dependabot at review. No workflow is
+  privileged any more, and the self-test refuses one. To get labels on fork pull requests, the alternative is an
+  Actions event policy that allows the event (Settings, Actions): a maintainer decision, not taken here.
+- Automated reviewers found three defects: the run summary executed its reproduce commands instead of printing
+  them; reconciliation counted an accepted, unstarted issue as a difference; the release notice could be
+  suppressed by anyone writing the same words. Each has a self-test now.
+
+Known limit: the self-test `test_parallel_lock` (older than this work) failed in two of four local runs on
+Windows on 2026-12-12 and passes on Linux in `factory-gate`: one of nine parallel `status.py` processes exits 1
+when the laptop is busy. The lock code was not changed in this pass.
 
 ## Done means
 
