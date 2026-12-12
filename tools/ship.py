@@ -71,6 +71,22 @@ def version_gap(root, version: str) -> str | None:
     return None
 
 
+def standing_blobs(vd) -> dict[str, set]:
+    """{file: blobs} covered by the last verdict of every row of every item, when that verdict is not a FAIL."""
+    last: dict[str, dict] = {}
+    for p in sorted(vd.glob("*.json")) if vd.exists() else []:
+        v = fl.read_json(p)
+        key = p.stem.rsplit("-", 1)[0]
+        if key not in last or int(v["run"]) > int(last[key]["run"]):
+            last[key] = v
+    out: dict[str, set] = {}
+    for v in last.values():
+        if v["verdict"] != "FAIL":
+            for f, b in v.get("product_files", {}).items():
+                out.setdefault(f, set()).add(b)
+    return out
+
+
 def problems(ctx, st, it, version) -> list[str]:
     root, P = ctx.root, []
     if fl.current_branch(root) != ctx.default:
@@ -93,10 +109,13 @@ def problems(ctx, st, it, version) -> list[str]:
             for f, b in last["product_files"].items():
                 covered.setdefault(f, set()).add(b)
     # A later row may change a file an earlier row touched; the file stands if some row verified its current blob.
+    # That row may belong to another item (PF-2 changed files PF-1 made): what counts is that the content that
+    # ships was verified, so the standing verdict of any row covers a file.
+    elsewhere = standing_blobs(vd)
     now_blobs = fl.blob_ids("HEAD", sorted(covered), root)
     for f, blobs in sorted(covered.items()):
         cur = now_blobs[f]
-        if cur != "deleted" and cur not in blobs:
+        if cur != "deleted" and cur not in blobs and cur not in elsewhere.get(f, ()):
             P.append(f"{it['id']}: {f} changed after its last verdict (re-verify)")
     fb = root / "docs/prd/feedback"
     for p in sorted(fb.glob("*.json")) if fb.exists() else []:

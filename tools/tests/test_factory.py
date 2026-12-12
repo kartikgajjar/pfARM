@@ -450,6 +450,26 @@ class TestGate(Base):
         r.git("commit", "-q", "-m", "sneak", env={"FACTORY_SCRIPT": "1"})
         out = r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run")
         self.assertIn("src/lib.rs changed after its last verdict", out.stdout + out.stderr)
+        # A row of another item verified the new content: the file stands. A FAIL, or a later FAIL run, does not count.
+        b3 = r.git("rev-parse", "HEAD:src/lib.rs")
+        other = r.root / "docs/prd/verdicts/PF-9-R1-1.json"
+        fl.write_json(other, {"run": "1", "verdict": "FAIL", "product_files": {"src/lib.rs": b3}})
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "v9 fail", env={"FACTORY_SCRIPT": "1"})
+        out = r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run")
+        self.assertIn("src/lib.rs changed after its last verdict", out.stdout + out.stderr)
+        fl.write_json(r.root / "docs/prd/verdicts/PF-9-R1-2.json",
+                      {"run": "2", "verdict": "PASS+NOTES", "product_files": {"src/lib.rs": b3}})
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "v9 pass", env={"FACTORY_SCRIPT": "1"})
+        out = r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run")
+        self.assertNotIn("changed after", out.stdout + out.stderr)
+        fl.write_json(r.root / "docs/prd/verdicts/PF-9-R1-3.json",
+                      {"run": "3", "verdict": "FAIL", "product_files": {"src/lib.rs": b3}})
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "v9 fail again", env={"FACTORY_SCRIPT": "1"})
+        out = r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run")
+        self.assertIn("src/lib.rs changed after its last verdict", out.stdout + out.stderr)
 
     def test_high_risk_and_privacy(self):
         r = self.r
