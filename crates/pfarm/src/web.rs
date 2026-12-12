@@ -77,25 +77,39 @@ struct Limiter {
 }
 
 impl Limiter {
-    fn is_blocked(&mut self, ip: IpAddr, now: Instant) -> bool {
-        match self.failures.get_mut(&ip) {
-            Some(q) => {
-                q.retain(|t| now.saturating_duration_since(*t) < FAILURE_WINDOW);
-                q.len() >= MAX_FAILURES
-            }
-            None => false,
-        }
+    /// Counts one attempt for `ip` before it is verified, under the caller's lock, so parallel
+    /// requests cannot all pass. Returns false (blocked) when the client is over the limit, or
+    /// when the table is full and `ip` is new (fail closed).
+    fn reserve(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.reserve_with(ip, now, MAX_TRACKED_CLIENTS)
     }
 
-    fn record_failure(&mut self, ip: IpAddr, now: Instant) {
-        if self.failures.len() >= MAX_TRACKED_CLIENTS {
+    fn reserve_with(&mut self, ip: IpAddr, now: Instant, capacity: usize) -> bool {
+        if self.failures.len() >= capacity {
             self.failures.retain(|_, q| {
                 q.retain(|t| now.saturating_duration_since(*t) < FAILURE_WINDOW);
                 !q.is_empty()
             });
         }
-        if self.failures.len() < MAX_TRACKED_CLIENTS || self.failures.contains_key(&ip) {
-            self.failures.entry(ip).or_default().push_back(now);
+        if self.failures.len() >= capacity && !self.failures.contains_key(&ip) {
+            return false;
+        }
+        let q = self.failures.entry(ip).or_default();
+        q.retain(|t| now.saturating_duration_since(*t) < FAILURE_WINDOW);
+        if q.len() >= MAX_FAILURES {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+
+    /// A successful login gives its reserved attempt back.
+    fn release(&mut self, ip: IpAddr) {
+        if let Some(q) = self.failures.get_mut(&ip) {
+            q.pop_back();
+            if q.is_empty() {
+                self.failures.remove(&ip);
+            }
         }
     }
 }
@@ -242,7 +256,7 @@ async fn login_submit(
     Form(form): Form<LoginForm>,
 ) -> Response {
     let ip = client.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |Extension(c)| c.0);
-    if s.limiter().is_blocked(ip, Instant::now()) {
+    if !s.limiter().reserve(ip, Instant::now()) {
         return render(
             StatusCode::TOO_MANY_REQUESTS,
             &LoginPage {
@@ -258,7 +272,6 @@ async fn login_submit(
         .await
         .unwrap_or(false);
     if !ok {
-        s.limiter().record_failure(ip, Instant::now());
         return render(
             StatusCode::UNAUTHORIZED,
             &LoginPage {
@@ -266,6 +279,7 @@ async fn login_submit(
             },
         );
     }
+    s.limiter().release(ip);
     let Some(id) = new_session_id() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -429,11 +443,46 @@ mod tests {
         let t0 = Instant::now();
         let mut l = Limiter::default();
         for _ in 0..MAX_FAILURES {
-            assert!(!l.is_blocked(ip, t0));
-            l.record_failure(ip, t0);
+            assert!(l.reserve(ip, t0));
         }
-        assert!(l.is_blocked(ip, t0 + Duration::from_secs(59)));
-        assert!(!l.is_blocked(ip, t0 + FAILURE_WINDOW));
+        assert!(!l.reserve(ip, t0 + Duration::from_secs(59)));
+        assert!(l.reserve(ip, t0 + FAILURE_WINDOW));
+    }
+
+    #[test]
+    fn limiter_fails_closed_when_table_is_full() {
+        let ip = |n| IpAddr::V4(Ipv4Addr::new(192, 0, 2, n));
+        let t0 = Instant::now();
+        let mut l = Limiter::default();
+        assert!(l.reserve_with(ip(1), t0, 2));
+        assert!(l.reserve_with(ip(2), t0, 2));
+        // New address while full: blocked. Known address still works.
+        assert!(!l.reserve_with(ip(3), t0, 2));
+        assert!(l.reserve_with(ip(1), t0, 2));
+        // After the window the old entries are pruned and room appears.
+        assert!(l.reserve_with(ip(3), t0 + FAILURE_WINDOW, 2));
+    }
+
+    #[tokio::test]
+    async fn concurrent_wrong_logins_are_limited() {
+        let app = app();
+        let a = Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20)));
+        let tasks: Vec<_> = (0..12)
+            .map(|_| {
+                let app = app.clone();
+                tokio::spawn(async move { send(&app, login_req("nope", a)).await.status() })
+            })
+            .collect();
+        let (mut denied, mut limited) = (0, 0);
+        for t in tasks {
+            match t.await.unwrap() {
+                StatusCode::UNAUTHORIZED => denied += 1,
+                StatusCode::TOO_MANY_REQUESTS => limited += 1,
+                other => panic!("unexpected {other}"),
+            }
+        }
+        assert_eq!(denied, MAX_FAILURES);
+        assert_eq!(limited, 12 - MAX_FAILURES);
     }
 
     #[test]

@@ -60,14 +60,16 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 /// Builds the rustls server configuration (ring provider, no client auth).
 // rustls 0.23.48 deprecates the ring provider only for lacking post-quantum key exchange; the
 // docs name no ring replacement (the PQ providers need aws-lc, which needs cmake: brief forbids).
-#[allow(deprecated)]
 pub fn server_config(identity: &Identity) -> Result<Arc<ServerConfig>, String> {
     let certs = CertificateDer::pem_slice_iter(identity.cert_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("bad certificate file: {e}"))?;
     let key = PrivateKeyDer::from_pem_slice(identity.key_pem.as_bytes())
         .map_err(|e| format!("bad key file: {e}"))?;
-    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    // The one deprecated call: see the note above the function.
+    #[allow(deprecated)]
+    let provider = ring::default_provider();
+    let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("tls: {e}"))?
         .with_no_client_auth()

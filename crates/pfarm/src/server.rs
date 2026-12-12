@@ -15,6 +15,8 @@ use crate::web::{self, AppState, ClientIp};
 
 const MAX_CONNECTIONS: usize = 64;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// hyper starts this timer whenever it waits for the next request head, so it also closes an
+/// idle keep-alive connection after 10 s and frees its slot in the connection limit.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn run(config: &Config) -> Result<(), String> {
