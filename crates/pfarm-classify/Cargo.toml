@@ -1,0 +1,13 @@
+[package]
+name = "pfarm-classify"
+description = "pfArm classifier: pure parsers for captured packet bytes (no I/O, no unsafe code)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ring = "0.17.14"
+
+[features]
+# Packet builders and RFC test vectors, for the tests of other crates only.
+fixtures = []

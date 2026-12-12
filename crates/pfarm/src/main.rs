@@ -6,6 +6,7 @@ mod conntrack;
 mod cred;
 mod devices;
 mod dnslog;
+mod handshakes;
 mod health;
 mod helper_client;
 mod history;

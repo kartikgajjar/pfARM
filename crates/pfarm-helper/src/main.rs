@@ -1,14 +1,28 @@
 //! pfarm-helper: the small privileged process. It listens on a Unix socket, reads one line and
-//! answers only two fixed requests. The request text never reaches a command line.
+//! answers only three fixed requests. The request text never reaches a command line.
 //! pfArm comes with ABSOLUTELY NO WARRANTY.
 //!
-//! Protocol: the client sends `ruleset\n` or `conntrack\n`. The answer is the output of
-//! `nft -j list ruleset`, or the text of /proc/net/nf_conntrack (the `conntrack` command only
-//! when that file does not exist), or one line starting with `error: `. The connection is closed
-//! after the answer.
+//! Usage: `pfarm-helper [--capture-if <IF>] [SOCKET_PATH]`.
+//!
+//! Protocol: the client sends `ruleset\n`, `conntrack\n` or `handshakes\n`. The answer is the
+//! output of `nft -j list ruleset`, or the text of /proc/net/nf_conntrack (the `conntrack`
+//! command only when that file does not exist), or the handshake packets captured since the
+//! last `handshakes` answer, or one line starting with `error: `. The connection is closed after
+//! the answer.
+//!
+//! `handshakes` answer (text): a header line `handshakes capture=<on|off|failed> packets=<N>
+//! dropped=<D>`, then N lines, each one captured IP packet (at most 1500 bytes, from the IP
+//! header on) in lower-case hex, oldest first. At most 512 packets are held; when full, the
+//! oldest is dropped and counted in D (drops since the last answer). Capture runs only with
+//! `--capture-if <IF>` (it needs CAP_NET_RAW): a packet socket on IF with a kernel filter that
+//! passes only TLS ClientHellos to TCP port 443 and QUIC long headers to UDP port 443 (see
+//! `capture.rs`). Without it the answer is always `capture=off` with no packets. The helper never
+//! parses or logs packet contents; pfarm parses them, unprivileged.
 
 // On non-Unix targets only the pure parts are built (so the laptop can test them).
 #![cfg_attr(not(unix), allow(dead_code))]
+
+mod capture;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -36,6 +50,7 @@ pub const TRUNCATED_MARKER: &str = "# pfarm-helper: truncated\n";
 pub enum Request {
     Ruleset,
     Conntrack,
+    Handshakes,
 }
 
 impl Request {
@@ -44,17 +59,50 @@ impl Request {
         match line.strip_suffix('\r').unwrap_or(line) {
             "ruleset" => Some(Request::Ruleset),
             "conntrack" => Some(Request::Conntrack),
+            "handshakes" => Some(Request::Handshakes),
             _ => None,
         }
     }
 
-    /// Fixed program and arguments for each request; nothing comes from the client.
-    pub fn command(self) -> (&'static str, &'static [&'static str]) {
+    /// Fixed program and arguments for each request that runs one; nothing comes from the
+    /// client. `handshakes` runs no command.
+    pub fn command(self) -> Option<(&'static str, &'static [&'static str])> {
         match self {
-            Request::Ruleset => (NFT, &["-j", "list", "ruleset"]),
-            Request::Conntrack => (CONNTRACK, &["-L", "-o", "extended"]),
+            Request::Ruleset => Some((NFT, &["-j", "list", "ruleset"])),
+            Request::Conntrack => Some((CONNTRACK, &["-L", "-o", "extended"])),
+            Request::Handshakes => None,
         }
     }
+}
+
+/// Command-line options.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Args {
+    pub socket: String,
+    /// Capture handshakes on this interface.
+    pub capture_if: Option<String>,
+}
+
+const USAGE: &str = "usage: pfarm-helper [--capture-if <IF>] [SOCKET_PATH]";
+
+pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    let mut socket = None;
+    let mut capture_if = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--capture-if" if capture_if.is_none() => match it.next() {
+                Some(name) if capture::valid_if_name(name) => capture_if = Some(name.clone()),
+                _ => return Err(USAGE.to_string()),
+            },
+            s if !s.starts_with('-') && socket.is_none() => socket = Some(s.to_string()),
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    Ok(Args {
+        socket: socket.unwrap_or_else(|| DEFAULT_SOCKET.to_string()),
+        capture_if,
+    })
 }
 
 /// The answer to `conntrack`: the fixed file `CONNTRACK_PROC`, read through `read` (path, limit),
@@ -184,11 +232,13 @@ mod unix {
         }
     }
 
-    pub fn run_request(request: Request) -> Result<Vec<u8>, String> {
-        let (program, args) = request.command();
+    pub fn run_request(request: Request, capture: &capture::Capture) -> Result<Vec<u8>, String> {
+        let Some((program, args)) = request.command() else {
+            return Ok(capture.answer()); // handshakes
+        };
         match request {
             Request::Ruleset => run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER, false),
-            Request::Conntrack => conntrack_answer(&read_capped, &|| {
+            _ => conntrack_answer(&read_capped, &|| {
                 run_command(program, args, COMMAND_TIMEOUT, MAX_ANSWER, true)
             }),
         }
@@ -241,10 +291,11 @@ mod unix {
 
     /// Serves one connection at a time, forever. An accept error is logged and
     /// followed by a short pause, so a persistent one (EMFILE) cannot spin the CPU.
-    pub fn serve(listener: &UnixListener) {
+    pub fn serve(listener: &UnixListener, capture: &capture::Capture) {
+        let run = |r: Request| run_request(r, capture);
         for incoming in listener.incoming() {
             match incoming {
-                Ok(mut stream) => serve_connection(&mut stream, &run_request),
+                Ok(mut stream) => serve_connection(&mut stream, &run),
                 Err(e) => {
                     eprintln!("pfarm-helper: accept failed: {e}");
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -261,6 +312,7 @@ mod unix {
             match request {
                 Request::Ruleset => Ok(b"{\"nftables\":[]}".to_vec()),
                 Request::Conntrack => Ok(b"tcp 6 ESTABLISHED\n".to_vec()),
+                Request::Handshakes => Ok(b"handshakes capture=off packets=0 dropped=0\n".to_vec()),
             }
         }
 
@@ -279,6 +331,26 @@ mod unix {
         fn answers_both_requests_and_closes() {
             assert_eq!(exchange(b"ruleset\n"), b"{\"nftables\":[]}");
             assert_eq!(exchange(b"conntrack\n"), b"tcp 6 ESTABLISHED\n");
+            assert_eq!(
+                exchange(b"handshakes\n"),
+                b"handshakes capture=off packets=0 dropped=0\n"
+            );
+        }
+
+        #[test]
+        fn handshakes_runs_no_command_and_drains_the_ring() {
+            let capture = capture::Capture::new(capture::State::On);
+            capture.ring.lock().unwrap().push(&[0x45, 0, 0, 20]);
+            let out = run_request(Request::Handshakes, &capture).unwrap();
+            assert_eq!(
+                out,
+                b"handshakes capture=on packets=1 dropped=0\n45000014\n"
+            );
+            let out = run_request(Request::Handshakes, &capture).unwrap();
+            assert_eq!(out, b"handshakes capture=on packets=0 dropped=0\n");
+            let off = capture::Capture::new(capture::State::Off);
+            let out = run_request(Request::Handshakes, &off).unwrap();
+            assert_eq!(out, b"handshakes capture=off packets=0 dropped=0\n");
         }
 
         #[test]
@@ -371,17 +443,20 @@ mod unix {
 #[cfg(unix)]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let path = match args.as_slice() {
-        [] => DEFAULT_SOCKET.to_string(),
-        [p] => p.clone(),
-        _ => {
-            eprintln!("usage: pfarm-helper [SOCKET_PATH]");
+    let args = match parse_args(&args) {
+        Ok(a) => a,
+        Err(msg) => {
+            eprintln!("{msg}");
             return ExitCode::FAILURE;
         }
     };
-    match unix::bind(std::path::Path::new(&path)) {
+    let capture = match &args.capture_if {
+        Some(name) => capture::start(name),
+        None => capture::Capture::new(capture::State::Off),
+    };
+    match unix::bind(std::path::Path::new(&args.socket)) {
         Ok(listener) => {
-            unix::serve(&listener);
+            unix::serve(&listener, &capture);
             ExitCode::SUCCESS
         }
         Err(msg) => {
@@ -406,9 +481,11 @@ mod tests {
     }
 
     #[test]
-    fn only_two_exact_words_parse() {
+    fn only_three_exact_words_parse() {
         assert_eq!(Request::parse("ruleset"), Some(Request::Ruleset));
         assert_eq!(Request::parse("conntrack"), Some(Request::Conntrack));
+        assert_eq!(Request::parse("handshakes"), Some(Request::Handshakes));
+        assert_eq!(Request::parse("handshakes\r"), Some(Request::Handshakes));
         assert_eq!(Request::parse("ruleset\r"), Some(Request::Ruleset));
         for bad in [
             "",
@@ -419,6 +496,10 @@ mod tests {
             "ruleset conntrack",
             "-L",
             "$(id)",
+            "handshake",
+            "handshakes ",
+            "Handshakes",
+            "handshakes eth0",
         ] {
             assert_eq!(Request::parse(bad), None, "{bad:?}");
         }
@@ -428,12 +509,53 @@ mod tests {
     fn commands_are_fixed() {
         assert_eq!(
             Request::Ruleset.command(),
-            ("/usr/sbin/nft", &["-j", "list", "ruleset"][..])
+            Some(("/usr/sbin/nft", &["-j", "list", "ruleset"][..]))
         );
         assert_eq!(
             Request::Conntrack.command(),
-            ("/usr/sbin/conntrack", &["-L", "-o", "extended"][..])
+            Some(("/usr/sbin/conntrack", &["-L", "-o", "extended"][..]))
         );
+        assert_eq!(Request::Handshakes.command(), None);
+    }
+
+    #[test]
+    fn capture_only_with_capture_if() {
+        let args = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            args(&[]),
+            Ok(Args {
+                socket: DEFAULT_SOCKET.to_string(),
+                capture_if: None
+            })
+        );
+        assert_eq!(
+            args(&["/tmp/h.sock"]),
+            Ok(Args {
+                socket: "/tmp/h.sock".to_string(),
+                capture_if: None
+            })
+        );
+        assert_eq!(
+            args(&["--capture-if", "br-lan", "/tmp/h.sock"]),
+            Ok(Args {
+                socket: "/tmp/h.sock".to_string(),
+                capture_if: Some("br-lan".to_string())
+            })
+        );
+        assert_eq!(
+            args(&["/tmp/h.sock", "--capture-if", "eth1"]).map(|a| a.capture_if),
+            Ok(Some("eth1".to_string()))
+        );
+        for bad in [
+            &["--capture-if"][..],
+            &["--capture-if", "bad name"],
+            &["--capture-if", "eth0;id"],
+            &["--capture-if", "eth0", "--capture-if", "eth1"],
+            &["a.sock", "b.sock"],
+            &["--other"],
+        ] {
+            assert!(args(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -465,7 +587,7 @@ mod tests {
         let never = || -> Result<Vec<u8>, String> { panic!("command must not run") };
         let run = |r: Request| match r {
             Request::Conntrack => conntrack_answer(&read, &never),
-            Request::Ruleset => panic!("wrong request"),
+            _ => panic!("wrong request"),
         };
         assert_eq!(
             answer(Some(b"conntrack"), &run),
