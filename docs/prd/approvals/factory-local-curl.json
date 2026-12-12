@@ -1,0 +1,10 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-11",
+  "decision": "The guard reads a machine-local, git-ignored .factory/local-policy.json; curl_any_host: true stops curl host prompts on that machine. The public approved_hosts list is unchanged.",
+  "user_words": "don't ask for curl approvals",
+  "paths": [
+    "tools/hooks/guard.py",
+    ".claude/hooks/guard.py"
+  ]
+}

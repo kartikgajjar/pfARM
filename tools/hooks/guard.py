@@ -236,6 +236,16 @@ def check_git(d: str, sub: str, args: list[str], default: str, approved: list[st
     return None
 
 
+def local_policy() -> dict:
+    """Machine-local overrides in the git-ignored .factory/local-policy.json (never in the public repo).
+    curl_any_host: true lets curl reach any host without a prompt (the user approved all curl commands)."""
+    p = Path(__file__).resolve().parents[2] / ".factory" / "local-policy.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def check_url_hosts(seg: str, approved: list[str]):
     urls = URL_RE.findall(seg)
     if not urls:
@@ -274,7 +284,8 @@ def check_command(cmd: str, cwd: str, profile: dict):
             continue
         head = Path(toks[0]).name.lower()
         if head in ("curl", "curl.exe", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"):
-            r = check_url_hosts(seg, approved)
+            r = None if (head in ("curl", "curl.exe") and local_policy().get("curl_any_host")) else \
+                check_url_hosts(seg, approved)
             if r:
                 ask = ask or r
         pg = parse_git(toks, cwd)

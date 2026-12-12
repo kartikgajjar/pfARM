@@ -299,6 +299,13 @@
           "seconds": 170.0,
           "finding": "From all rows on main to a staged router install took about 3 min: cross-build 70 s, copy and a non-root smoke test on the router about 100 s (most of it SSH round trips). The root step cannot be automated: the router admin account has no passwordless sudo, so the user runs one command.",
           "action": "R6 Packaging should ship this as a tracked install bundle (units, install and uninstall scripts, placeholder config) and a smoke command, so the trial bundle in the lead scratchpad becomes product code."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "deploy (root step)",
+          "seconds": 480.0,
+          "finding": "The root step took about 8 minutes of back-and-forth: the serial console was not logged in, the router allows key-only SSH so a password PuTTY session could not log in, and repeated read-only checks raised prompts. What worked: a terminal window started with the existing key running the install under sudo, so the user typed only the sudo password.",
+          "action": "For root steps, open a key-authenticated terminal that already runs the exact command and leave only the sudo password to the user. R6 Packaging should ship install and uninstall scripts and a post-install check that the lead runs from the laptop."
         }
       ]
     }
