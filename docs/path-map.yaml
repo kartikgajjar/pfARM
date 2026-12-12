@@ -1,0 +1,13 @@
+# Which docs and features a path belongs to. JSON-style YAML.
+{
+  "entries": [
+    {"glob": "tools/**", "doc": "docs/ENGINEERING.md", "owner": "factory"},
+    {"glob": "config/**", "doc": "docs/ENGINEERING.md", "owner": "factory"},
+    {"glob": ".github/**", "doc": "docs/ENGINEERING.md", "owner": "factory"},
+    {"glob": "lab/**", "doc": "tools/skills/verify-pfarm/SKILL.md", "owner": "factory"},
+    {"glob": "**/rules/**", "doc": "docs/features/rules.md", "owner": "PF-1"},
+    {"glob": "**/devices/**", "doc": "docs/features/devices.md", "owner": "PF-1"},
+    {"glob": "**/traffic/**", "doc": "docs/features/traffic.md", "owner": "PF-1"},
+    {"glob": "**/health/**", "doc": "docs/features/health.md", "owner": "PF-1"}
+  ]
+}

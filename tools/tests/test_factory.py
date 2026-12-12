@@ -1,0 +1,415 @@
+"""Factory self-tests. Each runs in a throwaway git repo built from this checkout's factory files.
+
+Every check is exercised both ways: once where it must fire (refuse, deny, fail) and once where it must pass.
+Bad sample values (a MAC, a key header) are built at runtime so this file itself passes the privacy scan.
+Run: python -m unittest discover -s tools/tests -v
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SRC / "tools"))
+import factory_lib as fl  # noqa: E402
+
+PY = sys.executable
+COPY = ["tools", "config", ".gitattributes", ".gitignore", "AGENTS.md", "CLAUDE.md", "docs/DECISIONS.md",
+        "docs/security/THREAT-MODEL.md", ".claude"]
+PRIVATE = "# test values\nsecret-host-xyz\n10.9.8.7\n"
+BAD_MAC = ":".join(["12", "34", "56", "78", "9a", "bc"])
+KEY_HDR = "-----BEGIN " + "OPENSSH " + "PRIVATE KEY-----"
+VERIFIER = ("import json,sys\nsys.stdin.read()\nv=sys.argv[1]\nprint(json.dumps({'verdict':v,'checked':[{'bar':'b',"
+            "'result':'met' if v!='FAIL' else 'not met','evidence':'t'}],'findings':[] if v!='FAIL' else "
+            "[{'severity':'blocker','text':'x'}],**({'cause':'brief-gap'} if v=='FAIL' else {})}))\n")
+
+
+def run(args, cwd, env=None, inp=None):
+    e = dict(os.environ)
+    e.pop("FACTORY_SCRIPT", None)
+    e.pop("CLAUDE_PROJECT_DIR", None)
+    if env:
+        e.update(env)
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=e, input=inp)
+
+
+class Repo:
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pfarm-test-"))
+        self.root = self.tmp / "repo"
+        self.root.mkdir()
+        for c in COPY:
+            s = SRC / c
+            if s.is_dir():
+                shutil.copytree(s, self.root / c, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+            elif s.exists():
+                (self.root / c).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(s, self.root / c)
+        for h in (self.root / "tools/githooks").iterdir():
+            h.chmod(h.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+        fl.write_json(self.root / "docs/prd/backlog.json", {"items": [{"id": "PF-1", "title": "Test item", "status": "decided", "rows": []}]})
+        fl.write_text(self.root / ".factory/private-values.txt", PRIVATE)
+        fl.write_text(self.tmp / "verifier.py", VERIFIER)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "t")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "core.autocrlf", "false")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "install factory")
+        self.git("config", "core.hooksPath", "tools/githooks")
+
+    def git(self, *a, cwd=None, env=None):
+        r = run(["git", *a], cwd or self.root, env)
+        if r.returncode:
+            raise AssertionError(f"git {a}: {r.stdout}{r.stderr}")
+        return r.stdout.strip()
+
+    def tool(self, name, *a, env=None, cwd=None):
+        return run([PY, str(self.root / "tools" / name), *a], cwd or self.root, env)
+
+    def verifier_env(self, verdict):
+        return {"FACTORY_VERIFIER_CMD": f"{Path(PY).as_posix()} {(self.tmp / 'verifier.py').as_posix()} {verdict}"}
+
+    def write(self, rel, text, base=None):
+        fl.write_text((base or self.root) / rel, text)
+
+    def guard(self, data, mode="pretool"):
+        data.setdefault("cwd", str(self.root))
+        r = run([PY, str(self.root / "tools/hooks/guard.py"), mode], self.root, inp=json.dumps(data))
+        if mode == "stop":
+            return r.returncode
+        if r.stdout.strip():
+            return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"]
+        return "none"
+
+    def close(self):
+        for wt in self.git("worktree", "list", "--porcelain").split("\n"):
+            if wt.startswith("worktree ") and Path(wt[9:]).resolve() != self.root.resolve():
+                run(["git", "worktree", "remove", "--force", wt[9:]], self.root)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo()
+
+    def tearDown(self):
+        self.r.close()
+
+    def ok(self, res):
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res.stdout
+
+    def refused(self, res, text=""):
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(text, res.stdout + res.stderr)
+
+    def start_row(self, human=False):
+        r = self.r
+        args = ["add-row", "PF-1", "--title", "hello", "--model", "standard", "--where", "lane", "--bar", "prints hello"]
+        self.ok(r.tool("status.py", *args, *(["--human-look"] if human else [])))
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "row")
+        wt = Path(self.ok(r.tool("dispatch.py", "start", "PF-1", "R1")).strip())
+        r.write("src/main.rs", 'fn main() { println!("hello"); }\n', base=wt)
+        r.git("add", "src/main.rs", cwd=wt)
+        r.git("commit", "-q", "-m", "PF-1 R1: hello", cwd=wt)
+        return wt
+
+
+class TestLib(unittest.TestCase):
+    def test_glob(self):
+        self.assertTrue(fl.glob_match("tools/hooks/guard.py", "tools/**"))
+        self.assertTrue(fl.glob_match("crates/web/src/auth/mod.rs", "**/auth/**"))
+        self.assertTrue(fl.glob_match("Cargo.toml", "Cargo.toml"))
+        self.assertFalse(fl.glob_match("src/main.rs", "tools/**"))
+
+    def test_tier(self):
+        base = {"lifetime": "kept", "exposure": "internal", "data": "none", "transactions": "none", "availability": "best effort"}
+        self.assertEqual(fl.derive_tier(base), "T1")
+        self.assertEqual(fl.derive_tier({**base, "data": "personal"}), "T2")
+        self.assertEqual(fl.derive_tier({**base, "exposure": "public"}), "T3")
+        self.assertEqual(fl.derive_tier({**base, "lifetime": "throwaway"}), "T0")
+
+    def test_level(self):
+        self.assertEqual(fl.working_level("A1", "T3", "A0", True, False)["working"], "A0")
+        self.assertEqual(fl.working_level("A3", "T3", "A3", False, False)["working"], "A1")
+        self.assertEqual(fl.required_role("T3", False, False), "verifier")
+        self.assertEqual(fl.required_role("T1", False, False), "author")
+
+    def test_validate(self):
+        s = {"type": "object", "required": ["a"], "properties": {"a": {"enum": ["x"]}, "t": {"type": "string", "format": "date-time"}}}
+        self.assertEqual(fl.validate({"a": "x", "t": "2026-12-11T10:00:00-08:00"}, s), [])
+        self.assertTrue(fl.validate({"a": "y"}, s))
+        self.assertTrue(fl.validate({"a": "x", "t": "yesterday"}, s))
+        self.assertTrue(fl.validate({}, s))
+
+
+class TestGuard(Base):
+    def bash(self, cmd, cwd=None):
+        return self.r.guard({"tool_name": "Bash", "tool_input": {"command": cmd}, **({"cwd": str(cwd)} if cwd else {})})
+
+    def test_commands(self):
+        b = self.bash
+        self.assertEqual(b("cd /tmp && ls"), "deny")
+        self.assertEqual(b("ls -la /tmp"), "none")
+        self.assertEqual(b('git commit -m "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"'), "deny")
+        self.assertEqual(b('git commit -m "plain"'), "none")
+        self.assertEqual(b("git -C . push --force origin main"), "deny")
+        self.assertEqual(b("git push origin +main"), "deny")
+        self.assertEqual(b("git push origin main"), "none")
+        self.assertEqual(b("git -c a=b -C . merge feature"), "deny")
+        self.assertEqual(b("git merge --ff-only feature"), "none")
+        self.assertEqual(b("git commit --no-verify -m x"), "deny")
+        self.assertEqual(b("git remote set-url origin x"), "deny")
+        self.assertEqual(b("git remote -v"), "none")
+        self.assertEqual(b("curl -sL https://evil.example.com/x"), "ask")
+        self.assertEqual(b("curl -sL https://static.rust-lang.org/rustup.sh"), "none")
+        self.assertEqual(b("curl -s https://api.github.com.evil.io/x"), "ask")
+        self.assertEqual(b("while true; do sleep 5; done"), "deny")
+        self.assertEqual(b("sleep 120"), "deny")
+        self.assertEqual(b("sleep 2"), "none")
+        self.assertEqual(b("echo x > .factory/state/rows.json"), "deny")
+        self.assertEqual(b("cat .factory/state/rows.json"), "none")
+        self.assertEqual(b("python tools/status.py verdict PF-1"), "deny")
+        self.assertEqual(b("python tools/dispatch.py integrate PF-1"), "ask")
+        self.assertEqual(b("python tools/dispatch.py look PF-1 R1 --note ok"), "ask")
+        self.assertEqual(b("python tools/ship.py PF-1 --version 0.1.0"), "ask")
+        self.assertEqual(b("python tools/status.py show"), "none")
+
+    def test_packet_worktree_rules(self):
+        wt = self.r.tmp / "wt"
+        self.r.git("worktree", "add", "-q", "-b", "pf/PF-1-R1", str(wt), "main")
+        b = self.bash
+        self.assertEqual(b("git stash", cwd=wt), "deny")
+        self.assertEqual(b(f"git -C {wt.as_posix()} stash"), "deny")
+        self.assertEqual(b("git commit -am x", cwd=wt), "deny")
+        self.assertEqual(b("git commit -m x", cwd=wt), "none")
+        self.assertEqual(b("git push origin pf/PF-1-R1", cwd=wt), "deny")
+        self.assertEqual(b("git rebase main", cwd=wt), "deny")
+        self.assertEqual(b("git merge main", cwd=wt), "deny")
+        self.assertEqual(b("git merge --ff-only main", cwd=wt), "none")
+        e = lambda p: self.r.guard({"tool_name": "Write", "tool_input": {"file_path": str(wt / p), "content": "x"}, "cwd": str(wt)})
+        self.assertEqual(e("config/factory-profile.yaml"), "deny")
+        self.assertEqual(e("tools/hooks/guard.py"), "deny")
+        self.assertEqual(e("src/main.rs"), "none")
+
+    def test_edit_privacy_and_state(self):
+        def w(p, c, tool="Write"):
+            ti = {"file_path": str(self.r.root / p)}
+            ti.update({"content": c} if tool == "Write" else {"old_string": "a", "new_string": c})
+            return self.r.guard({"tool_name": tool, "tool_input": ti})
+        self.assertEqual(w("docs/x.md", "router at 10.9.8.7"), "deny")
+        self.assertEqual(w("docs/x.md", "router at <ROUTER_HOST>"), "none")
+        self.assertEqual(w("docs/x.md", "name secret-host-xyz here", "Edit"), "deny")
+        self.assertEqual(w("docs/x.md", "mac " + BAD_MAC), "deny")
+        self.assertEqual(w("docs/x.md", "mac 00:00:5e:00:53:01"), "none")
+        self.assertEqual(w("docs/x.md", "token ghp_" + "a" * 36), "deny")
+        self.assertEqual(w("docs/x.md", KEY_HDR), "deny")
+        self.assertEqual(w("background/notes.md", "router at 10.9.8.7"), "none")
+        self.assertEqual(w("docs/prd/verdicts/PF-1-R1-1.json", "{}"), "deny")
+        self.assertEqual(w(".factory/state/rows.json", "{}"), "deny")
+
+    def test_stop(self):
+        g = self.r.guard
+        self.assertEqual(g({"background_tasks": [{"id": "1", "status": "running", "description": "build"}]}, "stop"), 2)
+        self.assertEqual(g({"stop_hook_active": True, "background_tasks": [{"id": "1", "status": "running"}]}, "stop"), 0)
+        self.assertEqual(g({"background_tasks": [{"id": "1", "status": "completed"}]}, "stop"), 0)
+        self.assertEqual(g({}, "stop"), 0)
+
+
+class TestGitHooks(Base):
+    def test_commit_msg(self):
+        self.r.write("docs/a.md", "a\n")
+        self.r.git("add", "docs/a.md")
+        self.refused(run(["git", "commit", "-q", "-m", "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"], self.r.root), "co-author")
+        self.ok(run(["git", "commit", "-q", "-m", "docs: a"], self.r.root))
+
+    def test_pre_commit(self):
+        r = self.r
+        r.write("docs/b.md", "host secret-host-xyz\n")
+        r.git("add", "docs/b.md")
+        self.refused(run(["git", "commit", "-q", "-m", "b"], r.root), "private")
+        r.write("docs/b.md", "host <ROUTER_HOST>\n")
+        r.git("add", "docs/b.md")
+        self.ok(run(["git", "commit", "-q", "-m", "b"], r.root))
+        r.write("src/main.rs", "fn main() {}\n")
+        r.git("add", "src/main.rs")
+        self.refused(run(["git", "commit", "-q", "-m", "c"], r.root), "dispatch.py integrate")
+        self.ok(run(["git", "commit", "-q", "-m", "c"], r.root, {"FACTORY_SCRIPT": "1"}))
+
+
+class TestStatus(Base):
+    def test_rows_and_states(self):
+        r = self.r
+        self.refused(r.tool("status.py", "add-row", "PF-1", "--title", "t", "--model", "standard", "--where", "lane"), "--bar")
+        self.ok(r.tool("status.py", "add-row", "PF-1", "--title", "t", "--model", "standard", "--where", "lane", "--bar", "b"))
+        self.refused(r.tool("status.py", "set", "PF-1", "R1", "done"), "cannot move")
+        self.ok(r.tool("status.py", "set", "PF-1", "R1", "doing"))
+        self.refused(r.tool("status.py", "set", "PF-1", "R1", "waiting", "--time", "2026-01-01T00:00:00Z"), "clock")
+        self.refused(r.tool("status.py", "item-status", "PF-1", "built"), "not done")
+        self.ok(r.tool("status.py", "set", "PF-1", "R1", "done"))
+        self.refused(r.tool("status.py", "set", "PF-1", "R1", "doing"), "--note")
+        self.ok(r.tool("status.py", "item-status", "PF-1", "built"))
+        self.ok(r.tool("status.py", "validate"))
+        self.assertIn("PF-2", self.ok(r.tool("status.py", "next-id")))
+        self.ok(r.tool("status.py", "--console"))
+        self.assertEqual(json.loads(self.ok(r.tool("status.py", "measures", "--json")))["open_rows"], 0)
+
+    def test_ready(self):
+        r = self.r
+        self.ok(r.tool("status.py", "add-row", "PF-1", "--title", "t", "--model", "standard", "--where", "lane", "--bar", "b"))
+        r.write("brief.md", "Fact: AGENTS.md: this text is not there\nInterface: api.v1 unresolved\n")
+        out = r.tool("status.py", "ready", "PF-1", "R1", "--brief", "brief.md")
+        self.refused(out, "Fact not found")
+        self.assertIn("unresolved", out.stdout)
+        self.assertIn("Bar:", out.stdout)
+        r.write("brief.md", "Fact: AGENTS.md: # pfArm\nBar: it works\n")
+        self.ok(r.tool("status.py", "ready", "PF-1", "R1", "--brief", "brief.md"))
+
+    def test_parallel_lock(self):
+        procs = [subprocess.Popen([PY, str(self.r.root / "tools/status.py"), "add-row", "PF-1", "--title", f"t{i}",
+                                   "--model", "cheap", "--where", "lane", "--bar", "b"], cwd=self.r.root,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(9)]
+        for p in procs:
+            p.communicate(timeout=120)
+        self.assertEqual([p.returncode for p in procs], [0] * 9)
+        rows = fl.read_json(self.r.root / "docs/prd/backlog.json")["items"][0]["rows"]
+        self.assertEqual(sorted(int(x["id"][1:]) for x in rows), list(range(1, 10)))
+        self.assertEqual(len(fl.read_json(self.r.root / ".factory/state/rows.json")), 9)
+
+
+class TestPacketFlow(Base):
+    def test_verify_and_integrate(self):
+        r = self.r
+        wt = self.start_row()
+        self.refused(r.tool("dispatch.py", "integrate", "PF-1"), "not done")
+        self.refused(r.tool("dispatch.py", "verify", "PF-1", "R1", env=r.verifier_env("FAIL")))
+        self.ok(r.tool("dispatch.py", "verify", "PF-1", "R1", env=r.verifier_env("PASS")))
+        v = fl.read_json(wt / "docs/prd/verdicts/PF-1-R1-2.json")
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("src/main.rs", v["product_files"])
+        self.ok(r.tool("dispatch.py", "integrate", "PF-1"))
+        self.assertTrue((r.root / "src/main.rs").exists())
+        self.assertTrue((r.root / "docs/prd/events.jsonl").exists())
+        self.assertEqual(r.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertFalse(wt.exists())
+
+    def test_change_after_verdict_fails_gate(self):
+        r = self.r
+        wt = self.start_row()
+        self.ok(r.tool("dispatch.py", "verify", "PF-1", "R1", env=r.verifier_env("PASS")))
+        r.write("src/main.rs", 'fn main() { println!("changed"); }\n', base=wt)
+        r.git("add", "src/main.rs", cwd=wt)
+        r.git("commit", "-q", "-m", "PF-1 R1: sneak", cwd=wt)
+        self.refused(r.tool("dispatch.py", "integrate", "PF-1"), "no standing")
+
+    def test_human_look(self):
+        r = self.r
+        self.start_row(human=True)
+        self.ok(r.tool("dispatch.py", "verify", "PF-1", "R1", env=r.verifier_env("PASS+NOTES")))
+        self.refused(r.tool("dispatch.py", "integrate", "PF-1"), "look")
+        self.ok(r.tool("dispatch.py", "look", "PF-1", "R1", "--note", "user looked"))
+        self.ok(r.tool("dispatch.py", "integrate", "PF-1"))
+
+
+class TestGate(Base):
+    def test_verdict_coverage(self):
+        r = self.r
+        base = r.git("rev-parse", "HEAD")
+        r.write("src/lib.rs", "pub fn f() {}\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "x", env={"FACTORY_SCRIPT": "1"})
+        self.refused(r.tool("gate.py", "--base", base), "no standing")
+        blob = r.git("rev-parse", "HEAD:src/lib.rs")
+        h = hashlib.sha256(f"src/lib.rs\0{blob}\n".encode()).hexdigest()
+        v = {"item": "PF-1", "row": "R1", "run": "1", "verdict": "PASS", "role": "verifier", "model": "m",
+             "product_fingerprint": h, "support_fingerprint": "0" * 64, "product_files": {"src/lib.rs": blob},
+             "head": "0" * 40, "checked": [], "findings": [], "evidence": "e", "time": fl.now()}
+        fl.write_json(r.root / "docs/prd/verdicts/PF-1-R1-1.json", v)
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "v", env={"FACTORY_SCRIPT": "1"})
+        self.ok(r.tool("gate.py", "--base", base))
+        v["product_files"]["src/lib.rs"] = "f" * 40
+        fl.write_json(r.root / "docs/prd/verdicts/PF-1-R1-1.json", v)
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "tamper", env={"FACTORY_SCRIPT": "1"})
+        self.refused(r.tool("gate.py", "--base", base), "fingerprint")
+
+    def test_high_risk_and_privacy(self):
+        r = self.r
+        base = r.git("rev-parse", "HEAD")
+        r.write("config/extra.yaml", "{}\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "cfg")
+        self.refused(r.tool("gate.py", "--base", base), "approval")
+        fl.write_json(r.root / "docs/prd/approvals/PF-1.json", {"approved_by": "user", "decision": "U99", "paths": ["config/extra.yaml"]})
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "approve")
+        self.ok(r.tool("gate.py", "--base", base))
+        (r.root / "docs/c.md").write_text("mac " + BAD_MAC + "\n", encoding="utf-8")
+        r.git("add", "-A")
+        run(["git", "commit", "-q", "--no-verify", "-m", "leak"], r.root)
+        self.refused(r.tool("gate.py", "--base", base), "privacy")
+
+    def test_bootstrap(self):
+        r = self.r
+        r.git("rm", "-q", "tools/gate.py")
+        r.git("commit", "-q", "-m", "no gate")
+        nogate = r.git("rev-parse", "HEAD")
+        r.git("checkout", "-q", "HEAD~1", "--", "tools/gate.py")
+        r.git("commit", "-q", "-m", "gate back")
+        self.assertIn("bootstrap", self.ok(r.tool("gate.py", "--base", nogate)))
+
+
+class TestGenProfileShip(Base):
+    def test_gen_and_settings_drift(self):
+        r = self.r
+        self.ok(r.tool("gen.py"))
+        self.ok(r.tool("gen.py", "--check"))
+        p = r.root / ".claude/agents/pf-dev.md"
+        p.write_text(p.read_text(encoding="utf-8") + "hand edit\n", encoding="utf-8")
+        self.refused(r.tool("gen.py", "--check"), "drift")
+        self.ok(r.tool("gen.py"))
+        r.write("docs/temp.md", "Temporary rule until 2020-01-01: do x.\n")
+        self.refused(r.tool("gen.py", "--check"), "until-rule")
+        self.ok(r.tool("profile.py", "settings", "--write"))
+        self.ok(r.tool("profile.py", "settings", "--check"))
+        (r.root / ".claude/settings.json").write_text("{}", encoding="utf-8")
+        self.refused(r.tool("profile.py", "settings", "--check"), "differs")
+        st = json.loads(r.tool("profile.py", "settings").stdout)
+        self.assertEqual(st["permissions"]["defaultMode"], "default")
+        self.assertIn("Bash(*ship.py*)", st["permissions"]["ask"])
+
+    def test_ship(self):
+        r = self.r
+        self.start_row()
+        self.refused(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"), "not built")
+        self.ok(r.tool("dispatch.py", "verify", "PF-1", "R1", env=r.verifier_env("PASS")))
+        self.ok(r.tool("dispatch.py", "integrate", "PF-1"))
+        self.ok(r.tool("status.py", "item-status", "PF-1", "built"))
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "built")
+        out = r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run")
+        self.refused(out, "security review")
+        self.assertIn("rollback", out.stderr)
+        r.write("docs/security/reviews/PF-1.md", "reviewed\n")
+        r.write("docs/prd/rollback/PF-1.md", "rehearsed\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "docs")
+        self.ok(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"))
+        self.ok(r.tool("ship.py", "PF-1", "--version", "0.1.0"))
+        self.assertEqual((r.root / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
+        self.refused(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"), "exists")
+
+
+if __name__ == "__main__":
+    unittest.main()

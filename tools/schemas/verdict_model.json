@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "verdict_model",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "checked",
+    "findings"
+  ],
+  "properties": {
+    "verdict": {
+      "enum": [
+        "PASS",
+        "PASS+NOTES",
+        "FAIL"
+      ]
+    },
+    "checked": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bar",
+          "result",
+          "evidence"
+        ],
+        "properties": {
+          "bar": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "met",
+              "not met",
+              "human_look"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "text"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "blocker",
+              "note"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cause": {
+      "type": "string",
+      "enum": [
+        "brief-gap",
+        "bar-gap",
+        "data-fact-missing",
+        "scope-too-wide",
+        "cross-cutting-design",
+        "test-harness",
+        "tooling",
+        "environment",
+        "lead-process",
+        "agent-definition"
+      ]
+    }
+  }
+}

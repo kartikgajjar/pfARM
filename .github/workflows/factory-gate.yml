@@ -1,0 +1,44 @@
+name: factory-gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  factory-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Git identity for the self-tests
+        run: |
+          git config --global user.name "factory-ci"
+          git config --global user.email "factory-ci@users.noreply.github.com"
+      - name: Factory self-tests
+        run: python3 -m unittest discover -s tools/tests -v
+      - name: Generated files are in sync
+        run: python3 tools/gen.py --check && python3 tools/profile.py settings --check
+      - name: Gate (judged with the default branch's copy)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then BASE="$PR_BASE"; else BASE="$BEFORE"; fi
+          if ! git cat-file -e "$BASE" 2>/dev/null; then BASE="$(git rev-list --max-parents=0 HEAD | tail -n 1)"; fi
+          JUDGE="$RUNNER_TEMP/judge"
+          mkdir -p "$JUDGE"
+          if git cat-file -e "$BASE:tools/gate.py" 2>/dev/null; then
+            git archive "$BASE" tools config | tar -x -C "$JUDGE"
+          else
+            echo "bootstrap: base has no gate, using this tree's copy"
+            cp -r tools config "$JUDGE/"
+          fi
+          python3 "$JUDGE/tools/gate.py" --base "$BASE" --head HEAD --config "$JUDGE/config"

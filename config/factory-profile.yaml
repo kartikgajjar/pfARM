@@ -1,0 +1,44 @@
+# pfArm factory profile. JSON-style YAML: full-line # comments, the rest is JSON.
+# Edited only by the lead in the main tree; packets may not change it (guard).
+{
+  "project": "pfArm",
+  "prefix": "pf",
+  "default_branch": "main",
+  "factory_branch": "factory-install",
+  "packet_branch": "pf/{item}-{row}",
+  "facts": {
+    "lifetime": {"value": "kept", "decision": "U5"},
+    "exposure": {"value": "public", "decision": "U6"},
+    "data": {"value": "personal", "decision": "U7"},
+    "transactions": {"value": "money, auth or customer-facing writes", "decision": "U8"},
+    "availability": {"value": "always on", "decision": "U9"},
+    "regulation": {"value": "none", "decision": "U10"}
+  },
+  "autonomy": {"ceiling": "A1", "earned": "A0", "blocking_gate": false, "decision": "U11"},
+  "models": {"strong": "claude-opus-5-5", "standard": "claude-sonnet-5-5", "cheap": "claude-haiku-5-5", "decision": "U13"},
+  "agents": {"pf-dev": "standard", "pf-runner": "cheap", "pf-verifier": "strong", "pf-lead": "strong"},
+  "max_parallel": 3,
+  "budgets": {"agents_md_bytes": 24000, "check_minutes": 10, "stale_days": 7, "suite_minutes": null},
+  "approved_hosts": ["crates.io", "static.crates.io", "index.crates.io", "static.rust-lang.org", "docs.rs",
+                     "github.com", "api.github.com", "raw.githubusercontent.com", "deb.debian.org"],
+  "automated_pushers": [],
+  "excluded_globs": ["docs/prd/verdicts/**", "docs/prd/events.jsonl", "docs/prd/backlog.json",
+                     "docs/prd/approvals/**", "docs/factory/**", "CHANGELOG.md", "VERSION"],
+  "support_globs": ["tools/**", ".claude/**", ".github/**", "config/**", "docs/**", "lab/**",
+                    "AGENTS.md", "CLAUDE.md", "README.md", "NOTICE", "LICENSE", ".gitignore", ".gitattributes"],
+  "proof": {
+    "commands": [["cargo", "fmt", "--all", "--check"], ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"],
+                 ["cargo", "test", "--all"]],
+    "needs": "Cargo.toml"
+  },
+  "verify_surface": {"kind": "docker-lab", "decision": "U14", "compose": "lab/compose.yaml", "human_look": ["web pages"]},
+  "ci_verifier": {"enabled": false, "decision": "U17"},
+  "extensions": {
+    "X1": "more than 8 open rows, or two replans in a release",
+    "X2": "a third of packets are fully specified edits",
+    "X3": "the user asks",
+    "X4": "first release v0.1.0",
+    "X5": "first reader-facing doc set",
+    "X6": "second ship, or a lesson seen twice"
+  }
+}

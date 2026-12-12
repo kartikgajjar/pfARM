@@ -1,0 +1,10 @@
+# Risk paths. A change to a "risk" path needs the verifier (always, at T3).
+# A change to a "high_risk" path also needs an approval record docs/prd/approvals/<item>.json from the user.
+{
+  "risk": ["**/auth/**", "**/auth*.rs", "**/session*.rs", "**/firewall/**", "**/nft*", "**/dhcp/**", "**/dns/**",
+           "Cargo.toml", "Cargo.lock", "**/Cargo.toml", "deny.toml", "lab/**"],
+  "high_risk": [".github/workflows/**", "tools/gate.py", "tools/hooks/**", "tools/githooks/**", "config/**",
+                ".claude/settings.json", "**/auth/**", "**/firewall/**", "deny.toml"],
+  "protected_in_packet": ["config/**", "tools/**", ".claude/**", ".github/**", "AGENTS.md", "CLAUDE.md",
+                          "docs/DECISIONS.md", "docs/prd/backlog.json", "docs/prd/verdicts/**", "docs/prd/approvals/**"]
+}

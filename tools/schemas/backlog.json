@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "backlog",
+  "type": "object",
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "rows"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^PF-[1-9][0-9]*$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 3
+          },
+          "status": {
+            "enum": [
+              "decided",
+              "in work",
+              "built",
+              "shipped"
+            ]
+          },
+          "created": {
+            "type": "string",
+            "format": "date"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "model",
+                "where",
+                "bar"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^R[1-9][0-9]*$"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "model": {
+                  "enum": [
+                    "strong",
+                    "standard",
+                    "cheap"
+                  ]
+                },
+                "where": {
+                  "enum": [
+                    "lane",
+                    "shared-rebuild",
+                    "review-build"
+                  ]
+                },
+                "bar": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "human_look": {
+                  "type": "boolean"
+                },
+                "brief": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

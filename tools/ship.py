@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""pfArm factory ship: release a built item.  (On the ask list: the user confirms every ship.)
+
+  ship.py ITEM --version X.Y.Z [--dry-run]
+
+Refuses when: the main tree is not on the default branch or is dirty; the item is not built; a packet worktree or
+branch of the item is left over; a row has no standing PASS verdict; feedback is untriaged
+(docs/prd/feedback/*.json with "triaged": false); the version tag already exists locally or on the remote;
+the security review (docs/security/reviews/ITEM.md), the threat model entry (docs/security/THREAT-MODEL.md
+naming ITEM), the rollback rehearsal (docs/prd/rollback/ITEM.md) or a passing cargo audit and cargo deny result
+is missing. Lists passed 'until' rules. Writes VERSION and CHANGELOG.md, marks the item shipped, commits, tags.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import factory_lib as fl  # noqa: E402
+import gen  # noqa: E402
+import status as stmod  # noqa: E402
+
+ENV = {"FACTORY_SCRIPT": "1"}
+
+
+def problems(ctx, st, it, version) -> list[str]:
+    root, P = ctx.root, []
+    if fl.current_branch(root) != ctx.default:
+        P.append(f"main tree is not on {ctx.default}")
+    if fl.git("status", "--porcelain", "--untracked-files=no", cwd=root):
+        P.append("main tree has uncommitted changes")
+    if it["status"] != "built":
+        P.append(f"{it['id']} is {it['status']}, not built")
+    left = [b for b in fl.git("branch", "--list", f"pf/{it['id']}-*", "--format=%(refname:short)", cwd=root).split("\n") if b]
+    if left:
+        P.append(f"leftover packet branches: {', '.join(left)}")
+    vd = root / "docs/prd/verdicts"
+    for r in it["rows"]:
+        vs = [fl.read_json(p) for p in vd.glob(f"{it['id']}-{r['id']}-*.json")] if vd.exists() else []
+        last = max(vs, key=lambda v: int(v["run"]), default=None)
+        if not last or last["verdict"] == "FAIL":
+            P.append(f"{it['id']} {r['id']} has no standing PASS verdict")
+        elif any(fl.blob_id("HEAD", f, root) != b for f, b in last["product_files"].items()
+                 if fl.blob_id("HEAD", f, root) != "deleted"):
+            P.append(f"{it['id']} {r['id']}: files changed after the verdict (re-verify)")
+    fb = root / "docs/prd/feedback"
+    for p in sorted(fb.glob("*.json")) if fb.exists() else []:
+        if not fl.read_json(p).get("triaged"):
+            P.append(f"untriaged feedback {p.name}")
+    tag = f"v{version}"
+    if fl.git_ok("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", cwd=root):
+        P.append(f"tag {tag} exists")
+    if fl.has_remote(root) and fl.git("ls-remote", "--tags", "origin", tag, cwd=root, check=False):
+        P.append(f"tag {tag} exists on the remote")
+    if not (root / f"docs/security/reviews/{it['id']}.md").exists():
+        P.append(f"no security review docs/security/reviews/{it['id']}.md")
+    tm = root / "docs/security/THREAT-MODEL.md"
+    if not tm.exists() or it["id"] not in fl.read_text(tm):
+        P.append(f"the threat model does not cover {it['id']}")
+    if not (root / f"docs/prd/rollback/{it['id']}.md").exists():
+        P.append(f"no rollback rehearsal docs/prd/rollback/{it['id']}.md")
+    if (root / "Cargo.toml").exists():
+        for c in (["cargo", "audit"], ["cargo", "deny", "check"]):
+            try:
+                r = subprocess.run(c, cwd=root, capture_output=True, text=True, timeout=600)
+                fl.write_text(ctx.evidence / f"{it['id']}-ship" / f"{c[1]}.txt", r.stdout + r.stderr)
+                if r.returncode:
+                    P.append(f"{' '.join(c)} failed")
+            except FileNotFoundError:
+                P.append(f"{' '.join(c)} is not installed")
+    return P
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="ship.py")
+    ap.add_argument("item")
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", a.version):
+        fl.refuse("version must be X.Y.Z")
+    ctx = fl.Ctx()
+    st = stmod.Store(ctx)
+    b = st.backlog()
+    it = stmod.find_item(b, a.item)
+    passed = [r for r in gen.until_rules(ctx.root) if r["passed"]]
+    for r in passed:
+        print(f"note: until-rule passed {r['until']} {r['file']}:{r['line']}")
+    P = problems(ctx, st, it, a.version)
+    if P:
+        fl.refuse("cannot ship:\n  " + "\n  ".join(P))
+    if a.dry_run:
+        print(f"{a.item} can ship as v{a.version}")
+        return 0
+    root = ctx.root
+    fl.write_text(root / "VERSION", a.version + "\n")
+    cl = root / "CHANGELOG.md"
+    old = fl.read_text(cl) if cl.exists() else "# Changelog\n"
+    head, _, rest = old.partition("\n")
+    rows = "\n".join(f"- {r['title']}" for r in it["rows"])
+    entry = f"\n## v{a.version} ({fl.now()[:10]})\n\n{it['id']}: {it['title']}\n\n{rows}\n"
+    fl.write_text(cl, head + "\n" + entry + rest)
+    it["status"] = "shipped"
+    st.save_backlog(b)
+    st.event(a.item, "item-status", **{"from": "built", "to": "shipped"}, note=f"v{a.version}")
+    fl.git("add", "--", "VERSION", "CHANGELOG.md", "docs/prd/backlog.json", cwd=root)
+    fl.git("commit", "-q", "-m", f"Release v{a.version}: {a.item} {it['title']}", cwd=root, env=ENV)
+    fl.git("tag", "-a", f"v{a.version}", "-m", f"pfArm v{a.version}", cwd=root)
+    if fl.has_remote(root):
+        fl.git("push", "-q", "origin", ctx.default, f"v{a.version}", cwd=root)
+    print(f"shipped {a.item} as v{a.version}")
+    return 0
+
+
+if __name__ == "__main__":
+    fl.run_main(main)

@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "verdict",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "item",
+    "row",
+    "run",
+    "verdict",
+    "role",
+    "model",
+    "product_fingerprint",
+    "support_fingerprint",
+    "head",
+    "checked",
+    "findings",
+    "evidence",
+    "time",
+    "product_files"
+  ],
+  "properties": {
+    "item": {
+      "type": "string",
+      "pattern": "^PF-[1-9][0-9]*$"
+    },
+    "row": {
+      "type": "string",
+      "pattern": "^R[1-9][0-9]*$"
+    },
+    "run": {
+      "type": "string",
+      "minLength": 1
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "PASS+NOTES",
+        "FAIL"
+      ]
+    },
+    "role": {
+      "enum": [
+        "author",
+        "verifier"
+      ]
+    },
+    "model": {
+      "type": "string"
+    },
+    "product_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "support_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "checked": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "bar",
+          "result",
+          "evidence"
+        ],
+        "properties": {
+          "bar": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "met",
+              "not met",
+              "human_look"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "severity",
+          "text"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "blocker",
+              "note"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "string"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "cause": {
+      "enum": [
+        "brief-gap",
+        "bar-gap",
+        "data-fact-missing",
+        "scope-too-wide",
+        "cross-cutting-design",
+        "test-harness",
+        "tooling",
+        "environment",
+        "lead-process",
+        "agent-definition"
+      ]
+    },
+    "product_files": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}
