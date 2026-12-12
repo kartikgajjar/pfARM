@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.0 (2026-12-12)
+
+PF-1: Read-only router console (first milestone) (#3)
+
+- Workspace, HTTPS server, login, empty pages
+- Health page
+- Read-only helper and the Rules page
+- Devices page
+- Traffic page
+- Certificate that iPhones accept
+- Version on every page
+- Version 0.3.0
+- Helper socket: no window between bind and mode or group
+- Server: request time limit and per-address connection limit
+
 ## v0.2.0 (2026-12-12)
 
 PF-2: Rust traffic classifier (clean-room, inspired by nDPI-class libraries)

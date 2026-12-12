@@ -3,7 +3,7 @@
     {
       "id": "PF-1",
       "title": "Read-only router console (first milestone) (#3)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-11",
       "goal": "A read-only web console for a Debian + nftables + Pi-hole router on arm64: Rules in force in plain words, Devices on the network, Traffic per device and per app, router Health. Behind a login, reachable from the LAN only.",
       "out_of_scope": [
