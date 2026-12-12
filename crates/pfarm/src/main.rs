@@ -2,6 +2,7 @@
 
 mod config;
 mod cred;
+mod devices;
 mod health;
 mod helper_client;
 mod rules;

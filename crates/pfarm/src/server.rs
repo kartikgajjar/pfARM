@@ -27,7 +27,10 @@ pub fn run(config: &Config) -> Result<(), String> {
     }
     let identity = crate::tls::load_or_create(&config.state_dir, &names)?;
     let tls = crate::tls::server_config(&identity)?;
-    let state = AppState::new(hash);
+    let state = AppState::new(hash).with_devices(crate::devices::DevicesState::new(
+        config.leases_file.clone(),
+        config.query_log.clone(),
+    ));
     state.set_helper_socket(&config.helper_socket);
     let app = web::router(state);
 

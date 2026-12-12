@@ -2,5 +2,17 @@
 {% block title %}Devices{% endblock %}
 {% block content %}
 <h1>Devices</h1>
-<p>Nothing to show yet.</p>
+{% for note in notes %}<p class="error">{{ note }}</p>
+{% endfor %}
+{% if rows.is_empty() %}
+<p>No devices found.</p>
+{% else %}
+<table>
+<thead><tr><th>Name</th><th>IP</th><th>MAC</th><th>Status</th><th>Lease expiry</th><th>DNS queries</th><th>Blocked</th></tr></thead>
+<tbody>
+{% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.ip }}</td><td>{{ r.mac }}</td><td>{{ r.status }}</td><td>{{ r.lease }}</td><td>{{ r.queries }}</td><td>{{ r.blocked }}</td></tr>
+{% endfor %}</tbody>
+</table>
+<p>DNS counts are since the console started.</p>
+{% endif %}
 {% endblock %}

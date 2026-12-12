@@ -14,6 +14,10 @@ pub struct Config {
     pub state_dir: PathBuf,
     /// File holding the Argon2id PHC string of the admin password.
     pub hash_file: PathBuf,
+    /// dnsmasq lease file (Pi-hole DHCP) for the Devices page.
+    pub leases_file: PathBuf,
+    /// Pi-hole query log for the per-device DNS counts.
+    pub query_log: PathBuf,
     /// Unix socket of pfarm-helper.
     pub helper_socket: PathBuf,
 }
@@ -24,6 +28,8 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8443)),
             state_dir: PathBuf::from("/var/lib/pfarm"),
             hash_file: PathBuf::from(DEFAULT_HASH_FILE),
+            leases_file: PathBuf::from(crate::devices::DEFAULT_LEASES_FILE),
+            query_log: PathBuf::from(crate::devices::DEFAULT_QUERY_LOG),
             helper_socket: PathBuf::from(crate::rules::DEFAULT_HELPER_SOCKET),
         }
     }
@@ -54,6 +60,11 @@ mod tests {
         assert_eq!(c.state_dir, PathBuf::from("/var/lib/pfarm"));
         assert_eq!(c.hash_file, PathBuf::from("/etc/pfarm/admin.hash"));
         assert_eq!(c, Config::default());
+        assert_eq!(c.leases_file, PathBuf::from("/etc/pihole/dhcp.leases"));
+        assert_eq!(c.query_log, PathBuf::from("/var/log/pihole/pihole.log"));
+        let c = Config::parse("leases_file = \"/tmp/l\"\nquery_log = \"/tmp/q\"").unwrap();
+        assert_eq!(c.leases_file, PathBuf::from("/tmp/l"));
+        assert_eq!(c.query_log, PathBuf::from("/tmp/q"));
     }
 
     #[test]

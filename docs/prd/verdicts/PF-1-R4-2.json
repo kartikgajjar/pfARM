@@ -1,0 +1,84 @@
+{
+  "item": "PF-1",
+  "row": "R4",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "7ccfdbce8e4eb8e9a14397f0d96b8f1ae602aa7c75ae555418669534bee6592c",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/config.rs": "ce9f4c5fd0d006693c69aa07f04edf87af455a21",
+    "crates/pfarm/src/devices.rs": "1b3a994f17583c81613fbefcb6f3d95fdce999c7",
+    "crates/pfarm/src/main.rs": "ed88b6463cc1d110f97f9b19dd6dfdb3ca7cc156",
+    "crates/pfarm/src/server.rs": "0cb6c4f10090712544676d1ff78169b92452ce34",
+    "crates/pfarm/src/web.rs": "d47e4568a2a9ff05ffef72fcc83a90ec7f73e810",
+    "crates/pfarm/templates/devices.html": "0d7a67c5e38e814517271d7a99f8d2759d5c5a99"
+  },
+  "head": "9cf1aa57e950b2371cade9bbed7776889db54d77",
+  "checked": [
+    {
+      "bar": "A pure parser reads the dnsmasq-format leases file (expiry epoch, MAC, IP, hostname, client id; \"*\" hostname means unknown) and a pure parser reads /proc/net/arp (IP, flags, MAC, device); tests use fixture text.",
+      "result": "met",
+      "evidence": "devices.rs parse_leases(&str) and parse_arp(&str) are pure. Tests leases_parse_with_unknown_hostname (\"*\" gives None; duid and garbage lines are skipped) and arp_parses_flags_and_skips_header run on the LEASES and ARP fixture constants (192.0.2.0/24, 00:00:5e:00:53:xx)."
+    },
+    {
+      "bar": "The leases path and query log path come from Config (defaults /etc/pihole/dhcp.leases and /var/log/pihole/pihole.log).",
+      "result": "met",
+      "evidence": "config.rs adds the leases_file and query_log fields with defaults from devices::DEFAULT_*. The config test asserts both defaults and an override. server.rs passes config.leases_file and config.query_log through AppState::with_devices."
+    },
+    {
+      "bar": "A device is online when its IP is in /proc/net/arp with flags 0x2 (complete); the page lists name, IP, MAC, online status and lease expiry, sorted by IP, and devices seen in ARP without a lease are listed too as \"no lease\".",
+      "result": "met",
+      "evidence": "ArpEntry::complete() checks flags & 0x2. merge() sorts by IpAddr and adds devices found only in ARP with lease None, which page() renders as \"no lease\". Tests: merge_sorts_and_marks_online_and_no_lease, page_lists_devices_from_files. The devices.html columns are Name, IP, MAC, Status and Lease expiry."
+    },
+    {
+      "bar": "DNS counts per client: the query log is read incrementally (remember the byte offset; start over when the file shrinks or is rotated), counting \"query[\" lines per client IP and lines with \"gravity blocked\" or \"blacklisted\"/\"denied\" as blocked; counts since the console started are shown per device; a test covers rotation and a fixture with queries and blocks.",
+      "result": "met",
+      "evidence": "LogCounter::advance keeps the byte offset and resets when len < offset or the inode changes. DevicesState::new starts at the log's current length. Tests: query_log_counts_queries_and_blocks (gravity blocked, exactly blacklisted, regex denied), query_log_restarts_on_shrink_and_rotation, query_log_is_read_incrementally_and_across_cuts, counting_starts_at_the_given_offset. The template shows Queries and Blocked plus a 'since the console started' line."
+    },
+    {
+      "bar": "Reading the query log never loads the whole file into memory: it reads in chunks of at most 64 KiB per request and at most 4 MiB per page view.",
+      "result": "met",
+      "evidence": "CHUNK = 64 KiB buffer and VIEW_BUDGET = 4 MiB in advance(). carry is bounded by MAX_LINE, recent by MAX_RECENT, counts by MAX_CLIENTS. Test reads_are_chunked_and_bounded_per_view (a spy reader checks every read <= 64 KiB and the total == 4 MiB, and the next view resumes) passed in both proofs, as did overlong_line_is_skipped_without_growing_memory."
+    },
+    {
+      "bar": "/devices has no <script; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop.",
+      "result": "met",
+      "evidence": "Proof: fmt exit 0, clippy exit 0, cargo test exit 0 (63 + 5 passed), linux_proof exit 0 (68 passed). web.rs:676 no_template_or_served_file_contains_script and page_without_files_shows_notes assert there is no <script."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/devices.rs",
+      "text": "dnsmasq IPv6 lease lines that follow the 'duid' line have the form 'expiry iaid ipv6 hostname duid'. They parse as a Lease whose mac is the numeric IAID. Validate the MAC field, or skip lines after 'duid'."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/devices.rs",
+      "text": "Lease drops the client id field. The Bar names it only as part of the format, so this is accepted."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/devices.rs",
+      "text": "If the query log is missing at startup, the counter has ident None. When the file appears, it is read from offset 0, so the counts include lines from before the console started. On rotation, lines left unread at the end of the old file are lost. Both are minor."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "AppState::with_devices does nothing, with no warning, if the Arc is already shared. AppState::new also stats the default Pi-hole log path. server.rs calls with_devices right after new(), so this is harmless today. Taking the paths as a constructor argument would be more robust."
+    },
+    {
+      "severity": "note",
+      "text": "Security: /devices checks has_session before reading anything (pages_need_a_session covers /devices), and the security_headers layer applies. Hostnames that DHCP clients control are rendered through askama .html templates, which escape by default (there is no askama.toml). The file reads run in spawn_blocking, and there are no shell or nft calls. Fixtures use documentation ranges only. The scope is limited to the row's files."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R4-2",
+  "time": "2026-12-11T22:26:20-08:00"
+}
