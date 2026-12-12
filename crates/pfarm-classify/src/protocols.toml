@@ -1,0 +1,67 @@
+# pfArm protocol list. One entry per protocol the engine can name: its category, the transports it
+# runs over and its usual server ports. The ports are used only to guess (a guess is always marked
+# as one); a dissector that reads the payload decides first. A dissector's name must have an
+# entry here (a test checks it). Adding a protocol: a module under src/dissect, one line in
+# dissect::DISSECTORS and an entry here.
+
+[[protocol]]
+name = "TLS"
+category = "web"
+transport = ["tcp"]
+ports = [443]
+
+[[protocol]]
+name = "QUIC"
+category = "web"
+transport = ["udp"]
+ports = [443]
+
+[[protocol]]
+name = "HTTP"
+category = "web"
+transport = ["tcp"]
+ports = [80, 8080]
+
+[[protocol]]
+name = "DNS"
+category = "dns"
+transport = ["udp", "tcp"]
+ports = [53]
+
+# TLS to port 853 (RFC 7858).
+[[protocol]]
+name = "DoT"
+category = "dns"
+transport = ["tcp"]
+ports = [853]
+
+# TLS or QUIC to a known DNS-over-HTTPS resolver (RFC 8484): by server name or address, no port.
+[[protocol]]
+name = "DoH"
+category = "dns"
+transport = ["tcp", "udp"]
+ports = []
+
+[[protocol]]
+name = "NTP"
+category = "system"
+transport = ["udp"]
+ports = [123]
+
+[[protocol]]
+name = "SSH"
+category = "remote access"
+transport = ["tcp"]
+ports = [22]
+
+[[protocol]]
+name = "WireGuard"
+category = "vpn"
+transport = ["udp"]
+ports = [51820]
+
+[[protocol]]
+name = "OpenVPN"
+category = "vpn"
+transport = ["udp", "tcp"]
+ports = [1194]

@@ -212,6 +212,17 @@ fn l4(proto: u8, sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
     h
 }
 
+/// A DNS query (RFC 1035 section 4.1) for the A record of `name` ("" is the root).
+pub fn dns_query(name: &str) -> Vec<u8> {
+    let mut m = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in name.split('.').filter(|l| !l.is_empty()) {
+        m.push(label.len() as u8);
+        m.extend_from_slice(label.as_bytes());
+    }
+    m.extend_from_slice(&[0, 0, 1, 0, 1]);
+    m
+}
+
 /// 2001:db8::<last>.
 pub fn v6(last: u16) -> [u8; 16] {
     let mut a = [0u8; 16];

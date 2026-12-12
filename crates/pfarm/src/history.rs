@@ -2,8 +2,9 @@
 //! category, WAN and LAN), per-device domain totals, and the hourly JSON lines file.
 //!
 //! Memory is bounded: at most `MAX_DEVICES` devices, `MAX_APPS` apps, `MAX_CATEGORIES`
-//! categories and `MAX_DOMAINS` (device, domain) pairs; the rest fold into "other". Time is
-//! always passed in (seconds since the epoch), so tests use an injected clock.
+//! categories, `MAX_PROTOCOLS` protocols and `MAX_DOMAINS` (device, domain) pairs; the rest
+//! fold into "other". Time is always passed in (seconds since the epoch), so tests use an
+//! injected clock.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -20,6 +21,8 @@ pub const MAX_DEVICES: usize = 64;
 pub const MAX_APPS: usize = 64;
 pub const MAX_CATEGORIES: usize = 32;
 pub const MAX_DOMAINS: usize = 2048;
+/// Protocols with their own ring (the engine knows fewer; the rest fold into "other").
+pub const MAX_PROTOCOLS: usize = 24;
 /// Devices remembered for names and the outside-DNS mark.
 pub const MAX_DEVICE_INFO: usize = 256;
 /// History files older than this many days are deleted.
@@ -238,6 +241,8 @@ pub struct Stats {
     /// Key: (app, category).
     pub apps: Series<(String, String)>,
     pub categories: Series<String>,
+    /// Bytes per protocol (from pfarm-classify's engine; "Unknown" when it has no answer).
+    pub protocols: Series<String>,
     pub wan: Ring,
     pub lan: Ring,
     pub domains: HashMap<(IpAddr, String), DomainEntry>,
@@ -250,6 +255,7 @@ impl Default for Stats {
             devices: Series::new(MAX_DEVICES),
             apps: Series::new(MAX_APPS),
             categories: Series::new(MAX_CATEGORIES),
+            protocols: Series::new(MAX_PROTOCOLS),
             wan: Ring::minutes(),
             lan: Ring::minutes(),
             domains: HashMap::new(),
@@ -297,6 +303,11 @@ impl Stats {
         entry.day.add(now, down, up);
     }
 
+    /// Counts one flow's growth under its protocol.
+    pub fn record_protocol(&mut self, now: u64, protocol: &str, down: u64, up: u64) {
+        self.protocols.add(&protocol.to_string(), now, down, up);
+    }
+
     fn info_mut(&mut self, ip: IpAddr) -> Option<&mut DeviceInfo> {
         if !self.info.contains_key(&ip) && self.info.len() >= MAX_DEVICE_INFO {
             return None;
@@ -333,6 +344,7 @@ impl Stats {
         self.devices.prune(now);
         self.apps.prune(now);
         self.categories.prune(now);
+        self.protocols.prune(now);
         self.domains.retain(|_, e| !e.day.idle(now, DAY));
         self.info
             .retain(|_, i| i.name.is_some() || i.outside_dns.is_some_and(|(t, _)| t + DAY > now));
@@ -603,6 +615,28 @@ mod tests {
             .all(|(d, _)| *d == OTHER_DEVICE || s.devices.contains(d)));
         let sum: u64 = s.domains.values().map(|e| total(e.sum(T0 + 60, DAY))).sum();
         assert_eq!(sum, 10_000 * 3 * 11);
+    }
+
+    #[test]
+    fn protocol_totals_are_bounded_and_fold_into_other() {
+        let mut s = Stats::default();
+        s.record_protocol(T0, "TLS", 100, 10);
+        s.record_protocol(T0 + 60, "TLS", 50, 5);
+        s.record_protocol(T0, "WireGuard", 7, 3);
+        for i in 0..1000 {
+            s.record_protocol(T0, &format!("p{i}"), 1, 0);
+        }
+        assert_eq!(s.protocols.len(), MAX_PROTOCOLS);
+        assert!(s.protocols.has_other());
+        let totals = s.protocols.totals(T0 + 60, DAY);
+        let tls = totals.iter().find(|(k, _)| *k == Some(&"TLS".to_string()));
+        assert_eq!(tls.map(|t| t.1), Some([150, 15]));
+        assert_eq!(totals[0], (None, [978, 0]));
+        let sum: u64 = totals.iter().map(|(_, t)| total(*t)).sum();
+        assert_eq!(sum, 165 + 10 + 1000);
+        s.prune(T0 + DAY + HOUR);
+        assert_eq!(s.protocols.len(), 0);
+        assert!(!s.protocols.has_other());
     }
 
     #[test]
