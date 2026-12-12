@@ -52,7 +52,7 @@ Boundaries and non-goals: `docs/ARCHITECTURE.md`; invariants: `docs/INVARIANTS.m
 merged, released or deployed (`docs/SDLC.md`, Done means), never a lower level as "done".
 
 CI: `ci` (fmt, clippy, tests on Linux, cargo-deny, aarch64 cross-build, arm64 smoke test) and `factory-gate`.
-Workflows are high-risk paths: actions pinned by commit SHA, least-privilege `permissions`, no checkout in a
+Workflows are high-risk paths: actions pinned by commit SHA, least-privilege `permissions`, no
 `pull_request_target` workflow (self-tested). A release is `ship.py` pushing the tag; `release.yml` builds,
 attests and publishes the assets. Never create, move or delete a release tag by hand. Repository settings are in
 `tools/repo_settings.py`: an agent runs the comparison only, the user applies. An agent never approves or merges

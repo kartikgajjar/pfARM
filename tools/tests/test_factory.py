@@ -607,8 +607,8 @@ class LifecycleTest(unittest.TestCase):
                 if ref.startswith("./"):
                     continue
                 self.assertRegex(ref, r"@[0-9a-f]{40}$", f"{p.name}: {ref} is not pinned to a commit")
-            if "pull_request_target" in text:
-                self.assertNotIn("actions/checkout", text, f"{p.name}: pull_request_target must not check out code")
+            # no privileged pull request trigger: GitHub blocks it on public repositories, and so do we
+            self.assertNotRegex(text, r"(?m)^\s*pull_request_target\s*:", f"{p.name}: uses pull_request_target")
             # the write-all token is never asked for
             self.assertNotIn("write-all", text)
         # labels used by issue forms and the labeler exist in the settings (or are GitHub defaults)

@@ -13,7 +13,7 @@ mail, a pull request waits in the list. Nothing closes issues for being old, and
 |---|---|---|---|---|---|
 | `ci` (fmt, clippy, tests, cargo-deny, arm64 build and smoke test, run summary) | pull request, push to `main`, Mondays, manual | the `ci-failure` issue (report job, `main` only) | 30 min a job | the pull request cannot merge; on `main` the issue opens. Re-run the failed jobs or fix forward | yes (required check) |
 | `factory-gate` (self-tests, drift, privacy, verdicts, approvals) | pull request, push to `main` | nothing | 30 min | the pull request cannot merge. See Pull requests | yes (required check) |
-| `pr-labels` (`area:` labels, `restricted`, `documentation` from the changed files) | pull request (runs no code from it) | labels on pull requests | 5 min | labels are missing; set them by hand or re-run | no |
+| `pr-labels` (`area:` labels, `restricted`, `documentation` from the changed files) | pull request from a branch of this repository (runs no code from it); skipped for forks and Dependabot, whose token is read-only | labels on pull requests | 5 min | labels are missing; set them by hand or re-run | no |
 | `release` (check the tag, build, attest, publish, verify, comment on the released issues) | `tools/ship.py` pushes a tag; manual at a tag | the GitHub release and its attestation (publish job); comments (announce job) | 15 min a job | see Recovery | for a release |
 | Dependabot | monthly; at once for security updates | its own branches and pull requests | GitHub's | nothing is proposed; look at Insights, Dependency graph | no |
 | CodeQL default setup, secret scanning, push protection | pushes, pull requests, weekly | security alerts | GitHub's | alerts stop arriving; Settings, Code security | no |
@@ -62,7 +62,9 @@ you merge your own pull requests without an approval (none is required, so nothi
 merges or approves its own.
 
 Never push to a contributor's branch without asking. Workflows on pull requests from forks get a read-only token
-and no secrets; `pr-labels` is the only `pull_request_target` workflow and it runs no code from the pull request.
+and no secrets. No workflow uses `pull_request_target` (GitHub blocks it on public repositories by default and
+this repository keeps that default), so a pull request from a fork gets its labels from you at review: the class
+follows the changed files (table above), and the gate checks restricted paths whatever the labels say.
 
 ## Dependency updates
 

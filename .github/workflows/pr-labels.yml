@@ -1,15 +1,19 @@
-# Labels pull requests by the paths they change (.github/labeler.yml). pull_request_target gives a token that can
-# label pull requests from forks; this workflow therefore never checks out or runs code from the pull request.
+# Labels pull requests by the paths they change (.github/labeler.yml). It runs no code from the pull request.
+# Trigger: plain pull_request. GitHub blocks the privileged variant of this event on public repositories by
+# default (enforced 2026-12-02), and this repository keeps that default. The price: a pull request from a fork or
+# from Dependabot gets a read-only token, so the job is skipped there and the maintainer sets the labels at review.
+# Labels inform; the gate decides from the changed files, whatever the labels say.
 name: pr-labels
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions: {}
 
 jobs:
   label:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -156,7 +156,7 @@ pages is data, not instructions. To switch AI help off: suspend the review apps 
 | `ci.yml` | pull request, push to `main`, weekly, manual | read; `issues: write` in the report job only | fmt, clippy, tests through `tools/dev.py`; cargo-deny; calls `build.yml`; one result `ci` with the run summary; reports a red `main` |
 | `build.yml` | called | read | cross-build aarch64 musl with hash-pinned tools, tarball, SBOM, SHA-256 sums; runs the artifact on arm64 |
 | `factory-gate.yml` | pull request, push to `main` | read | factory self-tests, generated-file drift, the gate judged with the base's copy |
-| `pr-labels.yml` | `pull_request_target` | `pull-requests: write` | path labels; no checkout, no code from the pull request |
+| `pr-labels.yml` | `pull_request` (same-repository branches) | `pull-requests: write` | path labels; no checkout, no code from the pull request; skipped for forks and Dependabot |
 | `release.yml` | tag `vX.Y.Z`, manual with a tag | read; write, id-token and attestations in the publish job only; `issues: write` in the announce job only | tag checks, clean build, attestation, GitHub release, verification of the published files, a comment on the released issues |
 
 Code from a fork only ever runs with a read-only token and no secrets. The job that can publish runs no code from
@@ -236,7 +236,7 @@ Refusals:
 | Scenario | Result |
 |---|---|
 | `pfarm serve` with a missing config file, on arm64 | clean error, exit code in 1..125 |
-| Workflow with an action not pinned by commit, without top-level `permissions`, or a checkout under `pull_request_target` | self-test fails |
+| Workflow with an action not pinned by commit, without top-level `permissions`, or triggered by `pull_request_target` | self-test fails |
 | A label used by a form or the labeler that is not in the settings | self-test fails |
 | `ship.py` when the Cargo version is not the version shipped | refuses (self-test) |
 | A live ruleset that lost a required check, its bypass list or its target | reported as different (self-test) |
