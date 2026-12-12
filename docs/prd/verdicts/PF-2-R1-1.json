@@ -1,0 +1,106 @@
+{
+  "item": "PF-2",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "86e490b613136ad25d419e6b00d4da019447d72890e7e925c2aa961b0f85870a",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "3ea07286c01f9c9dac9a10f226397c87860fa22d",
+    "Cargo.toml": "bdc0612f9393005632863def5554a7a9388eacef",
+    "crates/pfarm-classify/Cargo.toml": "b800f1c087b513c63b4f44b9135946c338f93635",
+    "crates/pfarm-classify/src/fixtures.rs": "5c04ef96c07134fc51d9d5c87ce4d4b8700f0319",
+    "crates/pfarm-classify/src/lib.rs": "8a077b7f9cfbfc3e7212273f04e0262a05cb38b3",
+    "crates/pfarm-classify/src/no_panic.rs": "4ff029b568c2151ba0ab3f35875eb9ee25c26c83",
+    "crates/pfarm-classify/src/packet.rs": "e5ae91e4a6161ca2e4c5e9b1dbf9cea403bc1bd2",
+    "crates/pfarm-classify/src/quic.rs": "ca5aa06ae65eb7a79c13b37cc20b2697c0d73525",
+    "crates/pfarm-classify/src/rfc_vectors.rs": "d75c6a429d7b74c2b5ee021e344370fbe45c1295",
+    "crates/pfarm-classify/src/tls.rs": "a6bc683fab8cc64f3f49a61cb376178eaaae3801",
+    "crates/pfarm-helper/Cargo.toml": "8a08adb90fc2a4ecb227e20d8aa8d7c40dd43125",
+    "crates/pfarm-helper/src/capture.rs": "ba9c7979c5b0bc97bc103548c8b945f947bb47f6",
+    "crates/pfarm-helper/src/main.rs": "8510422451d1c8c0fdbe2259af7b0d38c6a045b6",
+    "crates/pfarm/Cargo.toml": "d3a1511c697ff111ce719afbf731838c15a1cb93",
+    "crates/pfarm/src/handshakes.rs": "fc6c4ba73407069e9cb13f112f2933714f23585f",
+    "crates/pfarm/src/main.rs": "13f65e4683adb495ffe1252def2bdd445f661a2c",
+    "crates/pfarm/src/traffic.rs": "39cf1f875f24666520fdbc589d9092b2d43a898b"
+  },
+  "head": "74018b4ab02f9cd1b30c61e38144ce07bf18b819",
+  "checked": [
+    {
+      "bar": "A new crate crates/pfarm-classify (no I/O, no unsafe) returns the server name from a TLS ClientHello; tests cover a normal hello, no SNI, ECH (outer name only, marked), truncated and malformed lengths",
+      "result": "met",
+      "evidence": "crates/pfarm-classify/src/lib.rs:13 #![forbid(unsafe_code)], no std::fs/net/io use; Grep finds no other 'unsafe' in the crate. tls.rs tests normal_hello_gives_its_server_name, hello_without_sni_has_no_name, ech_gives_the_outer_name_marked (ech=true), truncated_hello (every cut point), malformed_lengths_are_refused; cargo test --all exit 0"
+    },
+    {
+      "bar": "pfarm-classify decrypts QUIC v1 (RFC 9001) and v2 (RFC 9369) client Initial packets with the public initial keys and returns the server name from the CRYPTO frames; the RFC Appendix A test vectors pass",
+      "result": "met",
+      "evidence": "quic.rs tests rfc9001_appendix_a_keys_and_client_initial and rfc9369_appendix_a_keys_and_client_initial check key/iv/hp against the RFC values, decrypt the 1200-byte A.2 packets, compare the CRYPTO frame and return example.com; the v2 salt and the quicv2 labels match RFC 9369; reassembly test hello_in_several_crypto_frames_is_reassembled; all pass"
+    },
+    {
+      "bar": "No input panics pfarm-classify: a test feeds at least 10000 random and mutated packets to every entry point",
+      "result": "met",
+      "evidence": "no_panic.rs RUNS=12_000, with an assert n >= 10_000, covers tls::client_hello, tls::server_name, quic::crypto_name, quic::server_name, quic::decrypt_initial and packet::inspect, plus 12000 mutated frames inside a valid seal; the proof shows tls/quic/packet_entry_point(s)_never_panic ok. I also read the slice indexing in packet.rs and quic.rs: every index is behind a length check"
+    },
+    {
+      "bar": "pfarm-helper answers the exact word handshakes with the packets captured since the last answer; at most 512 packets of at most 1500 bytes are held, oldest dropped, and the count of dropped packets is in the answer",
+      "result": "met",
+      "evidence": "main.rs Request::parse exact 'handshakes' (test only_three_exact_words_parse refuses 'handshakes ', 'Handshakes', 'handshakes eth0'); capture.rs MAX_PACKETS=512, MAX_PACKET=1500, Ring::push drops oldest and counts; tests ring_keeps_512_packets_of_1500_bytes_and_counts_drops, answer_lists_packets_since_the_last_answer (dropped=3 in header), handshakes_runs_no_command_and_drains_the_ring"
+    },
+    {
+      "bar": "pfarm-helper captures only when started with --capture-if <IF>; without it handshakes answers an empty list; the helper never parses or logs packet contents",
+      "result": "met",
+      "evidence": "main.rs main(): capture::start only when args.capture_if is Some, else State::Off; parse_args validates the IF name (test capture_only_with_capture_if refuses 'eth0;id' and 'bad name'); capture_off_answers_an_empty_list; capture.rs linux::run only copies bytes and logs e.kind() on error; answer hex-encodes without reading the bytes"
+    },
+    {
+      "bar": "The kernel filter passes only TCP to port 443 whose payload starts with a TLS handshake record and UDP to port 443 with a QUIC long header, over IPv4 and IPv6; a test runs the filter program over sample frames with a small cBPF interpreter in the test code",
+      "result": "met",
+      "evidence": "capture.rs filter() (also requires handshake type 1, which is stricter); test filter_passes_only_handshakes_to_port_443 uses run_filter (a cBPF interpreter in the test module) over v4/v6, IP options, wrong ports, later fragments, short headers and every truncation; filter_program_is_valid_classic_bpf; the filter is attached before bind (capture.rs linux::open)"
+    },
+    {
+      "bar": "pfarm asks for handshakes on each sample, parses them, keeps flow-to-name in a table capped at 4096 entries that expire after 10 minutes, and names a flow by handshake name first, then DNS log, then reverse DNS",
+      "result": "met",
+      "evidence": "traffic.rs Traffic read path requests 'handshakes' next to 'conntrack' on each sample; Core::sample calls handshakes::parse_answer and then Names::feed; handshakes.rs MAX_NAMES=4096, NAME_TTL=600; tests table_holds_at_most_4096_names_oldest_out_first and names_expire_after_10_minutes_unless_seen; the naming order sni -> dns.lookup -> ECH outer -> rdns is in traffic.rs, test device_with_outside_dns_gets_websites_named_from_handshakes (app.example.org wins over the DNS log name)"
+    },
+    {
+      "bar": "A device that uses outside DNS gets its websites named when its handshakes are captured; a test shows it with fixtures",
+      "result": "met",
+      "evidence": "traffic.rs test device_with_outside_dns_gets_websites_named_from_handshakes: host-b with outside_dns gets video.example.com (TLS) and example.com (QUIC RFC vector) named, and the control run without handshakes shows only rDNS names; passes in linux_proof (135 passed)"
+    },
+    {
+      "bar": "Fixtures use documentation addresses and example names only",
+      "result": "met",
+      "evidence": "fixtures.rs, capture.rs tests, handshakes.rs tests and traffic.rs host_b_* use only 192.0.2.x, 198.51.100.x, 203.0.113.x and 2001:db8::; names *.example.com/.net/.org; the interface names in tests are generic (eth0, br-lan); the RFC vectors are public"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "An ECH-marked handshake name (the outer/public name only) ranks after the DNS log name and before reverse DNS. The Bar says 'handshake name first'. This order is a defensible refinement, because the outer name is not the real site, and the module doc and a test record it. The lead may want to record it as a decision."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/handshakes.rs",
+      "text": "A name expires 10 minutes after its flow was last seen (touch refreshes it on every counted sample), not 10 minutes after the handshake. This matches a reasonable reading of the Bar, and the module doc states it."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/handshakes.rs",
+      "text": "Names::evicted is counted but not shown on the Traffic page. Design PF-2 asks for the flow table to be 'capped (oldest dropped, count shown)'. Helper ring drops are shown in a page note; table evictions are not. Consider a follow-up."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/capture.rs",
+      "text": "Deploy needs CAP_NET_RAW and --capture-if in the systemd unit, which is not in the repo (brief line 27). The helper falls back to capture=failed, and the page shows a note. The ring holds 512 packets per 60 s sample, so a busy LAN will drop handshakes. Drops are counted and shown."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-classify/src/quic.rs",
+      "text": "quic::client_keys is public but not in the fuzz set. It takes only a version and a DCID, derives keys through ring HKDF and has no indexing, so the panic risk is negligible."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-2-R1-1",
+  "time": "2026-12-12T00:21:12-08:00"
+}
