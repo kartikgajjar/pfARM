@@ -22,3 +22,7 @@
 {"time": "2026-12-11T22:12:35-08:00", "item": "PF-1", "kind": "merged", "row": "R3"}
 {"time": "2026-12-11T22:12:52-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 41516, "note": "working level A0"}
 {"time": "2026-12-11T22:13:18-08:00", "item": "PF-1", "kind": "merged", "row": "R3"}
+{"time": "2026-12-11T22:21:55-08:00", "item": "PF-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-11T22:22:20-08:00", "item": "PF-1", "kind": "human-look", "row": "R2", "note": "merge round only (main brought in, conflicts resolved); user approved integrate: yes allow git merge main and integrate R2 and R4"}
+{"time": "2026-12-11T22:22:27-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 9892, "note": "working level A0"}
+{"time": "2026-12-11T22:23:01-08:00", "item": "PF-1", "kind": "merged", "row": "R2"}
