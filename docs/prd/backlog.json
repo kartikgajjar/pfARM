@@ -38,6 +38,55 @@
           ],
           "human_look": false,
           "brief": "docs/briefs/PF-1-R1.md"
+        },
+        {
+          "id": "R2",
+          "title": "Health page",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "C:/Program Files/Git/health shows uptime, load average, CPU use (from two /proc/stat samples taken 200 ms apart within the request), memory total/used/available from /proc/meminfo, every thermal zone temperature in °C, and the root filesystem size and free space.",
+            "C:/Program Files/Git/health shows each network interface from /sys/class/net (operstate, rx/tx bytes, rx/tx errors and drops), skipping lo.",
+            "/health shows eMMC wear from /sys/block/mmcblk*/device/life_time and pre_eol_info when present, or \"not reported\".",
+            "/health shows the state of the nftables and pihole-FTL systemd units via `systemctl is-active` (active, inactive, failed or unknown), with no privilege.",
+            "Each parser is a pure function with unit tests on fixture text, including a missing or malformed file giving \"unavailable\" instead of a panic or a 500.",
+            "The page renders in under 300 ms on the laptop test harness (a test measures the handler with fixtures) and the page has no <script.",
+            "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
+          ],
+          "human_look": true,
+          "brief": "docs/briefs/PF-1-R2.md"
+        },
+        {
+          "id": "R3",
+          "title": "Read-only helper and the Rules page",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "New workspace member crates/pfarm-helper (binary pfarm-helper) listens on a Unix socket (path from its argument, default /run/pfarm/helper.sock), reads one line, and answers only \"ruleset\" (output of nft -j list ruleset) or \"conntrack\" (conntrack -L -o extended with byte counters, as text); any other request gets an error line; it never runs a command built from the request text. Unix-only code is behind cfg(unix) and the crate builds on the laptop.",
+            "The helper limits each answer to 8 MiB and each command to 5 s, serves one request at a time, and closes the connection after the answer.",
+            "crates/pfarm has a helper client (cfg(unix)) with a 5 s timeout, used by /rules, and a 10 s cache of the ruleset.",
+            "A pure function turns nft JSON into plain sentences per table and chain, for example \"input on <LAN_IF>: accept\", \"policy drop: anything else coming in is blocked\", \"masquerade traffic leaving <WAN_IF>\", \"forward from <LAN_IF> to <WAN_IF>: allowed\", \"established and related: allowed\"; unknown expressions fall back to the raw rule text. Tests cover a fixture ruleset with an inet filter table (policy drop, iif accept, ct state established,related accept, forward lan to wan) and an ip nat table with masquerade.",
+            "/rules lists each table and chain with its policy, the plain sentences, and the raw rule shown under each sentence in a <details> element (no JavaScript); when the helper is not reachable the page says so instead of failing.",
+            "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop; cross-build.py builds both binaries."
+          ],
+          "human_look": true,
+          "brief": "docs/briefs/PF-1-R3.md"
+        },
+        {
+          "id": "R4",
+          "title": "Devices page",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "A pure parser reads the dnsmasq-format leases file (expiry epoch, MAC, IP, hostname, client id; \"*\" hostname means unknown) and a pure parser reads /proc/net/arp (IP, flags, MAC, device); tests use fixture text.",
+            "The leases path and query log path come from Config (defaults /etc/pihole/dhcp.leases and /var/log/pihole/pihole.log).",
+            "A device is online when its IP is in /proc/net/arp with flags 0x2 (complete); the page lists name, IP, MAC, online status and lease expiry, sorted by IP, and devices seen in ARP without a lease are listed too as \"no lease\".",
+            "DNS counts per client: the query log is read incrementally (remember the byte offset; start over when the file shrinks or is rotated), counting \"query[\" lines per client IP and lines with \"gravity blocked\" or \"blacklisted\"/\"denied\" as blocked; counts since the console started are shown per device; a test covers rotation and a fixture with queries and blocks.",
+            "Reading the query log never loads the whole file into memory: it reads in chunks of at most 64 KiB per request and at most 4 MiB per page view.",
+            "/devices has no <script; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
+          ],
+          "human_look": true,
+          "brief": "docs/briefs/PF-1-R4.md"
         }
       ],
       "design": "docs/design/PF-1.md",
