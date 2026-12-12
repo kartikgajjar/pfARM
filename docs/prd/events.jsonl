@@ -57,3 +57,7 @@
 {"time": "2026-12-12T00:21:13-08:00", "item": "PF-2", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-12T00:21:20-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 61328, "note": "working level A0"}
 {"time": "2026-12-12T00:22:10-08:00", "item": "PF-2", "kind": "merged", "row": "R1"}
+{"time": "2026-12-12T00:29:57-08:00", "item": "PF-2", "kind": "packet-start", "row": "R2", "note": "open"}
+{"time": "2026-12-12T00:50:59-08:00", "item": "PF-2", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T00:51:00-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 65248, "note": "working level A0"}
+{"time": "2026-12-12T00:51:03-08:00", "item": "PF-2", "kind": "merged", "row": "R2"}
