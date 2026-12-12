@@ -1,0 +1,41 @@
+# Security review: PF-2 (protocol classifier)
+
+Date: 2026-12-12. Reviewer: an independent review agent (read-only, no network), separate from the authors and the
+row verifiers. Scope: crates/pfarm-helper (capture.rs, main.rs), crates/pfarm-classify (all), crates/pfarm
+handshakes.rs and the PF-2 parts of traffic.rs, history.rs and templates/traffic.html; intent from
+docs/design/PF-2.md and docs/DECISIONS.md U29 to U31.
+
+Method: code reading against hostile input (length fields, slicing, integer overflow, allocation), memory bounds of
+every table, privilege split (root helper copies bytes, unprivileged pfarm parses), the helper socket protocol,
+HTML escaping and CSP of packet-derived strings, privacy of stored data, unsafe code, and the kernel filter.
+
+Verdict: ship, after PF2-S1 is fixed (the user chose to fix S1 to S3 first, row PF-2 R5).
+
+## Findings
+
+| Id | Severity | Where | Finding | Status |
+|---|---|---|---|---|
+| PF2-S1 | Medium | crates/pfarm-helper/src/capture.rs | Every filter branch kept up to 1500 bytes, so the first cleartext packet of a flow (HTTP Cookie and Authorization headers, MQTT CONNECT credentials, the RDP mstshash cookie, BitTorrent and DHT ids) sat in the root helper's ring and was handed to pfarm. | Fix: PF-2 R5 (trim cleartext payloads to what the dissector needs). |
+| PF2-S2 | Low-Medium | crates/pfarm-helper/src/capture.rs | The stateless filter let any LAN host flood the ring with matching packets and push real handshakes out. | Fix: PF-2 R5 (per-flow cap in the helper, evictions counted). |
+| PF2-S3 | Low | crates/pfarm/src/handshakes.rs | A forged packet on a flow's addresses and ports could replace that flow's website name. | Fix: PF-2 R5 (the first fresh name wins). |
+| PF2-S4 | Low | crates/pfarm/src/handshakes.rs | Inserting into a full name table scans the table (4096 entries) to evict, a CPU cost under a flood. | Accepted: bounded (4096), and S2 limits the input rate. |
+| Info | Info | various | Five minor points, none reachable as a fault. | Noted. |
+
+## STRIDE (PF-2)
+
+- Spoofing: names and protocols come from packets a LAN host controls; they are labels on a read-only page, never
+  used for a decision. S3 limits name replacement.
+- Tampering: no write path; the helper's socket words are fixed and the classifier has no I/O.
+- Repudiation: not applicable (no actions); logins are logged by PF-1.
+- Information disclosure: website names per device are personal data, kept on the router only (U31, same as PF-1
+  R5); S1 removes cleartext credentials from the capture path.
+- Denial of service: every table is bounded (ring 2048 packets, names 4096, payloads per flow 4); S2 stops one flow
+  filling the ring; dissectors are fuzzed with arbitrary bytes (no_panic tests).
+- Elevation: the root helper copies bytes and never parses payload structure; all parsing is in the unprivileged
+  pfarm process, `#![forbid(unsafe_code)]` in pfarm-classify.
+
+## Supply chain
+
+`cargo audit`: no vulnerabilities; one allowed warning (basic-toml unmaintained, RUSTSEC-2026-0374, pulled in by
+askama's derive at build time, no fixed upgrade). `cargo deny check`: policy in deny.toml (permissive licenses only,
+crates.io only).

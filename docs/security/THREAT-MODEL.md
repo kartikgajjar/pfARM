@@ -18,6 +18,19 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Denial of service: the console must not starve routing (resource limits, low priority).
 - Elevation: least privilege for reading nft, conntrack and Pi-hole data; no shell strings.
 
+## PF-2: protocol classifier (handshake capture)
+- Spoofing: LAN hosts control the packets that name flows; names are display labels only, and a fresh name is not
+  replaced (PF2-S3).
+- Tampering: no write path; fixed socket words between pfarm and the helper.
+- Repudiation: no actions.
+- Information disclosure: cleartext payloads are trimmed in the helper before they reach pfarm (PF2-S1); website
+  names per device stay on the router (U31); the helper socket is 0660 with the service's group only.
+- Denial of service: bounded ring, name table and per-flow payload count; a per-flow cap stops one flow filling
+  the ring (PF2-S2); fuzzed dissectors.
+- Elevation: the root helper only copies bytes (CAP_NET_RAW for the packet socket); parsing runs unprivileged in
+  pfarm; no unsafe code in pfarm-classify.
+- Review: docs/security/reviews/PF-2.md. Rollback: docs/prd/rollback/PF-2.md.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, branch protection on `main` (pending the user).
