@@ -378,8 +378,9 @@ class TestGate(Base):
         self.assertTrue(fl.proof_passed_for(tree, cmds, r.root))
         rep = json.loads(r.tool("gate.py", "--base", base, "--report").stdout.split("\n", 0)[0] or "{}")
         self.assertIn("reused", rep["checks"]["proof"])
-        # A docs-only commit (as on main between verify and integrate) keeps the proof result.
+        # A docs or factory commit (as on main between verify and integrate) keeps the proof result.
         r.write("docs/learning-process.md", "a lesson\n")
+        r.write("tools/status.py", r.root.joinpath("tools/status.py").read_text() + "\n# touched\n")
         r.write("docs/prd/backlog.json", "{}\n")
         r.git("add", "-A")
         r.git("commit", "-q", "-m", "docs", env={"FACTORY_SCRIPT": "1"})

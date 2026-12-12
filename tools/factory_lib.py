@@ -398,22 +398,23 @@ def cargo_env(cwd=None) -> dict:
     return env
 
 
-# Paths the proof commands never read: a change to them alone does not change the proof result.
-PROOF_IGNORED = ("docs/", ".claude/", "tools/agents/", "tools/skills/")
+# The files the proof commands read: the Cargo workspace and the Linux proof script. A change elsewhere (docs,
+# factory scripts, agent sources) cannot change the proof result.
+PROOF_INPUTS = ("Cargo.toml", "Cargo.lock", "crates/", "src/", "tests/", "benches/", "build.rs", ".cargo/", "rust-toolchain", "rust-toolchain.toml",
+                "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml", "tools/linux_proof.py")
 
 
 def proof_key(tree: str, cwd=None) -> str:
-    """Hash of every tracked file the proof can read in this tree (all but PROOF_IGNORED and Markdown files).
+    """Hash of the proof inputs (PROOF_INPUTS) in this tree.
 
-    Two trees with the same key give the same proof result, so a docs-only commit on main does not force
-    integrate to run the proof again on the merge result."""
+    Two trees with the same key give the same proof result, so a docs or factory commit on main, or the verdict
+    commit on the packet branch, does not force integrate to run the proof again on the merge result."""
     out = git("ls-tree", "-r", "--full-tree", tree, cwd=cwd)
     h = __import__("hashlib").sha256()
     for line in out.splitlines():
         meta, path = line.split("\t", 1)
-        if path.startswith(PROOF_IGNORED) or path.endswith(".md"):
-            continue
-        h.update(f"{meta}\t{path}\n".encode())
+        if path in PROOF_INPUTS or path.startswith(tuple(p for p in PROOF_INPUTS if p.endswith("/"))):
+            h.update(f"{meta}\t{path}\n".encode())
     return h.hexdigest()
 
 
