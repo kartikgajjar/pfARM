@@ -44,3 +44,7 @@
 {"time": "2026-12-11T23:21:40-08:00", "item": "PF-1", "kind": "human-look", "row": "R5", "note": "lab look by the lead in WSL (laptop conntrack, acct on): page renders, speed and WAN totals show, device tables empty as expected without LAN clients; user asked to deploy to the ClearFog and look there"}
 {"time": "2026-12-11T23:21:46-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 13016, "note": "working level A0"}
 {"time": "2026-12-11T23:22:32-08:00", "item": "PF-1", "kind": "merged", "row": "R5"}
+{"time": "2026-12-11T23:34:35-08:00", "item": "PF-1", "kind": "packet-start", "row": "R7", "note": "open"}
+{"time": "2026-12-11T23:38:13-08:00", "item": "PF-1", "kind": "verdict", "row": "R7", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-11T23:44:50-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 55252, "note": "working level A0"}
+{"time": "2026-12-11T23:45:35-08:00", "item": "PF-1", "kind": "merged", "row": "R7"}
