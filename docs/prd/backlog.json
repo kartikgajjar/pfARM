@@ -436,7 +436,7 @@
     {
       "id": "PF-2",
       "title": "Rust traffic classifier (clean-room, inspired by nDPI-class libraries)",
-      "status": "built",
+      "status": "in work",
       "created": "2026-12-11",
       "rows": [
         {
@@ -506,6 +506,23 @@
           ],
           "human_look": true,
           "brief": "docs/briefs/PF-2-R4.md"
+        },
+        {
+          "id": "R5",
+          "title": "Capture privacy: trim cleartext, per-flow cap, socket group, first name wins",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "Cleartext payloads are trimmed before they enter the helper's ring: for HTTP only the request line is kept (no headers, so no Cookie or Authorization), for MQTT CONNECT only the fixed header, protocol name and level (no client id, user name or password), for RDP only the TPKT and X.224 fixed header (no mstshash cookie), for BitTorrent only the 20-byte protocol string, for DHT only the bytes the dissector needs; TLS ClientHellos and QUIC Initials stay whole because the name lookup needs them. A test feeds a packet with a Cookie, an Authorization header and an MQTT password and shows none of those bytes in the ring or the answer.",
+            "The trim is done in the kernel filter's accept length where the protocol allows it, otherwise in the helper with only fixed-offset header arithmetic (no parsing of payload structure beyond what the filter already matched); the helper still never logs packet contents.",
+            "Every dissector still classifies its protocol from the trimmed bytes: the existing positive tests pass on trimmed input, and each trimmed protocol has a test built from the trimmed form.",
+            "A flood of matching packets cannot push other flows' handshakes out of the ring: the helper keeps at most a small number of packets per flow (bounded table, counted evictions) and a test shows one flow sending 10000 matching packets while another flow's ClientHello still reaches pfarm.",
+            "The helper socket is mode 0660 and its group is the pfarm service's group (a --socket-group option or the owning group of the socket directory); the helper refuses to start if the socket directory is writable or readable by others, with a test.",
+            "A forged packet on an existing flow cannot replace that flow's website name while the name is fresh: the first handshake name for a flow wins until it expires, with a test.",
+            "The security review findings PF2-S1, PF2-S2 and PF2-S3 are answered in docs/security/reviews/PF-2.md (written by the lead) and nothing else in pfarm-classify, handshakes.rs or the page changes behaviour."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/PF-2-R5.md"
         }
       ],
       "goal": "Name the site, app and protocol of every connection through the router in pure Rust, including devices that bypass Pi-hole DNS. The user asked: \"should we port? if so, put it in the backlog\" about a 450+-protocol C classifier. Then the user decided: \"in that case, lets understand the solution and reimplent , may be mot all 400+ protocols, top 20 only.\"",
