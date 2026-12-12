@@ -1,0 +1,67 @@
+{
+  "item": "PF-1",
+  "row": "R6",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "5d6f8af75c3da0f54587a155850e47afa7f9e35e6877549b50cebabb8110146a",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "a0cbedfc11aeb6a3d584471352a2822d9913afd7",
+    "crates/pfarm/Cargo.toml": "55b9cb8d966355568dbbf83a9234f8ab546a0e3d",
+    "crates/pfarm/src/server.rs": "bca4ffc48d8068ffc5ef516a1b4e4d887f2a944f",
+    "crates/pfarm/src/tls.rs": "d406358950fdf153fc71643392025f14cf7cf415"
+  },
+  "head": "293411660264485dc73bc26a3f36cd6c4145dd82",
+  "checked": [
+    {
+      "bar": "The generated certificate is accepted by Apple devices: CN \"pfArm\", SANs from the configured names, EKU serverAuth, not_before one day before now and not_after at most 397 days after, ECDSA P-256 with SHA-256.",
+      "result": "met",
+      "evidence": "crates/pfarm/src/tls.rs:89-103 (generate: CN pfArm, SANs from names, EKU ServerAuth, now-1d / now+397d, PKCS_ECDSA_P256_SHA256). Test tls::tests::generated_certificate_suits_apple (tls.rs:252-281) parses the cert and checks CN, serverAuth, not_before within 10 s of now-1d, not_after in (396d, 397d+10s], signature OID ecdsa-with-SHA256, EC public key, and that the SANs equal the names via usable(). cargo test exit 0."
+    },
+    {
+      "bar": "Names are the listen IP, \"localhost\" and the router hostname from /proc/sys/kernel/hostname when present (plus <hostname>.local); a test checks the names given to the generator.",
+      "result": "met",
+      "evidence": "tls.rs:35-56 wanted_names/router_names read HOSTNAME_FILE=/proc/sys/kernel/hostname (tls.rs:31); server.rs:24 passes router_names(config.listen.ip()) to load_or_create. Test names_are_ip_localhost_and_hostname (tls.rs:283-293) asserts [\"192.0.2.1\",\"localhost\",\"host-a\",\"host-a.local\"], the no-hostname case and the unspecified-address case."
+    },
+    {
+      "bar": "An existing cert.pem is replaced (new key) when it expires within 30 days, is valid for more than 398 days, lacks serverAuth, or its names differ; otherwise reused unchanged; tests cover reuse and each reason using a parsed certificate.",
+      "result": "met",
+      "evidence": "tls.rs:107-147 usable() parses with x509-parser and checks expiry within 30 days, validity > 398 days, serverAuth EKU and SAN set equality; tls.rs:73-81 regenerates otherwise. Tests: healthy_certificate_is_reused, expiring_certificate_is_replaced (29 d replaced, 40 d kept), too_long_certificate_is_replaced, certificate_without_server_auth_is_replaced, certificate_with_other_names_is_replaced, replacement_uses_a_new_key (tls.rs:295-349). All pass."
+    },
+    {
+      "bar": "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop.",
+      "result": "met",
+      "evidence": "Proof results: fmt exit 0; clippy exit 0; cargo test --all exit 0 (71 + 5 passed); linux_proof exit 0 (76 passed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/tls.rs",
+      "text": "The hostname from /proc/sys/kernel/hostname is trimmed and lowercased but not otherwise checked. If it contains non-ASCII characters, rcgen's CertificateParams::new fails and `pfarm serve` will not start. That is unlikely on Debian. Falling back to IP and localhost only would be more robust."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/tls.rs",
+      "text": "The generated validity runs from now-1d to now+397d, a 398-day period (tls.rs:95-96). That fits Apple's limit of 398 days or fewer, and the Bar's 397-day bound on not_after. Under RFC 5280's inclusive counting it is one second over 398 days. If a device turns out strict about this, shortening LIFETIME_DAYS to 396 would leave margin."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/tls.rs",
+      "text": "On reuse, nothing checks that key.pem matches cert.pem. The write order is also not atomic: the key is written before the cert (tls.rs:84-85), so a crash between the two writes leaves a new key next to an old cert that is still usable. rustls with_single_cert should then refuse to start. This predates R6 and the Bar does not cover it."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/tls.rs",
+      "text": "The test checks that the key is an EC key (OID_KEY_TYPE_EC_PUBLIC_KEY) but not specifically the P-256 curve parameter. Generation hard-codes PKCS_ECDSA_P256_SHA256, so the property holds by construction. router_names (the /proc read) has no direct test; it is a two-line wrapper around the tested wanted_names."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, security and privacy: the changes are limited to tls.rs, the names line in server.rs, and the Cargo.toml/Cargo.lock additions (time, x509-parser). No pages were touched and there are no shell or nft calls. The key file is still written with mode 0600. Fixtures use 192.0.2.1, host-a and localhost only, so no home-network values appear. Nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R6-1",
+  "time": "2026-12-11T22:50:29-08:00"
+}
