@@ -269,7 +269,7 @@ lands. Waiting: needs the maintainer or an event that has not happened.
 | `pr-labels` | end to end | pull request #2 carries `documentation`, `area: factory`, `area: ci`, `restricted` |
 | `tools/reconcile.py` | locally validated | reports the two backlog items without an issue (true), exit 1 |
 | Issue forms, pull request template | configured | they parse as YAML and are self-tested; GitHub reads forms from `main`, so first use is after the merge |
-| Release: generated notes, `verify`, `announce` | configured | parse and self-test only; first real run is the next release tag |
+| Release: generated notes, `verify`, `announce` | end to end | v0.3.0 (2026-12-12): all six jobs green on the first run; the release carries the archive, the SBOM and `SHA256SUMS`; `verify` downloaded them and checked sums and provenance; issue #3 carries "Released in v0.3.0" |
 | Labels, squash-only merges, stale-review dismissal | end to end | applied after the merge on the maintainer's word; the comparison reports all four sections in sync |
 | Issues for PF-1 and R020-1 | end to end | #3 and #4 opened on the maintainer's word, labelled `accepted`; the item titles end with the issue numbers and `reconcile.py` agrees |
 
@@ -288,6 +288,21 @@ Fixed after the merge: the self-test `test_parallel_lock` failed in two of four 
 was in the state lock (`tools/factory_lib.py`), not in the test: while one process deletes the lock file, Windows
 refuses another process's attempt to create it with a permission error, which the lock did not count as "busy".
 It now waits and retries; 168 runs of the test under parallel load passed, against 1 failure in 30 before.
+
+### First release through the lifecycle: v0.3.0 (PF-1), 2026-12-12
+
+The release gate refused the first try for four reasons, and each was met, not waived: the Cargo version (row
+PF-1 R8), a missing security review, a missing rollback rehearsal, and files changed after PF-1's last verdict.
+The independent review asked for two fixes before the ship (PF1-S1, PF1-S2); they went in as rows PF-1 R9 and R10,
+were verified, merged and read again by the reviewer. Nine findings (Low and Info) stay open in
+`docs/security/reviews/PF-1.md`.
+
+One correction to the gate itself: `ship.py` counted only the item's own verdicts, so PF-1 could never ship once
+PF-2's verified rows had changed files PF-1 made. A file now stands when the standing verdict of any row of any
+item covers its current content (self-tested: a FAIL does not cover, and a later FAIL removes the cover).
+
+State: released. Not deployed: the router still runs what the user installed. Issue #3 stays open until the
+maintainer closes it; `reconcile.py` reports exactly that difference.
 
 ## Done means
 
