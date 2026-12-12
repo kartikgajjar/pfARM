@@ -141,6 +141,8 @@ def security(repo: str, apply: bool) -> list[str]:
     for what, read, is_on, method, write, body in checks:  # in this order: updates need alerts
         got = gh("GET", read, ok_missing=True)
         if got is UNREADABLE:
+            if apply:
+                sys.exit(f"repo_settings: {what} cannot be read with this token (needs the admin role); not applied")
             diff.append(f"security {what}: cannot be read with this token (needs the admin role)")
             continue
         if is_on(got):
@@ -181,7 +183,9 @@ def rulesets(repo: str, apply: bool) -> list[str]:
     for want in RULESETS:
         have = live.get(want["name"])
         full = gh("GET", f"repos/{repo}/rulesets/{have['id']}") if have else None
-        if full and covers(full, {k: v for k, v in want.items() if k != "name"}):
+        # GitHub leaves bypass_actors out for a token that cannot edit the ruleset: then it is not compared.
+        skip = {"name"} | (set() if full is None or "bypass_actors" in full else {"bypass_actors"})
+        if full and covers(full, {k: v for k, v in want.items() if k not in skip}):
             continue
         diff.append(f"ruleset {want['name']!r}: {'differs' if have else 'missing'}")
         if apply:
