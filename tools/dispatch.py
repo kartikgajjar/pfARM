@@ -6,6 +6,8 @@
   dispatch.py worktree ITEM ROW         print the packet's worktree path
   dispatch.py verify ITEM ROW           run the verifier headless; write and commit the verdict on the packet branch
   dispatch.py look ITEM ROW --note N    record the user's human look (asks the user: on the ask list)
+  dispatch.py deploy-check ITEM         refuse a deploy when privileged or risk paths changed without a current
+                                        security review (docs/security/reviews/ITEM.md committed after the change)
   dispatch.py integrate ITEM [--rows R3,R2]  merge the item's verified rows (or only these, in this order) into
                                         the default branch (asks the user)
 
@@ -85,8 +87,60 @@ def cmd_start(a):
         rows[f"{a.item}/{a.row}"] = {"state": "doing", "updated": fl.now(), "worktree": str(path)}
         st.save_rows(rows)
         st.event(a.item, "packet-start", row=a.row, note=a.kind)
+    for w in release_warnings(ctx, a.item):  # learning 2026-12-12: find release gaps when work starts, not at ship
+        print(f"release gate (warning, needed by ship): {w}", file=sys.stderr)
     print(str(path))
     return 0
+
+
+PRIVILEGED = ["crates/pfarm-helper/**", "**/*.service", "**/install.sh"]
+
+
+def changed_by_item(ctx, item: str) -> tuple[dict[str, list[str]], set[str]]:
+    """Files the item changed: per open packet branch (diff from the default branch), and from its verdicts on main."""
+    root = ctx.root
+    per_branch = {}
+    for br in [b for b in fl.git("branch", "--list", f"pf/{item}-*", "--format=%(refname:short)", cwd=root).split("\n") if b]:
+        per_branch[br] = [f for f in fl.git("diff", "--name-only", f"{ctx.default}...{br}", cwd=root).split("\n") if f]
+    merged = set()
+    vd = root / "docs" / "prd" / "verdicts"
+    for p in vd.glob(f"{item}-*.json") if vd.exists() else []:
+        merged.update(fl.read_json(p).get("product_files", {}))
+    return per_branch, merged
+
+
+def cmd_deploy_check(a):
+    """Before any deploy: a change to privileged or risk paths needs a security review committed on the default
+    branch that is not older than the latest commit touching those paths (learning 2026-12-12, PF-2 S1)."""
+    ctx, st, it, _ = load(a.item)
+    root = ctx.root
+    pats = ctx.risk.get("privileged", PRIVILEGED)
+    per_branch, merged = changed_by_item(ctx, a.item)
+    priv = lambda fs: sorted(f for f in fs if ctx.is_risk(f) or fl.match_any(f, pats))
+    hits = {br: priv(fs) for br, fs in per_branch.items()}
+    hits[ctx.default] = priv(merged)
+    hits = {k: v for k, v in hits.items() if v}
+    if not hits:
+        print(f"deploy-check {a.item}: no privileged or risk paths changed; deploy may go ahead")
+        return 0
+    files = sorted({f for v in hits.values() for f in v})
+    rev = f"docs/security/reviews/{a.item}.md"
+    rev_t = fl.git("log", "-1", "--format=%ct", ctx.default, "--", rev, cwd=root, check=False).strip()
+    if not rev_t:
+        fl.refuse(f"deploy-check {a.item}: privileged or risk paths changed ({', '.join(files[:6])}) and {rev} is not "
+                  f"committed on {ctx.default}; run the security review before the deploy")
+    newest = max(int(fl.git("log", "-1", "--format=%ct", ref, "--", *fs, cwd=root, check=False).strip() or 0)
+                 for ref, fs in hits.items())
+    if int(rev_t) < newest:
+        fl.refuse(f"deploy-check {a.item}: {rev} is older than the latest change to privileged or risk paths; "
+                  f"update the review for the new rows before the deploy")
+    print(f"deploy-check {a.item}: security review covers {len(files)} privileged or risk file(s); deploy may go ahead")
+    return 0
+
+
+def release_warnings(ctx, item: str) -> list[str]:
+    import ship  # noqa: E402  (lazy: ship imports gen)
+    return ship.release_gaps(ctx, item, run_tools=False)
 
 
 def cmd_worktree(a):
@@ -333,11 +387,12 @@ def main():
             p.add_argument("--kind", choices=["fully-specified", "open"], default="open")
         if n == "look":
             p.add_argument("--note", required=True)
+    p = sp.add_parser("deploy-check"); p.add_argument("item")
     p = sp.add_parser("integrate"); p.add_argument("item")
     p.add_argument("--rows", default="", help="comma-separated rows to integrate, in this order (default: all)")
     a = ap.parse_args()
     return {"fingerprint": cmd_fingerprint, "start": cmd_start, "worktree": cmd_worktree, "verify": cmd_verify,
-            "look": cmd_look, "integrate": cmd_integrate}[a.cmd](a)
+            "look": cmd_look, "integrate": cmd_integrate, "deploy-check": cmd_deploy_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

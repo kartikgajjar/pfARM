@@ -680,6 +680,13 @@
           "action": "kept (factory_lib.proof_key)"
         }
       ]
+    },
+    {
+      "id": "R020-1",
+      "title": "Release binaries: each GitHub release carries the aarch64 musl pfarm and pfarm-helper binaries with SHA-256 sums",
+      "status": "decided",
+      "created": "2026-12-12",
+      "rows": []
     }
   ]
 }

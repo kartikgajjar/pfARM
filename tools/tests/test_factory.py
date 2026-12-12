@@ -261,7 +261,11 @@ class TestStatus(Base):
         self.refused(r.tool("status.py", "set", "PF-1", "R1", "doing"), "--note")
         self.ok(r.tool("status.py", "item-status", "PF-1", "built"))
         self.ok(r.tool("status.py", "validate"))
-        self.assertIn("PF-2", self.ok(r.tool("status.py", "next-id")))
+        self.assertIn("R000-1", self.ok(r.tool("status.py", "next-id")))  # no VERSION yet
+        r.write("VERSION", "0.2.0\n")
+        self.assertEqual(self.ok(r.tool("status.py", "next-id")).strip(), "R020-1")
+        self.assertEqual(self.ok(r.tool("status.py", "add-item", "--title", "next")).strip(), "R020-1")
+        self.assertEqual(self.ok(r.tool("status.py", "next-id")).strip(), "R020-2")
         self.ok(r.tool("status.py", "--console"))
         self.assertEqual(json.loads(self.ok(r.tool("status.py", "measures", "--json")))["open_rows"], 0)
 
@@ -305,6 +309,35 @@ class TestPacketFlow(Base):
         self.assertTrue((r.root / "docs/prd/events.jsonl").exists())
         self.assertEqual(r.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
         self.assertFalse(wt.exists())
+
+    def test_start_warns_release_gaps(self):
+        r = self.r
+        self.ok(r.tool("status.py", "add-row", "PF-1", "--title", "hello", "--model", "standard", "--where", "lane",
+                       "--bar", "prints hello"))
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "row")
+        out = r.tool("dispatch.py", "start", "PF-1", "R1")
+        self.ok(out)
+        self.assertIn("release gate (warning", out.stderr)
+        self.assertIn("security review", out.stderr)
+        self.assertIn("rollback", out.stderr)
+
+    def test_deploy_check(self):
+        r = self.r
+        wt = self.start_row()
+        self.ok(r.tool("dispatch.py", "deploy-check", "PF-1"))  # src/main.rs is not privileged
+        r.write("crates/pfarm-helper/src/lib.rs", "pub fn f() {}\n", base=wt)
+        r.git("add", "-A", cwd=wt)
+        r.git("commit", "-q", "-m", "PF-1 R1: helper", cwd=wt, env={"GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"})
+        self.refused(r.tool("dispatch.py", "deploy-check", "PF-1"), "security review")
+        r.write("docs/security/reviews/PF-1.md", "reviewed\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "review", env={"GIT_COMMITTER_DATE": "2026-01-02T00:00:00Z"})
+        self.ok(r.tool("dispatch.py", "deploy-check", "PF-1"))
+        r.write("crates/pfarm-helper/src/lib.rs", "pub fn g() {}\n", base=wt)
+        r.git("add", "-A", cwd=wt)
+        r.git("commit", "-q", "-m", "PF-1 R1: more", cwd=wt, env={"GIT_COMMITTER_DATE": "2026-01-03T00:00:00Z"})
+        self.refused(r.tool("dispatch.py", "deploy-check", "PF-1"), "older")
 
     def test_change_after_verdict_fails_gate(self):
         r = self.r
@@ -501,6 +534,28 @@ class TimingSummaryTest(unittest.TestCase):
         self.assertEqual(t["steps"], {"dispatch.verify": 40.0})
         self.assertEqual(t["marks"], ["lead.brief_ready"])
         self.assertIsNone(timing.row_summary(recs, "PF-1", "R9"))
+
+
+    def test_item_summary_and_compare(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import timing
+        def m(t, step, item, row):
+            return {"time": f"2026-01-01T00:{t:02d}:00Z", "kind": "mark", "step": step, "item": item, "row": row}
+        recs = [
+            m(0, "lead.dev_spawned", "PF-1", "R1"), m(10, "lead.dev_done", "PF-1", "R1"),
+            {"time": "2026-01-01T00:12:00Z", "step": "dispatch.verify", "item": "PF-1", "row": "R1", "seconds": 100},
+            m(13, "lead.user_asked", "PF-1", "R1"), m(15, "lead.user_answered", "PF-1", "R1"),
+            {"time": "2026-01-01T00:16:00Z", "step": "dispatch.integrate", "item": "PF-1", "row": "R1", "seconds": 40},
+            m(20, "lead.dev_spawned", "PF-2", "R1"), m(22, "lead.dev_done", "PF-2", "R1"),
+            {"time": "2026-01-01T00:23:00Z", "step": "dispatch.verify", "item": "PF-2", "row": "R1", "seconds": 60},
+            {"time": "2026-01-01T00:24:00Z", "step": "dispatch.integrate", "item": "PF-2", "row": "R1", "seconds": 10},
+        ]
+        s = timing.item_summary(recs, "PF-1")
+        self.assertEqual(s["rows"], [{"row": "R1", "author_s": 600, "verify_s": 100, "integrate_s": 40,
+                                      "user_wait_s": 120, "wall_s": 960}])
+        c = timing.compare(recs, "PF-1", "PF-2")
+        self.assertEqual(c["delta_mean_s"], {"author_s": -480, "verify_s": -40, "integrate_s": -30,
+                                             "user_wait_s": -120, "wall_s": -720})
 
 if __name__ == "__main__":
     unittest.main()

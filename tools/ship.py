@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +26,34 @@ import gen  # noqa: E402
 import status as stmod  # noqa: E402
 
 ENV = {"FACTORY_SCRIPT": "1"}
+
+
+def release_gaps(ctx, iid: str, run_tools: bool = True) -> list[str]:
+    """The release pieces ship needs besides verdicts: security review, threat model entry, rollback note, and a
+    passing cargo audit and cargo deny. run_tools=False only checks the tools are installed (fast; used by
+    dispatch.py start to warn early)."""
+    root, P = ctx.root, []
+    if not (root / f"docs/security/reviews/{iid}.md").exists():
+        P.append(f"no security review docs/security/reviews/{iid}.md")
+    tm = root / "docs/security/THREAT-MODEL.md"
+    if not tm.exists() or iid not in fl.read_text(tm):
+        P.append(f"the threat model does not cover {iid}")
+    if not (root / f"docs/prd/rollback/{iid}.md").exists():
+        P.append(f"no rollback rehearsal docs/prd/rollback/{iid}.md")
+    if (root / "Cargo.toml").exists():
+        for c in (["cargo", "audit"], ["cargo", "deny", "check"]):
+            if not run_tools:
+                if not shutil.which(f"cargo-{c[1]}"):
+                    P.append(f"{' '.join(c)} is not installed")
+                continue
+            try:
+                r = subprocess.run(c, cwd=root, capture_output=True, text=True, timeout=600)
+                fl.write_text(ctx.evidence / f"{iid}-ship" / f"{c[1]}.txt", r.stdout + r.stderr)
+                if r.returncode:
+                    P.append(f"{' '.join(c)} failed")
+            except FileNotFoundError:
+                P.append(f"{' '.join(c)} is not installed")
+    return P
 
 
 def problems(ctx, st, it, version) -> list[str]:
@@ -63,22 +92,7 @@ def problems(ctx, st, it, version) -> list[str]:
         P.append(f"tag {tag} exists")
     if fl.has_remote(root) and fl.git("ls-remote", "--tags", "origin", tag, cwd=root, check=False):
         P.append(f"tag {tag} exists on the remote")
-    if not (root / f"docs/security/reviews/{it['id']}.md").exists():
-        P.append(f"no security review docs/security/reviews/{it['id']}.md")
-    tm = root / "docs/security/THREAT-MODEL.md"
-    if not tm.exists() or it["id"] not in fl.read_text(tm):
-        P.append(f"the threat model does not cover {it['id']}")
-    if not (root / f"docs/prd/rollback/{it['id']}.md").exists():
-        P.append(f"no rollback rehearsal docs/prd/rollback/{it['id']}.md")
-    if (root / "Cargo.toml").exists():
-        for c in (["cargo", "audit"], ["cargo", "deny", "check"]):
-            try:
-                r = subprocess.run(c, cwd=root, capture_output=True, text=True, timeout=600)
-                fl.write_text(ctx.evidence / f"{it['id']}-ship" / f"{c[1]}.txt", r.stdout + r.stderr)
-                if r.returncode:
-                    P.append(f"{' '.join(c)} failed")
-            except FileNotFoundError:
-                P.append(f"{' '.join(c)} is not installed")
+    P += release_gaps(ctx, it["id"])
     return P
 
 

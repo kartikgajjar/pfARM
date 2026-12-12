@@ -27,7 +27,9 @@ ROLES = ("author", "verifier")
 VERDICTS = ("PASS", "PASS+NOTES", "FAIL")
 CAUSES = ("brief-gap", "bar-gap", "data-fact-missing", "scope-too-wide", "cross-cutting-design", "test-harness",
           "tooling", "environment", "lead-process", "agent-definition")
-ID_RE = re.compile(r"^PF-[1-9][0-9]*$")
+# Item ids: R<current release without dots>-<running number in that release> (R020-1, user 2026-12-12);
+# PF-<n> is the older form, kept for PF-1 and PF-2.
+ID_RE = re.compile(r"^(PF-[1-9][0-9]*|R[0-9]{3,}-[1-9][0-9]*)$")
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}:\d{2}|Z)$")
 
 

@@ -15,15 +15,32 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 3. **Rows.** Split into rows a packet can finish in one sitting: `status.py add-row <item> --title ... --model
    standard --where lane --bar "<checkable line>" ...`. Bar lines are checkable by someone who did not write the
    code. Mark web pages `--human-look`.
+   - **Model.** `--model standard` by default. `--model strong` only for rows that parse hostile input (packet or
+     protocol parsers), touch auth, the firewall or a root helper, or carry a security finding. (PF-2: strong rows
+     took 1080 to 1190 s to write, the standard R4 250 s.)
+   - **High-risk paths** (`config/risk-paths.yaml` high_risk: Cargo files, deny.toml, auth, firewall, lab...) go in a
+     packet, never a direct commit, and need an approval record. Ask the user for that approval in the same question
+     that proposes the change, and commit `docs/prd/approvals/<item>-<row>-<what>.json` before verify.
 4. **Brief.** Write `docs/briefs/<item>-<row>.md` with `Fact: <path>[@sha]: <exact text>` lines, `Interface:`
    lines and `Bar:` lines; then `status.py ready <item> <row> --brief <file>`.
 5. **Start.** `python tools/dispatch.py start <item> <row>` (at most 3 at once), then spawn pf-dev with the worktree
-   path, the bar and the brief.
+   path, the bar and the brief. Start prints `release gate (warning...)` lines for what ship will need (security
+   review, threat-model entry, rollback note, cargo audit and cargo deny). On an item's first row, turn each warning
+   into a row or a lead task now, and run `ship.py <item> --version X.Y.Z --dry-run` once; do not leave them
+   for ship time (PF-2 found them at ship and lost about 25 min).
 6. **Verify.** When pf-dev has committed: `python tools/dispatch.py verify <item> <row>`. On FAIL, read the cause,
    fix the brief or the bar (lead-side causes) or send pf-dev back, then verify again.
 7. **Look.** For a human_look row, show the user the page and record their answer with `dispatch.py look`.
 8. **Integrate.** `python tools/dispatch.py integrate <item>` (no prompt, U32). It merges, runs the gate and the
    proof on the merge result, pushes `main`, and removes the packet worktrees.
+8a. **Deploy.** Before any deploy to a router, run `python tools/dispatch.py deploy-check <item>`. It refuses
+   when privileged or risk paths (root helper, service units, install script, risk paths) changed and
+   `docs/security/reviews/<item>.md` is missing or older than the change: run the security review first (PF-2's
+   review ran after the deploy and found a Medium). A deploy is the user's step (AGENTS.md rule 2).
+   - **Prompts while the user is away.** Commands that prompt (scp, ssh, a sudo window, AskUserQuestion) wait
+     for the user. Say in the message before them that they will prompt, and batch them together. When the user
+     has not answered for a while, do not queue more prompting commands; finish the non-prompting work, then
+     ask once. (PF-2: an scp prompt waited 2 h, an ssh check 38 min.)
 9. **Built.** When every row is done: `status.py item-status <item> built`. Shipping is `ship.py` (asks).
 10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`. Mark the lead's own steps as
     they happen: `python tools/timing.py mark lead.<step> --item <item> --row <row> [--note ...]` (brief_ready,
@@ -31,7 +48,12 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
     `python tools/timing.py sync --item <item>` (writes each row's `timing` into backlog.json) and read
     `timing.py report` for the slowest steps. Record each performance finding on the item with
     `timing.py finding <item> --step S --seconds N --text T --action A` (kept in backlog.json `harness_findings`).
+    When an item is built, run `timing.py compare <previous item> <item>` (per row: author, verify, integrate,
+    user wait, wall) and record in `docs/learning-process.md` whether the rules added since the previous item
+    moved the numbers.
 11. **Learn.** After a FAIL or a surprise, add a line to `docs/learning-process.md` and capture it to Open Brain.
+    A lesson with an action is not done until it is a rule: a check in a factory script (with a self-test) or a
+    line in this skill. Note in the lesson's row where the rule lives.
 
 Never: write product code in the main tree, edit verdicts or state by hand, change a live router, push --force.
 

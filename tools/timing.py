@@ -6,6 +6,8 @@
   timing.py sync [--item ITEM]                               write each row's timing summary into backlog.json
   timing.py finding ITEM --step S --seconds N --text T --action A
                                                               record a harness performance finding on the item
+  timing.py summary ITEM [--json]                            per row: author, verify, integrate, user-wait, wall s
+  timing.py compare BEFORE AFTER [--json]                    two items' summaries and the change in the means
   timing.py report [--item ITEM] [--json]                    per step: count, total, mean, max seconds; then the
                                                               lead timeline per row with the gap between marks
 
@@ -81,6 +83,50 @@ def row_summary(recs: list[dict], item: str, row: str) -> dict | None:
             "steps": steps, "marks": [m["step"] for m in mine if m.get("kind") == "mark"]}
 
 
+def _pairs(marks: list[dict], start: str, end: str) -> float:
+    """Seconds between each start mark and the next end mark (author time, user wait)."""
+    total, t0 = 0.0, None
+    for m in marks:
+        if m["step"] == start and t0 is None:
+            t0 = parse_time(m["time"])
+        elif m["step"] == end and t0 is not None:
+            total, t0 = total + (parse_time(m["time"]) - t0).total_seconds(), None
+    return round(total)
+
+
+def item_summary(recs: list[dict], item: str) -> dict:
+    """Per row of the item: author, verify, integrate, user-wait and wall seconds; then the item means."""
+    rows: dict[str, list[dict]] = {}
+    for r in recs:
+        if r.get("item") == item and r.get("row") and not r["step"].startswith("timing."):
+            rows.setdefault(r["row"], []).append(r)
+    out = []
+    for row in sorted(rows, key=lambda x: (len(x), x)):
+        rs = sorted(rows[row], key=lambda r: parse_time(r["time"]))
+        marks = [r for r in rs if r.get("kind") == "mark"]
+        step = lambda s: round(sum(float(r.get("seconds", 0)) for r in rs if r["step"] == s and r.get("kind") != "mark"))
+        out.append({"row": row, "author_s": _pairs(marks, "lead.dev_spawned", "lead.dev_done"),
+                    "verify_s": step("dispatch.verify"), "integrate_s": step("dispatch.integrate"),
+                    "user_wait_s": _pairs(marks, "lead.user_asked", "lead.user_answered"),
+                    "wall_s": round((parse_time(rs[-1]["time"]) - parse_time(rs[0]["time"])).total_seconds())})
+    keys = ["author_s", "verify_s", "integrate_s", "user_wait_s", "wall_s"]
+    mean = {k: round(sum(o[k] for o in out) / len(out)) for k in keys} if out else {}
+    return {"item": item, "rows": out, "mean": mean}
+
+
+def compare(recs: list[dict], before: str, after: str) -> dict:
+    a, b = item_summary(recs, before), item_summary(recs, after)
+    delta = {k: b["mean"].get(k, 0) - a["mean"].get(k, 0) for k in a["mean"]} if a["mean"] and b["mean"] else {}
+    return {"before": a, "after": b, "delta_mean_s": delta}
+
+
+def _print_summary(s: dict) -> None:
+    print(f"{s['item']}: {'row':6} {'author':>7} {'verify':>7} {'integr':>7} {'wait':>7} {'wall':>7}")
+    for o in s["rows"] + ([{"row": "mean", **s["mean"]}] if s["mean"] else []):
+        print(f"{'':{len(s['item']) + 2}}{o['row']:6} {o['author_s']:>7} {o['verify_s']:>7} {o['integrate_s']:>7} "
+              f"{o['user_wait_s']:>7} {o['wall_s']:>7}")
+
+
 def _backlog_path(cwd=None) -> Path:
     root = fl.main_tree(cwd)
     if Path(fl.git("rev-parse", "--show-toplevel", cwd=cwd).strip()).resolve() != root.resolve():
@@ -132,6 +178,13 @@ def main():
     m.add_argument("--row", default="")
     m.add_argument("--note", default="")
     m.add_argument("--at", default="", help="ISO time the step happened, when recorded afterwards")
+    sm = sub.add_parser("summary")
+    sm.add_argument("item")
+    sm.add_argument("--json", action="store_true")
+    cp = sub.add_parser("compare")
+    cp.add_argument("before")
+    cp.add_argument("after")
+    cp.add_argument("--json", action="store_true")
     fd = sub.add_parser("finding")
     fd.add_argument("item")
     fd.add_argument("--step", required=True)
@@ -161,6 +214,17 @@ def main():
     if a.cmd == "sync":
         n = sync(a.item)
         print(f"timing: {n} row(s) updated in docs/prd/backlog.json")
+        return 0
+    if a.cmd in ("summary", "compare"):
+        out = item_summary(load(), a.item) if a.cmd == "summary" else compare(load(), a.before, a.after)
+        if a.json:
+            print(json.dumps(out, indent=2))
+        elif a.cmd == "summary":
+            _print_summary(out)
+        else:
+            _print_summary(out["before"])
+            _print_summary(out["after"])
+            print("change in the means (after - before): " + ", ".join(f"{k} {v:+}" for k, v in out["delta_mean_s"].items()))
         return 0
     rep = report(load(), a.item)
     if a.json:

@@ -36,6 +36,9 @@ win over older ones; a changed decision gets a new id that names the one it repl
 | U30 | 2026-12-11 | PF-2 rows: R1 site names from TLS and QUIC handshakes, R2 classifier with the first 10 protocols, R3 the other 10, R4 Traffic page. Device fingerprinting is a later backlog item, not PF-2. | Chose "4 rows, no fingerprinting (Recommended)" |
 | U31 | 2026-12-11 | PF-2 privacy: handshake names follow the R5 rules: shown per device, only hourly totals on disk, packet contents never stored or logged. | Chose "Same as now (Recommended)" |
 | U32 | 2026-12-12 | Integrate no longer asks: `dispatch.py integrate` runs without a permission prompt once a row is verified (the gate and the proof still run on the merge result). Ship and the human look still ask. Changes U11 for integrate only. | "remove the integrate approval prompt" |
+| U33 | 2026-12-12 | Lessons become rules: `dispatch.py start` warns about release-gate gaps; `dispatch.py deploy-check` refuses a deploy when privileged or risk paths changed without a current security review; pf-lead rules for model choice, high-risk approvals asked up front, and prompting steps while the user is away; `timing.py summary` and `compare` measure each item against the previous one. | "yes, turn the lessons into rules and test them" |
+| U34 | 2026-12-12 | Requirement (item) ids are the current release without dots plus a running number within that release: R020-1, R020-2 while VERSION is 0.2.0. PF-1 and PF-2 keep their ids. | "requirement number to be current release without decimal e.g. R020-[running number]" |
+| U35 | 2026-12-12 | Backlog R020-1: each GitHub release carries the built binaries (aarch64 musl pfarm and pfarm-helper) with SHA-256 sums. | "for backlog, include binary with release." |
 
 Derived: tier T3 (public exposure, auth writes, always on). Max parallel agents: 3.
 Budgets: AGENTS.md 24,000 bytes; 10 minutes per check; 7 days stale; no suite cap.

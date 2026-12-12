@@ -315,9 +315,22 @@ def cmd_console(st, a):
 
 def all_ids(text):
     try:
-        return [int(i["id"].split("-")[1]) for i in json.loads(text)["items"]]
+        return [i["id"] for i in json.loads(text)["items"]]
     except Exception:
         return []
+
+
+def release_prefix(root) -> str:
+    """R + the current release (VERSION) without dots: 0.2.0 -> R020."""
+    p = Path(root) / "VERSION"
+    v = fl.read_text(p).strip() if p.exists() else "0.0.0"
+    return "R" + v.replace(".", "")
+
+
+def next_item_id(ids, prefix: str) -> str:
+    """The next running number within the release: R020-1, R020-2, ..."""
+    ns = [int(i.rsplit("-", 1)[1]) for i in ids if i.startswith(prefix + "-")]
+    return f"{prefix}-{max(ns, default=0) + 1}"
 
 
 def cmd_next_id(st, a):
@@ -328,7 +341,7 @@ def cmd_next_id(st, a):
         remote = fl.show_file(f"origin/{ctx.default}", "docs/prd/backlog.json", ctx.root)
         if remote:
             ids += all_ids(remote)
-    print(f"PF-{max(ids, default=0) + 1}")
+    print(next_item_id(ids, release_prefix(ctx.root)))
     return 0
 
 
@@ -336,8 +349,7 @@ def cmd_add_item(st, a):
     require_main_tree(st.ctx)
     with fl.Lock(st.ctx.state):
         b = st.backlog()
-        n = max(all_ids(json.dumps(b)), default=0) + 1
-        item = f"PF-{n}"
+        item = next_item_id(all_ids(json.dumps(b)), release_prefix(st.ctx.root))
         b["items"].append({"id": item, "title": a.title, "status": "decided", "created": fl.now()[:10], "rows": []})
         st.save_backlog(b)
         st.event(item, "item-added", note=a.title)

@@ -19,7 +19,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^PF-[1-9][0-9]*$"
+            "pattern": "^(PF-[1-9][0-9]*|R[0-9]{3,}-[1-9][0-9]*)$"
           },
           "title": {
             "type": "string",
