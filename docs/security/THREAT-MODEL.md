@@ -33,4 +33,4 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
-- Unverified code reaching main -> gate with verdict coverage, branch protection on `main` (pending the user).
+- Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).

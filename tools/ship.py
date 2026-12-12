@@ -56,6 +56,21 @@ def release_gaps(ctx, iid: str, run_tools: bool = True) -> list[str]:
     return P
 
 
+def version_gap(root, version: str) -> str | None:
+    """pfarm --version reports the Cargo workspace version, so it must already be the version being shipped."""
+    cargo = Path(root) / "Cargo.toml"
+    if not cargo.exists():
+        return None
+    try:
+        import tomllib
+        have = tomllib.loads(fl.read_text(cargo))["workspace"]["package"]["version"]
+    except (ImportError, KeyError, ValueError):
+        return None
+    if have != version:
+        return f"the Cargo.toml workspace version is {have}, not {version} (bump it in a packet before the ship)"
+    return None
+
+
 def problems(ctx, st, it, version) -> list[str]:
     root, P = ctx.root, []
     if fl.current_branch(root) != ctx.default:
@@ -92,6 +107,9 @@ def problems(ctx, st, it, version) -> list[str]:
         P.append(f"tag {tag} exists")
     if fl.has_remote(root) and fl.git("ls-remote", "--tags", "origin", tag, cwd=root, check=False):
         P.append(f"tag {tag} exists on the remote")
+    gap = version_gap(root, version)
+    if gap:
+        P.append(gap)
     P += release_gaps(ctx, it["id"])
     return P
 

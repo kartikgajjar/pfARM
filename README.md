@@ -1,5 +1,8 @@
 # pfArm
 
+[![ci](https://github.com/kartikgajjar/pfArm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kartikgajjar/pfArm/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 pfArm is an open-source, pfSense-type firewall and router system for ARM boards, written in Rust.
 
 **Vision (U18):** a full router system that owns the firewall (nftables), DHCP and DNS configuration of an ARM
@@ -19,11 +22,52 @@ without warranties or conditions of any kind, under the Apache License 2.0 (sect
 the security and availability of any network you run pfArm on. Keep a tested way to bypass or restore your router
 before you install or change it.
 
-## License
+## Get it
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Releases are on the [releases page](https://github.com/kartikgajjar/pfArm/releases). From the release after
+v0.2.0 on, each one carries a static `aarch64-unknown-linux-musl` build of `pfarm` and `pfarm-helper`, SHA-256
+sums, an SBOM and a build provenance attestation:
+
+```sh
+sha256sum -c SHA256SUMS
+gh attestation verify pfarm-<version>-aarch64-unknown-linux-musl.tar.gz -R kartikgajjar/pfArm
+```
+
+There is no supported install procedure yet (pre-alpha). `pfarm --version` prints the version, commit and build
+date; `pfarm passwd` sets the admin password; `pfarm serve --config <file>` runs the console.
+
+## Build and test from source
+
+With the Rust version in [`.github/rust-version`](.github/rust-version):
+
+```sh
+cargo test --all
+cargo clippy --all-targets -- -D warnings
+python packaging/cross-build.py    # static arm64 binaries; needs cargo-zigbuild and the ziglang pip package
+```
+
+## Documentation
+
+| Read | For |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the processes, crates and data flow |
+| [docs/features/](docs/features) | what each console page shows |
+| [docs/security/THREAT-MODEL.md](docs/security/THREAT-MODEL.md) | what pfArm defends against |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | decisions and their reasons |
+| [CHANGELOG.md](CHANGELOG.md) | what each release changed |
+| [docs/SDLC.md](docs/SDLC.md), [docs/MAINTAINING.md](docs/MAINTAINING.md) | how the project is run, released and repaired |
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: start with [CONTRIBUTING](.github/CONTRIBUTING.md) and the
+[Code of Conduct](.github/CODE_OF_CONDUCT.md). Report vulnerabilities privately: [SECURITY](.github/SECURITY.md).
 
 ## How this repo is built
 
 Work is planned in `docs/prd/backlog.json` and delivered through the agentic factory described in
-[AGENTS.md](AGENTS.md) and [docs/ENGINEERING.md](docs/ENGINEERING.md).
+[AGENTS.md](AGENTS.md) and [docs/ENGINEERING.md](docs/ENGINEERING.md): every product change is checked by an
+independent verifier before it reaches `main`.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

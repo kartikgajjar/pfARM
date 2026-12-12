@@ -11,9 +11,9 @@ The status.py usage block is inserted at {{STATUS_USAGE}}.
 """
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -27,8 +27,8 @@ def outputs(ctx) -> dict:
     root = ctx.root
     out = {}
     shared = fl.read_text(root / "tools/agents/_shared.md")
-    usage = subprocess.run([sys.executable, str(root / "tools/status.py"), "--help"], capture_output=True, text=True,
-                           encoding="utf-8", cwd=root).stdout.replace("\r\n", "\n").strip()
+    # The module docstring, not `--help`: argparse output differs between Python versions and terminal widths.
+    usage = (ast.get_docstring(ast.parse(fl.read_text(root / "tools/status.py"))) or "").strip()
     models = ctx.profile["models"]
     for src in sorted((root / "tools/agents").glob("*.md")):
         if src.name.startswith("_"):

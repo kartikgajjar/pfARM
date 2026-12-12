@@ -39,6 +39,19 @@ The lead loop is the `pf-lead` skill; the lab is the `verify-pfarm` skill.
 Tier T3 (public, auth, always on): every product change is verified by the verifier role. Autonomy ceiling A1,
 working level A0 until the factory proof is accepted (U11): ship always asks the user; integrate runs without asking (U32).
 
+## Community and CI
+
+Outside work arrives as GitHub issues (forms) and pull requests (`.github/CONTRIBUTING.md`). An accepted issue
+becomes a backlog item whose title ends with `(#<issue>)`; the backlog stays the plan of record. A product pull
+request is never merged directly: its commits go through a packet (`docs/MAINTAINING.md`).
+
+CI: `ci` (fmt, clippy, tests on Linux, cargo-deny, aarch64 cross-build, arm64 smoke test) and `factory-gate`.
+Workflows are high-risk paths: actions pinned by commit SHA, least-privilege `permissions`, no checkout in a
+`pull_request_target` workflow (self-tested). A release is `ship.py` pushing the tag; `release.yml` builds,
+attests and publishes the assets. Never create, move or delete a release tag by hand. Repository settings are in
+`tools/repo_settings.py`: an agent runs the comparison only, the user applies. An agent never approves or merges
+its own pull request.
+
 ## Commands
 
 | Command | What |
@@ -48,6 +61,7 @@ working level A0 until the factory proof is accepted (U11): ship always asks the
 | `python tools/profile.py level` | tier and working level |
 | `python tools/dispatch.py start/verify/integrate` | packet life cycle |
 | `python tools/gate.py --report` | the gate on the current branch |
+| `python tools/repo_settings.py` | live GitHub settings against the ones in code (read-only) |
 | `python tools/gen.py` / `--check` | regenerate agents, skills, guard copy; drift check |
 | `python -m unittest discover -s tools/tests` | factory self-tests |
 

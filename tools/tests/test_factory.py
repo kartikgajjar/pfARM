@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -556,6 +557,73 @@ class TimingSummaryTest(unittest.TestCase):
         c = timing.compare(recs, "PF-1", "PF-2")
         self.assertEqual(c["delta_mean_s"], {"author_s": -480, "verify_s": -40, "integrate_s": -30,
                                              "user_wait_s": -120, "wall_s": -720})
+
+
+class LifecycleTest(unittest.TestCase):
+    """Checks for the community and automation files (docs/SDLC.md)."""
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def test_ship_version_gap(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import ship
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(ship.version_gap(d, "0.3.0"))
+            (Path(d) / "Cargo.toml").write_text('[workspace.package]\nversion = "0.2.0"\n', encoding="utf-8")
+            self.assertIn("is 0.2.0, not 0.3.0", ship.version_gap(d, "0.3.0"))
+            self.assertIsNone(ship.version_gap(d, "0.2.0"))
+
+    def test_repo_settings_shape(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import repo_settings as rs
+        names = [n for n, _, _ in rs.LABELS]
+        self.assertEqual(len(names), len(set(names)))
+        for _, colour, text in rs.LABELS:
+            self.assertRegex(colour, r"^[0-9a-f]{6}$")
+            self.assertLessEqual(len(text), 100)
+        for r in rs.RULESETS:
+            self.assertEqual(r["enforcement"], "active")
+            self.assertTrue(r["rules"])
+        # a live ruleset is in sync only when it has every wanted value; fields GitHub adds are ignored
+        want = rs.RULESETS[1]
+        live = json.loads(json.dumps(want)) | {"id": 7, "source_type": "Repository"}
+        live["rules"][1]["parameters"]["do_not_enforce_on_create"] = False
+        live["rules"].reverse()
+        self.assertTrue(rs.covers(live, want))
+        live["rules"][0]["parameters"]["required_status_checks"] = [{"context": "ci"}]
+        self.assertFalse(rs.covers(live, want), "a dropped required check must be reported")
+        self.assertFalse(rs.covers(json.loads(json.dumps(want)) | {"bypass_actors": []}, want))
+        self.assertFalse(rs.covers(json.loads(json.dumps(want)) | {"conditions": rs.TAGS}, want))
+        # the history and fixed-tag rulesets have no bypass at all
+        self.assertEqual([r["name"] for r in rs.RULESETS if not r["bypass_actors"]], ["main: history", "release tags: fixed"])
+
+    def test_workflows_pinned_and_least_privilege(self):
+        wf = sorted((self.ROOT / ".github/workflows").glob("*.yml"))
+        self.assertTrue(wf)
+        for p in wf:
+            text = p.read_text(encoding="utf-8")
+            self.assertRegex(text, r"(?m)^permissions:", f"{p.name}: no top-level permissions")
+            for m in re.finditer(r"(?m)^\s*(?:- )?uses:\s*(\S+)", text):
+                ref = m.group(1)
+                if ref.startswith("./"):
+                    continue
+                self.assertRegex(ref, r"@[0-9a-f]{40}$", f"{p.name}: {ref} is not pinned to a commit")
+            if "pull_request_target" in text:
+                self.assertNotIn("actions/checkout", text, f"{p.name}: pull_request_target must not check out code")
+            # the write-all token is never asked for
+            self.assertNotIn("write-all", text)
+        # labels used by issue forms and the labeler exist in the settings (or are GitHub defaults)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import repo_settings as rs
+        known = {n for n, _, _ in rs.LABELS} | {"bug", "enhancement", "documentation"}
+        used = set()
+        for p in (self.ROOT / ".github/ISSUE_TEMPLATE").glob("*.yml"):
+            m = re.search(r"(?m)^labels:\s*\[(.*)\]", p.read_text(encoding="utf-8"))
+            if m:
+                used |= {x.strip().strip('"') for x in m.group(1).split(",")}
+        for line in (self.ROOT / ".github/labeler.yml").read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith((" ", "#")):
+                used.add(line.rstrip(":").strip('"'))
+        self.assertFalse(used - known, f"labels not in tools/repo_settings.py: {used - known}")
 
 if __name__ == "__main__":
     unittest.main()

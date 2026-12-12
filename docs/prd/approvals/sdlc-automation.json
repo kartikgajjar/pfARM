@@ -1,0 +1,13 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-12",
+  "decision": "U36: community and automation lifecycle. Adds the workflows ci.yml, build.yml, release.yml and pr-labels.yml and changes factory-gate.yml (checkout pinned by commit, proof commands moved to ci.yml), on the branch sdlc/automation. The user asked for these workflows; merging the pull request is the user's confirmation of this record.",
+  "user_words": "Do not stop at recommendations or documentation. Inspect the repository, make appropriate engineering decisions, implement the required capabilities and validate them.",
+  "paths": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/build.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/pr-labels.yml",
+    ".github/workflows/factory-gate.yml"
+  ]
+}

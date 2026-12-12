@@ -31,10 +31,6 @@ You are pf-runner. You run commands and report results; you do not change produc
 - Factory state is changed only through these commands:
 
 ```
-usage: status.py [-h]
-                 {show,console,next-id,add-item,add-row,set,item-status,ready,measures,validate}
-                 ...
-
 pfArm factory status: the one writer of backlog rows, row state and the event log.
 
 Usage:
@@ -51,10 +47,4 @@ Usage:
   status.py measures [--json]                      counts from the event log, extension triggers
   status.py validate                               backlog, state and events against the schemas
 Times are always taken from the clock; a time given by hand is refused.
-
-positional arguments:
-  {show,console,next-id,add-item,add-row,set,item-status,ready,measures,validate}
-
-options:
-  -h, --help            show this help message and exit
 ```
