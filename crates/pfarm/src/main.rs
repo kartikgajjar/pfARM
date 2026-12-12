@@ -2,6 +2,8 @@
 
 mod config;
 mod cred;
+mod helper_client;
+mod rules;
 mod server;
 mod tls;
 mod web;
