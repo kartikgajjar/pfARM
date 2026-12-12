@@ -1,0 +1,66 @@
+{
+  "item": "PF-1",
+  "row": "R7",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "761e03857d3772ff370589e545b1169f4ead9ca34448a5eb9b4e7eff1520dc59",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "b595926572e132dc4f25d22d4b6b51654f1772ba",
+    "Cargo.toml": "6427b4008ace9e100ad8c1832ed02f9d379d9661",
+    "crates/pfarm/build.rs": "93f0024ddab125c52b98af770aead573de9beaf0",
+    "crates/pfarm/src/main.rs": "cbaf52a7b66b930db22372794c88ab5f04fa0711",
+    "crates/pfarm/src/version.rs": "87ec5131e7923c15b22f531ab4fb8d15f06f6b60",
+    "crates/pfarm/src/web.rs": "2b2058ab568c3cfb4bf55ea484d5b7d2c0c85f9e",
+    "crates/pfarm/templates/base.html": "ac8252465a9fa8aa27e384ab076f4456dcd6761b",
+    "crates/pfarm/templates/health.html": "67bd60b2fe6cde23899a92cd36db389a463b546a"
+  },
+  "head": "821481271d5ff8d2e8455bd77cb69c1ac65f4a80",
+  "checked": [
+    {
+      "bar": "Every page (login included) shows the version in the footer next to the warranty line: \"pfArm <crate version> (<short git commit>, built <UTC date>)\", and `pfarm --version` prints the same text.",
+      "result": "met",
+      "evidence": "templates/base.html footer renders crate::version::TEXT after the warranty sentence; login.html:1 extends base.html; version.rs builds TEXT = \"pfArm \" + CARGO_PKG_VERSION + \" (\" + commit + \", built \" + date + \")\"; main.rs `--version` arm prints version::TEXT (the same constant). Tests: web::tests page loop asserts text.contains(version::TEXT) for each authed page, web::tests::login_footer_shows_version (ok in proof), main tests assert run([\"--version\"]) ok and [\"--version\",\"x\"] err."
+    },
+    {
+      "bar": "The commit and date are captured at build time by a build script: the commit from `git rev-parse --short=8 HEAD` with \"-dirty\" appended when the tree has uncommitted changes, \"unknown\" when git is not available; PFARM_BUILD_COMMIT and SOURCE_DATE_EPOCH, when set, override them (for reproducible builds); the cross-build still works.",
+      "result": "met",
+      "evidence": "crates/pfarm/build.rs: commit() reads PFARM_BUILD_COMMIT first, then `git rev-parse --short=8 HEAD`, returns \"unknown\" when git fails, appends \"-dirty\" when `git status --porcelain` is non-empty; date() uses SOURCE_DATE_EPOCH else now, formatted YYYY-MM-DD UTC via civil-from-days; rerun-if-env-changed for both vars and rerun-if-changed on the git-path of HEAD and of the ref it points to. Cross: linux_proof.py:53-57 runs cargo-zigbuild clippy --target aarch64-unknown-linux-musl and the Linux test build; proof shows 'Compiling pfarm v0.2.0' and 'linux_proof: 2 Linux test binaries, 0 failed', exit 0."
+    },
+    {
+      "bar": "The workspace version is bumped to 0.2.0 (the Traffic release) and the /health page shows the version under System.",
+      "result": "met",
+      "evidence": "Cargo.toml [workspace.package] version = \"0.2.0\"; Cargo.lock pfarm and pfarm-helper 0.2.0; proof prints 'Compiling pfarm v0.2.0'; templates/health.html adds <tr><th>Version</th><td>{{ crate::version::TEXT }}</td></tr> as the first row of the System table."
+    },
+    {
+      "bar": "No <script; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop, with a test that the footer contains the version text.",
+      "result": "met",
+      "evidence": "Proof: fmt exit 0, clippy exit 0, cargo test --all exit 0 (122 + 8 passed), linux_proof 127 passed; web::tests::no_template_or_served_file_contains_script ok, page loop now also asserts !contains(\"<script\"); footer-version tests: web::tests::login_footer_shows_version and the page loop assertion."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/build.rs",
+      "text": "The -dirty flag can go stale. build.rs only reruns when build.rs, HEAD, the branch ref or the two env vars change. A source edit after a clean build recompiles the crate but does not rerun the build script, so that binary shows the clean commit without \"-dirty\". Builds from a clean, committed main (the deploy path) are correct. To make the flag reliable, also emit rerun-if-changed for the git index path (`git rev-parse --git-path index`) or for the source dirs."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/build.rs",
+      "text": "An invalid SOURCE_DATE_EPOCH (not an integer) is ignored without a warning and the current time is used, so a reproducible build can quietly stop being reproducible. Consider `cargo:warning` or failing the build."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/base.html",
+      "text": "The login page shows the exact version and commit to anyone who has not logged in. The Bar requires this and the console is LAN-only, so this is accepted. It is recorded only as a small information disclosure."
+    },
+    {
+      "severity": "note",
+      "text": "Scope is clean: only the build script, version module, footer, one Health row, --version and the version bump changed. No home-network values, no shell or nft input from users (build.rs runs git with fixed arguments at build time), no live-router contact. Askama escapes TEXT, so a strange PFARM_BUILD_COMMIT value cannot inject HTML."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R7-1",
+  "time": "2026-12-11T23:38:13-08:00"
+}

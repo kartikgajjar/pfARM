@@ -614,7 +614,19 @@ mod tests {
                 assert!(text.contains(&format!("href=\"{link}\"")));
             }
             assert!(text.contains("pfArm comes with ABSOLUTELY NO WARRANTY"));
+            assert!(text.contains(crate::version::TEXT), "{path}");
+            assert!(!text.contains("<script"));
         }
+    }
+
+    #[tokio::test]
+    async fn login_footer_shows_version() {
+        let app = app();
+        let res = send(&app, get_with("/login", None)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = text_of(res).await;
+        assert!(text.contains(crate::version::TEXT));
+        assert!(text.contains("ABSOLUTELY NO WARRANTY"));
     }
 
     #[tokio::test]

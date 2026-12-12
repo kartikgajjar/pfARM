@@ -15,12 +15,13 @@ mod rules;
 mod server;
 mod tls;
 mod traffic;
+mod version;
 mod web;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:\n  pfarm serve [--config PATH]\n  pfarm passwd [--hash-file PATH]\n\npfArm comes with ABSOLUTELY NO WARRANTY.";
+const USAGE: &str = "usage:\n  pfarm serve [--config PATH]\n  pfarm passwd [--hash-file PATH]\n  pfarm --version\n\npfArm comes with ABSOLUTELY NO WARRANTY.";
 
 /// Returns the value of `--flag VALUE` if present; rejects anything else.
 fn single_option(args: &[String], flag: &str) -> Result<Option<PathBuf>, String> {
@@ -44,6 +45,10 @@ fn run(args: &[String]) -> Result<(), String> {
             let file = single_option(rest, "--hash-file")?
                 .unwrap_or_else(|| PathBuf::from(config::DEFAULT_HASH_FILE));
             cred::run(&file)
+        }
+        Some((cmd, [])) if cmd == "--version" => {
+            println!("{}", version::TEXT);
+            Ok(())
         }
         _ => Err(USAGE.to_string()),
     }
@@ -79,5 +84,7 @@ mod tests {
         assert!(single_option(&v(&["--other", "x"]), "--config").is_err());
         assert!(run(&v(&[])).is_err());
         assert!(run(&v(&["bogus"])).is_err());
+        assert!(run(&v(&["--version"])).is_ok());
+        assert!(run(&v(&["--version", "x"])).is_err());
     }
 }
