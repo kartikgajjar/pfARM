@@ -56,10 +56,14 @@ def compare(items: list[dict], issues: list[dict] | None) -> list[str]:
             out.append(f"item {it['id']} is built (on main): close #{n} as completed; the release comments on it")
         if st == "shipped" and is_open:
             out.append(f"item {it['id']} is shipped but #{n} is still open")
-    for iss in issues or []:
-        if iss["state"].upper() == "OPEN" and "accepted" in iss["labels"] and iss["number"] not in linked:
-            out.append(f"#{iss['number']} is accepted and has no backlog item yet (fine until work starts)")
     return out
+
+
+def queued(items: list[dict], issues: list[dict] | None) -> list[int]:
+    """Accepted open issues without a backlog item: waiting for work to start, which is not a disagreement."""
+    linked = {issue_of(it) for it in items}
+    return sorted(i["number"] for i in issues or []
+                  if i["state"].upper() == "OPEN" and "accepted" in i["labels"] and i["number"] not in linked)
 
 
 def propose_version(current: str, labels: set[str]) -> str:
@@ -114,6 +118,9 @@ def main() -> int:
         waiting = [i["number"] for i in issues if i["state"].upper() == "OPEN" and "needs-triage" in i["labels"]]
         if waiting:
             notes.append("waiting for triage: " + ", ".join(f"#{n}" for n in sorted(waiting)))
+        waiting = queued(items, issues)
+        if waiting:
+            notes.append("accepted, no backlog item yet (made when work starts): " + ", ".join(f"#{n}" for n in waiting))
         prs = gh_json("pr", "list", "--state", "open", "--json", "number,isDraft")
         if prs:
             notes.append("open pull requests: " + ", ".join(f"#{p['number']}" + (" (draft)" if p["isDraft"] else "")

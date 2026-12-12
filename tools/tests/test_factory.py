@@ -671,7 +671,11 @@ class LifecycleTest(unittest.TestCase):
         self.assertIn("not the label accepted", rc.compare([item("Thing (#7)", "in work")], [issue(7, "OPEN")])[0])
         self.assertIn("close #7", rc.compare([item("Thing (#7)", "built")], [issue(7, "OPEN", "accepted")])[0])
         self.assertIn("still open", rc.compare([item("Thing (#7)", "shipped")], [issue(7, "OPEN", "accepted")])[0])
-        self.assertIn("no backlog item", rc.compare([], [issue(8, "OPEN", "accepted")])[0])
+        # an accepted issue whose work has not started is a note, not drift
+        self.assertEqual(rc.compare([], [issue(8, "OPEN", "accepted")]), [])
+        self.assertEqual(rc.queued([], [issue(8, "OPEN", "accepted"), issue(9, "CLOSED", "accepted")]), [8])
+        self.assertEqual(rc.queued([item("Thing (#8)", "decided")], [issue(8, "OPEN", "accepted")]), [])
+        self.assertEqual(rc.queued([], None), [])
         self.assertEqual(rc.compare([], [issue(8, "OPEN", "needs-triage"), issue(9, "CLOSED", "accepted")]), [])
         # version proposal: SemVer, a breaking change before 1.0 raises the minor number
         self.assertEqual(rc.propose_version("0.2.0", {"bug"}), "0.2.1")
@@ -694,6 +698,11 @@ class LifecycleTest(unittest.TestCase):
             if name in ("verify", "announce"):
                 self.assertNotIn("actions/checkout", body, name)
         self.assertNotIn("contents: write", jobs["announce"])
+        # the announcement is repeated only if the workflow itself has not made it: other people's text does not count
+        self.assertIn('github-actions[bot]', jobs["announce"])
+        # backticks inside double quotes would run as commands in the summary step
+        ci = (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(ci, r'echo "[^"\n]*`')
 
     def test_issue_forms(self):
         forms = sorted((self.ROOT / ".github/ISSUE_TEMPLATE").glob("*.yml"))

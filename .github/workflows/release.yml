@@ -188,7 +188,10 @@ jobs:
         run: |
           for n in $ISSUES; do
             case "$n" in *[!0-9]*) continue ;; esac
-            if gh issue view "$n" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "Released in [$TAG]"; then
+            # Only this workflow's own earlier comment counts: anyone can write the same words.
+            if gh api "repos/$GH_REPO/issues/$n/comments" --paginate \
+                --jq '.[] | select(.user.login == "github-actions[bot]") | .body' 2>/dev/null \
+                | grep -Fq "Released in [$TAG]"; then
               continue
             fi
             gh issue comment "$n" --body "Released in [$TAG]($URL)." || echo "::warning::could not comment on #$n"

@@ -93,9 +93,9 @@ jobs:
             echo
             echo "| Job | Result | Reproduce locally |"
             echo "|---|---|---|"
-            echo "| fmt, clippy, test | $RUST | `python tools/dev.py check` |"
-            echo "| licenses, sources, advisories | $DENY | `cargo deny check` |"
-            echo "| aarch64 build, arm64 smoke test | $BUILD | `python packaging/cross-build.py` |"
+            printf '| fmt, clippy, test | %s | `python tools/dev.py check` |\n' "$RUST"
+            printf '| licenses, sources, advisories | %s | `cargo deny check` |\n' "$DENY"
+            printf '| aarch64 build, arm64 smoke test | %s | `python packaging/cross-build.py` |\n' "$BUILD"
             echo
             echo "A job that is skipped or cancelled counts as not passed. Next step for a failure: open the job, the"
             echo "failing step prints the command; see .github/CONTRIBUTING.md (contributors) or docs/MAINTAINING.md."
