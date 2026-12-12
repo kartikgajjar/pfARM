@@ -27,7 +27,7 @@ use crate::apps::{self, Apps};
 use crate::conntrack::{self, Flow, FlowTracker};
 use crate::dnslog::{DnsAnswers, LogTail};
 use crate::handshakes::{self, Names};
-use crate::history::{self, HistoryFile, Stats, DAY, HOUR, OTHER};
+use crate::history::{self, FlowMark, HistoryFile, NameFrom, Stats, DAY, HOUR, OTHER};
 use crate::netdev::{self, IfCounters, Speed};
 use crate::rdns::{self, RdnsCache};
 
@@ -129,9 +129,10 @@ pub const UNKNOWN_PROTOCOL: &str = "Unknown";
 
 /// A counted flow's protocol: from its captured payloads when the capture saw it, else guessed
 /// from its server address and port (conntrack's original direction: the source is the
-/// client). A guess is counted under the same name as a detection. ESP and AH flows have no
-/// ports: their IP protocol number names them (IPsec).
-fn protocol_of(f: &Flow, entry: Option<&handshakes::Entry>, known: &Known) -> &'static str {
+/// client). Returns the name and whether it is only a guess (`How::is_guess`): a port guess is
+/// never reported as a detection. ESP and AH flows have no ports: their IP protocol number names
+/// them (IPsec). A flow with no answer is "Unknown" and not a guess.
+fn protocol_of(f: &Flow, entry: Option<&handshakes::Entry>, known: &Known) -> (&'static str, bool) {
     let verdict = match entry {
         Some(e) => e.verdict(known),
         None if Transport::from_ip(f.proto).is_none() => engine::by_ip_protocol(f.proto),
@@ -147,7 +148,7 @@ fn protocol_of(f: &Flow, entry: Option<&handshakes::Entry>, known: &Known) -> &'
             flow.and_then(|flow| engine::guess(&flow, known))
         }
     };
-    verdict.map_or(UNKNOWN_PROTOCOL, |v| v.protocol)
+    verdict.map_or((UNKNOWN_PROTOCOL, false), |v| (v.protocol, v.is_guess()))
 }
 
 fn is_private(ip: &IpAddr) -> bool {
@@ -393,23 +394,41 @@ impl Core {
         for (f, up, down) in &pending.counted {
             let entry = handshakes::key(f.proto, f.src, f.dst, f.sport, f.dport)
                 .and_then(|k| self.names.touch(&k, now));
-            let protocol = protocol_of(f, entry, self.apps.known());
-            self.stats.record_protocol(now, protocol, *down, *up);
+            let (protocol, guess) = protocol_of(f, entry, self.apps.known());
+            self.stats.record_protocol(now, protocol, guess, *down, *up);
             let (sni, outer) = match entry.and_then(handshakes::Entry::name) {
                 Some((n, false)) => (Some(n), None),
                 Some((n, true)) => (None, Some(n)),
                 None => (None, None),
             };
-            let name = sni
-                .or_else(|| self.dns.lookup(&f.dst))
-                .or(outer)
-                .or_else(|| self.rdns.get(&f.dst).flatten());
+            let dns = self.dns.lookup(&f.dst);
+            let (name, from) = if sni.is_some() {
+                (sni, NameFrom::Handshake)
+            } else if dns.is_some() {
+                (dns, NameFrom::Other)
+            } else if outer.is_some() {
+                (outer, NameFrom::EchOuter)
+            } else {
+                (self.rdns.get(&f.dst).flatten(), NameFrom::Other)
+            };
             let (app, category) = name
                 .and_then(|n| self.apps.classify(n))
                 .unwrap_or_else(|| apps::port_type(f.proto, f.dport));
             let domain = name.map_or_else(|| f.dst.to_string(), str::to_string);
-            self.stats
-                .record(now, f.src, &domain, app, category, *down, *up);
+            self.stats.record_marked(
+                now,
+                f.src,
+                &domain,
+                app,
+                category,
+                *down,
+                *up,
+                FlowMark {
+                    protocol,
+                    guess,
+                    from,
+                },
+            );
         }
         if pending.counts {
             self.status.counted += 1;
@@ -608,6 +627,18 @@ impl Traffic {
                 },
             ));
         }
+        if core.names.evicted > 0 {
+            notes.push(format!(
+                "{} flow name{} pushed out of the full handshake name table before expiring, so \
+                 those flows may show an address or a guessed protocol.",
+                core.names.evicted,
+                if core.names.evicted == 1 {
+                    " was"
+                } else {
+                    "s were"
+                },
+            ));
+        }
         if st.log_error {
             notes.push(
                 "The DNS query log is unavailable, so destinations show by address.".to_string(),
@@ -631,6 +662,7 @@ impl Traffic {
         let accounting_off = st.accounting_off;
         let show = !collecting && !accounting_off;
         let links_configured = cfg.wan_if.is_some() || cfg.lan_if.is_some();
+        let links_missing = cfg.wan_if.is_none() || cfg.lan_if.is_none();
         let device_view = match device {
             Some(ip) if show => Some(device_view(&core.stats, now, ip)),
             _ => None,
@@ -649,6 +681,7 @@ impl Traffic {
             collecting,
             accounting_off,
             links_configured,
+            links_missing,
             outside,
             windows,
             device: device_view,
@@ -739,8 +772,15 @@ pub struct Row {
     pub down: String,
     pub up: String,
     pub value: u64,
+    /// Total of the listed rows (the meter's full scale).
     pub max: u64,
     pub flag: String,
+    /// Share of the listed rows' total, `12.3%`.
+    pub percent: String,
+    /// The flow's protocol, `TLS` or `TLS (guess)`; empty where the row has no flow.
+    pub protocol: String,
+    /// Where a website's name came from, when a handshake gave it.
+    pub named: String,
 }
 
 struct Item {
@@ -749,6 +789,8 @@ struct Item {
     link: String,
     t: [u64; 2],
     flag: String,
+    protocol: String,
+    named: String,
 }
 
 fn item(label: String, detail: String, t: [u64; 2]) -> Item {
@@ -758,15 +800,30 @@ fn item(label: String, detail: String, t: [u64; 2]) -> Item {
         link: String::new(),
         t,
         flag: String::new(),
+        protocol: String::new(),
+        named: String::new(),
+    }
+}
+
+/// `12.3%` of `part` in `whole`.
+fn percent(part: u64, whole: u64) -> String {
+    format!("{:.1}%", part as f64 * 100.0 / whole.max(1) as f64)
+}
+
+/// The text of a protocol cell: a guess says so.
+fn protocol_text(protocol: &str, guess: bool) -> String {
+    if guess {
+        format!("{protocol} (guess)")
+    } else {
+        protocol.to_string()
     }
 }
 
 fn rows(items: Vec<Item>) -> Vec<Row> {
-    let max = items
+    let sum = items
         .iter()
         .map(|i| history::total(i.t))
-        .max()
-        .unwrap_or(0)
+        .fold(0u64, u64::saturating_add)
         .max(1);
     items
         .into_iter()
@@ -777,8 +834,57 @@ fn rows(items: Vec<Item>) -> Vec<Row> {
             down: bytes(i.t[0]),
             up: bytes(i.t[1]),
             value: history::total(i.t),
-            max,
+            max: sum,
             flag: i.flag,
+            percent: percent(history::total(i.t), sum),
+            protocol: i.protocol,
+            named: i.named,
+        })
+        .collect()
+}
+
+/// A row of "Traffic by protocol".
+pub struct ProtocolRow {
+    pub name: String,
+    pub category: String,
+    pub down: String,
+    pub up: String,
+    pub value: u64,
+    pub max: u64,
+    pub percent: String,
+    /// `detected`, `guess`, or `-` (unknown or folded).
+    pub how: &'static str,
+}
+
+fn protocol_rows(stats: &Stats, now: u64, span: u64) -> Vec<ProtocolRow> {
+    let totals = stats.protocols.totals(now, span);
+    let sum = totals
+        .iter()
+        .map(|(_, t)| history::total(*t))
+        .fold(0u64, u64::saturating_add)
+        .max(1);
+    totals
+        .into_iter()
+        .map(|(k, t)| {
+            let (name, category, how) = match k {
+                Some((n, _)) if n == UNKNOWN_PROTOCOL => (n.as_str(), "", "-"),
+                Some((n, guess)) => (
+                    n.as_str(),
+                    engine::protocol(n).map_or("", |p| p.category.as_str()),
+                    if *guess { "guess" } else { "detected" },
+                ),
+                None => (OTHER, "", "-"),
+            };
+            ProtocolRow {
+                name: name.to_string(),
+                category: category.to_string(),
+                down: bytes(t[0]),
+                up: bytes(t[1]),
+                value: history::total(t),
+                max: sum,
+                percent: percent(history::total(t), sum),
+                how,
+            }
         })
         .collect()
 }
@@ -796,6 +902,7 @@ pub struct Window {
     pub links: Vec<Row>,
     pub devices: Vec<Row>,
     pub categories: Vec<Row>,
+    pub protocols: Vec<ProtocolRow>,
     pub apps: Vec<Row>,
     pub domains: Vec<Row>,
     pub sites: Vec<Sites>,
@@ -823,6 +930,8 @@ pub struct TrafficPage {
     pub collecting: bool,
     pub accounting_off: bool,
     pub links_configured: bool,
+    /// wan_if or lan_if is not set: WAN and LAN history is incomplete (the page says so).
+    pub links_missing: bool,
     pub outside: Vec<OutsideRow>,
     pub windows: Vec<Window>,
     pub device: Option<DeviceView>,
@@ -876,23 +985,42 @@ fn domain_totals<'a>(
     now: u64,
     span: u64,
     device: Option<&IpAddr>,
-) -> Vec<(&'a str, &'a str, &'a str, [u64; 2])> {
-    let mut agg: HashMap<&str, (&str, &str, [u64; 2])> = HashMap::new();
+) -> Vec<DomainTotal<'a>> {
+    // Per domain: app, category, bytes, and the mark of the entry with the most bytes.
+    type Agg<'a> = (&'a str, &'a str, [u64; 2], u64, FlowMark<'a>);
+    let mut agg: HashMap<&str, Agg> = HashMap::new();
     for ((ip, domain), e) in &stats.domains {
         if device.is_some_and(|d| d != ip) {
             continue;
         }
         let t = e.sum(now, span);
-        if history::total(t) == 0 {
+        let own = history::total(t);
+        if own == 0 {
             continue;
         }
-        let a = agg
-            .entry(domain.as_str())
-            .or_insert((e.app.as_str(), e.category.as_str(), [0, 0]));
+        let mark = FlowMark {
+            protocol: e.mark.protocol.as_str(),
+            guess: e.mark.guess,
+            from: e.mark.from,
+        };
+        let a = agg.entry(domain.as_str()).or_insert((
+            e.app.as_str(),
+            e.category.as_str(),
+            [0, 0],
+            0,
+            mark,
+        ));
         a.2[0] += t[0];
         a.2[1] += t[1];
+        if own > a.3 {
+            a.3 = own;
+            a.4 = mark;
+        }
     }
-    let mut out: Vec<_> = agg.into_iter().map(|(d, (a, c, t))| (d, a, c, t)).collect();
+    let mut out: Vec<_> = agg
+        .into_iter()
+        .map(|(d, (a, c, t, _, m))| (d, a, c, t, m))
+        .collect();
     out.sort_by(|a, b| {
         history::total(b.3)
             .cmp(&history::total(a.3))
@@ -901,11 +1029,26 @@ fn domain_totals<'a>(
     out
 }
 
-fn domain_rows(list: &[(&str, &str, &str, [u64; 2])], limit: usize) -> Vec<Row> {
+/// A website: name, app, category, [down, up], and the protocol and name source of its flows.
+type DomainTotal<'a> = (&'a str, &'a str, &'a str, [u64; 2], FlowMark<'a>);
+
+fn domain_rows(list: &[DomainTotal<'_>], limit: usize) -> Vec<Row> {
     rows(
         list.iter()
             .take(limit)
-            .map(|(d, a, c, t)| item(d.to_string(), format!("{a} ({c})"), *t))
+            .map(|(d, a, c, t, m)| Item {
+                protocol: if m.protocol.is_empty() {
+                    String::new()
+                } else {
+                    protocol_text(m.protocol, m.guess)
+                },
+                named: match m.from {
+                    NameFrom::Handshake => "name from handshake".to_string(),
+                    NameFrom::EchOuter => "ECH outer name".to_string(),
+                    NameFrom::Other => String::new(),
+                },
+                ..item(d.to_string(), format!("{a} ({c})"), *t)
+            })
             .collect(),
     )
 }
@@ -977,6 +1120,7 @@ fn window(stats: &Stats, now: u64, title: &'static str, span: u64, links: bool) 
         links: link_rows,
         devices,
         categories,
+        protocols: protocol_rows(stats, now, span),
         apps,
         domains,
         sites,
@@ -990,7 +1134,7 @@ fn device_view(stats: &Stats, now: u64, ip: IpAddr) -> DeviceView {
             let list = domain_totals(stats, now, span, Some(&ip));
             let mut apps: HashMap<(&str, &str), [u64; 2]> = HashMap::new();
             let mut cats: HashMap<&str, [u64; 2]> = HashMap::new();
-            for (_, a, c, t) in &list {
+            for (_, a, c, t, _) in &list {
                 let x = apps.entry((a, c)).or_default();
                 x[0] += t[0];
                 x[1] += t[1];
@@ -1789,25 +1933,32 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
     #[test]
     fn bytes_are_totalled_per_protocol() {
         let now = T0 + 60;
-        let totals = |core: &Core| -> HashMap<String, [u64; 2]> {
+        let totals = |core: &Core| -> HashMap<(String, bool), [u64; 2]> {
             core.stats
                 .protocols
                 .totals(now, HOUR)
                 .into_iter()
-                .map(|(k, t)| (k.map_or(OTHER.to_string(), String::clone), t))
+                .map(|(k, t)| (k.cloned().unwrap_or((OTHER.to_string(), true)), t))
                 .collect()
         };
+        let key = |n: &str, guess: bool| (n.to_string(), guess);
         // Four TLS hellos and a QUIC Initial were captured; the fifth TLS flow (port 443) and
-        // the DNS flow (port 53) are guessed from their ports. Each flow grew 1000 down, 1 up.
+        // the DNS flow (port 53) are guessed from their ports, and kept apart from the
+        // detections. Each flow grew 1000 down, 1 up.
         let (core, _) = host_b_core(Some(host_b_handshakes()));
         let t = totals(&core);
-        assert_eq!(t.get("TLS"), Some(&[5000, 5]), "{t:?}");
-        assert_eq!(t.get("QUIC"), Some(&[1000, 1]), "{t:?}");
-        assert_eq!(t.get("DNS"), Some(&[1000, 1]), "{t:?}");
-        assert_eq!(t.len(), 3, "{t:?}");
-        // Without a capture every flow is a port guess, under the same names.
+        assert_eq!(t.get(&key("TLS", false)), Some(&[4000, 4]), "{t:?}");
+        assert_eq!(t.get(&key("TLS", true)), Some(&[1000, 1]), "{t:?}");
+        assert_eq!(t.get(&key("QUIC", false)), Some(&[1000, 1]), "{t:?}");
+        assert_eq!(t.get(&key("DNS", true)), Some(&[1000, 1]), "{t:?}");
+        assert_eq!(t.len(), 4, "{t:?}");
+        // Without a capture every flow is a port guess.
         let (core, _) = host_b_core(None);
-        assert_eq!(totals(&core), t);
+        let g = totals(&core);
+        assert_eq!(g.get(&key("TLS", true)), Some(&[5000, 5]), "{g:?}");
+        assert_eq!(g.get(&key("QUIC", true)), Some(&[1000, 1]), "{g:?}");
+        assert_eq!(g.get(&key("DNS", true)), Some(&[1000, 1]), "{g:?}");
+        assert_eq!(g.len(), 3, "{g:?}");
         // A flow the engine knows nothing of, and one without ports, are "Unknown".
         let known = Known::default();
         let flow = |proto: u8, dport: Option<u16>| Flow {
@@ -1819,17 +1970,17 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             orig_bytes: Some(1),
             reply_bytes: Some(1),
         };
-        assert_eq!(
-            protocol_of(&flow(6, Some(9999)), None, &known),
-            UNKNOWN_PROTOCOL
-        );
-        assert_eq!(protocol_of(&flow(1, None), None, &known), UNKNOWN_PROTOCOL);
-        // ESP and AH (IP protocols 50 and 51) are IPsec, by conntrack's protocol number.
-        assert_eq!(protocol_of(&flow(50, None), None, &known), "IPsec");
-        assert_eq!(protocol_of(&flow(51, None), None, &known), "IPsec");
-        assert_eq!(protocol_of(&flow(17, Some(4500)), None, &known), "IPsec");
-        assert_eq!(protocol_of(&flow(17, Some(123)), None, &known), "NTP");
-        assert_eq!(protocol_of(&flow(6, Some(22)), None, &known), "SSH");
+        let of = |f: Flow| protocol_of(&f, None, &known);
+        assert_eq!(of(flow(6, Some(9999))), (UNKNOWN_PROTOCOL, false));
+        assert_eq!(of(flow(1, None)), (UNKNOWN_PROTOCOL, false));
+        // ESP and AH (IP protocols 50 and 51) are IPsec, by conntrack's protocol number: named
+        // by the protocol number, so not a guess.
+        assert_eq!(of(flow(50, None)), ("IPsec", false));
+        assert_eq!(of(flow(51, None)), ("IPsec", false));
+        // Port guesses are marked as guesses.
+        assert_eq!(of(flow(17, Some(4500))), ("IPsec", true));
+        assert_eq!(of(flow(17, Some(123))), ("NTP", true));
+        assert_eq!(of(flow(6, Some(22))), ("SSH", true));
     }
 
     #[test]
@@ -1847,6 +1998,189 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             &mut |_| Vec::new(),
         );
         assert_eq!(core.names.len(), 0);
+    }
+
+    /// A Traffic with host-b's two samples loaded (handshakes captured or not).
+    fn host_b_traffic(handshakes: Option<String>) -> Traffic {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        });
+        let (core, _) = host_b_core(handshakes);
+        t.with_core(|c| {
+            c.stats = core.stats;
+            c.status = core.status;
+            c.names = core.names;
+        });
+        t
+    }
+
+    #[test]
+    fn page_shows_protocols_guesses_and_handshake_names() {
+        let t = host_b_traffic(Some(host_b_handshakes()));
+        let html = t
+            .page_with(T0 + 60, Instant::now(), None, None)
+            .render()
+            .unwrap();
+        for text in [
+            "<h3>Traffic by protocol</h3>",
+            "<th>Detected or guess</th>",
+            "<th>Protocol</th>",
+            "<td>QUIC</td><td>",
+            "<td>detected</td>",
+            "<td>guess</td>",
+            // Share is a percentage, with a meter.
+            "%",
+            "<meter",
+            // The page explains detected and guessed.
+            "Protocols marked \"detected\"",
+            "\"guess\" come only from the usual port",
+            "name from handshake",
+            // Without wan_if and lan_if the page says so.
+            "needs wan_if and lan_if",
+        ] {
+            assert!(html.contains(text), "missing {text}");
+        }
+        // The DNS flow is never captured: a guess, never a detection.
+        let dns = html.split("<td>DNS</td>").nth(1).unwrap();
+        assert!(dns
+            .split("</tr>")
+            .next()
+            .unwrap()
+            .contains("<td>guess</td>"));
+        // Raw byte counts are not in the Share cell.
+        assert!(!html.contains("<td>0</td>"));
+        // A device that uses outside DNS shows its websites with protocol and name source.
+        let page = t.page_with(T0 + 60, Instant::now(), None, Some(ip("192.0.2.11")));
+        let html = page.render().unwrap();
+        for text in [
+            "video.example.com",
+            "app.example.org",
+            "(name from handshake)",
+            "(ECH outer name)",
+            "public.example.net",
+            "QUIC",
+            "TLS (guess)",
+            "uses outside DNS",
+        ] {
+            assert!(html.contains(text), "missing {text}");
+        }
+        assert!(!html.to_lowercase().contains("<script"));
+        assert!(!html.contains("style="));
+    }
+
+    #[test]
+    fn speed_header_is_not_duplicated_and_wan_note_depends_on_config() {
+        let f = fixture();
+        let start = Instant::now();
+        f.traffic
+            .page_with(T0 + 60, start, Some(netdev::parse(DEV0)), None);
+        let html = f
+            .traffic
+            .page_with(
+                T0 + 65,
+                start + Duration::from_secs(5),
+                Some(netdev::parse(&dev1())),
+                None,
+            )
+            .render()
+            .unwrap();
+        assert!(html.contains("<th>In bar</th><th>Out bar</th>"));
+        assert!(!html.contains("<th>In</th><th>Out</th><th>In</th><th>Out</th>"));
+        // wan_if and lan_if are both set: no note.
+        assert!(!html.contains("needs wan_if and lan_if"));
+        assert!(html.contains("Share"));
+    }
+
+    #[test]
+    fn page_notes_count_dropped_handshakes_and_evicted_names() {
+        let t = host_b_traffic(Some(host_b_handshakes()));
+        let notes = |t: &Traffic| t.page_with(T0 + 60, Instant::now(), None, None).notes;
+        let n = notes(&t);
+        assert!(!n.iter().any(|n| n.contains("handshake")), "{n:?}");
+        t.with_core(|c| {
+            c.status.handshakes_dropped = 7;
+            c.names.evicted = 1;
+        });
+        let n = notes(&t);
+        assert!(
+            n.iter()
+                .any(|n| n.starts_with("7 handshake packets arrived")),
+            "{n:?}"
+        );
+        assert!(
+            n.iter()
+                .any(|n| n.starts_with("1 flow name was pushed out")),
+            "{n:?}"
+        );
+        t.with_core(|c| c.names.evicted = 4);
+        assert!(notes(&t)
+            .iter()
+            .any(|n| n.starts_with("4 flow names were pushed out")));
+    }
+
+    /// Debug builds are several times slower than release ones: 50 ms is the release bound,
+    /// debug gets a generous one.
+    #[test]
+    fn page_with_64_devices_and_64_apps_renders_quickly() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            wan_if: Some("eth0".into()),
+            lan_if: Some("br-lan".into()),
+            ..TrafficConfig::default()
+        });
+        let now = T0 + 120;
+        t.with_core(|core| {
+            core.status.counted = 3;
+            core.status.primed = true;
+            for d in 0..64u32 {
+                let dev = ip(&format!("192.0.2.{}", d + 10));
+                core.stats.set_name(dev, Some(format!("host-{d}")));
+                for a in 0..64u32 {
+                    let mark = FlowMark {
+                        protocol: if a % 2 == 0 { "TLS" } else { "QUIC" },
+                        guess: a % 3 == 0,
+                        from: if a % 5 == 0 {
+                            NameFrom::Handshake
+                        } else {
+                            NameFrom::Other
+                        },
+                    };
+                    core.stats.record_marked(
+                        now,
+                        dev,
+                        &format!("site{a}.example.com"),
+                        &format!("App{a}"),
+                        &format!("cat{}", a % 8),
+                        1000 + u64::from(a),
+                        10,
+                        mark,
+                    );
+                    core.stats
+                        .record_protocol(now, mark.protocol, mark.guess, 1000, 10);
+                }
+            }
+            assert_eq!(core.stats.devices.len(), history::MAX_DEVICES);
+            assert_eq!(core.stats.apps.len(), history::MAX_APPS);
+        });
+        let bound = if cfg!(debug_assertions) {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_millis(50)
+        };
+        let start = Instant::now();
+        let html = t
+            .page_with(now, Instant::now(), None, None)
+            .render()
+            .unwrap();
+        let took = start.elapsed();
+        assert!(took < bound, "took {took:?}");
+        assert!(html.contains("Traffic by protocol"));
+        assert!(html.contains("TLS (guess)"));
     }
 
     #[test]

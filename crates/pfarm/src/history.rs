@@ -202,6 +202,8 @@ pub fn total(t: [u64; 2]) -> u64 {
 pub struct DomainEntry {
     pub app: String,
     pub category: String,
+    /// The protocol and name source of the latest flow counted here.
+    pub mark: OwnedMark,
     hour: Ring,
     day: Ring,
 }
@@ -211,6 +213,7 @@ impl DomainEntry {
         DomainEntry {
             app: app.to_string(),
             category: category.to_string(),
+            mark: OwnedMark::default(),
             hour: Ring::new(5 * MINUTE, 12),
             day: Ring::new(HOUR, 24),
         }
@@ -224,6 +227,34 @@ impl DomainEntry {
             self.day.sum(now, span)
         }
     }
+}
+
+/// Where a website's name came from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum NameFrom {
+    /// The DNS log, reverse DNS or the address itself.
+    #[default]
+    Other,
+    /// The server name in a captured handshake.
+    Handshake,
+    /// Only the outer (public) name of a handshake that offered ECH.
+    EchOuter,
+}
+
+/// The protocol of a flow, whether it is a guess, and where its name came from.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FlowMark<'a> {
+    pub protocol: &'a str,
+    pub guess: bool,
+    pub from: NameFrom,
+}
+
+/// `FlowMark` as kept in a domain entry.
+#[derive(Debug, Clone, Default)]
+pub struct OwnedMark {
+    pub protocol: String,
+    pub guess: bool,
+    pub from: NameFrom,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -241,8 +272,9 @@ pub struct Stats {
     /// Key: (app, category).
     pub apps: Series<(String, String)>,
     pub categories: Series<String>,
-    /// Bytes per protocol (from pfarm-classify's engine; "Unknown" when it has no answer).
-    pub protocols: Series<String>,
+    /// Bytes per protocol (from pfarm-classify's engine; "Unknown" when it has no answer) and
+    /// whether the protocol was only guessed: detected and guessed bytes are kept apart.
+    pub protocols: Series<(String, bool)>,
     pub wan: Ring,
     pub lan: Ring,
     pub domains: HashMap<(IpAddr, String), DomainEntry>,
@@ -265,7 +297,8 @@ impl Default for Stats {
 }
 
 impl Stats {
-    /// Counts one flow's growth for a device.
+    /// Counts one flow's growth for a device, without a protocol.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -276,6 +309,31 @@ impl Stats {
         category: &str,
         down: u64,
         up: u64,
+    ) {
+        self.record_marked(
+            now,
+            device,
+            domain,
+            app,
+            category,
+            down,
+            up,
+            FlowMark::default(),
+        );
+    }
+
+    /// Counts one flow's growth for a device, with the flow's protocol and name source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_marked(
+        &mut self,
+        now: u64,
+        device: IpAddr,
+        domain: &str,
+        app: &str,
+        category: &str,
+        down: u64,
+        up: u64,
+        mark: FlowMark<'_>,
     ) {
         self.devices.add(&device, now, down, up);
         self.apps
@@ -301,11 +359,17 @@ impl Stats {
         };
         entry.hour.add(now, down, up);
         entry.day.add(now, down, up);
+        entry.mark = OwnedMark {
+            protocol: mark.protocol.to_string(),
+            guess: mark.guess,
+            from: mark.from,
+        };
     }
 
-    /// Counts one flow's growth under its protocol.
-    pub fn record_protocol(&mut self, now: u64, protocol: &str, down: u64, up: u64) {
-        self.protocols.add(&protocol.to_string(), now, down, up);
+    /// Counts one flow's growth under its protocol; a guess is kept apart from a detection.
+    pub fn record_protocol(&mut self, now: u64, protocol: &str, guess: bool, down: u64, up: u64) {
+        self.protocols
+            .add(&(protocol.to_string(), guess), now, down, up);
     }
 
     fn info_mut(&mut self, ip: IpAddr) -> Option<&mut DeviceInfo> {
@@ -620,16 +684,18 @@ mod tests {
     #[test]
     fn protocol_totals_are_bounded_and_fold_into_other() {
         let mut s = Stats::default();
-        s.record_protocol(T0, "TLS", 100, 10);
-        s.record_protocol(T0 + 60, "TLS", 50, 5);
-        s.record_protocol(T0, "WireGuard", 7, 3);
+        s.record_protocol(T0, "TLS", false, 100, 10);
+        s.record_protocol(T0 + 60, "TLS", false, 50, 5);
+        s.record_protocol(T0, "WireGuard", false, 7, 3);
         for i in 0..1000 {
-            s.record_protocol(T0, &format!("p{i}"), 1, 0);
+            s.record_protocol(T0, &format!("p{i}"), true, 1, 0);
         }
         assert_eq!(s.protocols.len(), MAX_PROTOCOLS);
         assert!(s.protocols.has_other());
         let totals = s.protocols.totals(T0 + 60, DAY);
-        let tls = totals.iter().find(|(k, _)| *k == Some(&"TLS".to_string()));
+        let tls = totals
+            .iter()
+            .find(|(k, _)| *k == Some(&("TLS".to_string(), false)));
         assert_eq!(tls.map(|t| t.1), Some([150, 15]));
         assert_eq!(totals[0], (None, [978, 0]));
         let sum: u64 = totals.iter().map(|(_, t)| total(*t)).sum();
