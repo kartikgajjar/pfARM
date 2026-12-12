@@ -11,24 +11,25 @@
         "WAN access",
         "any change to a live router"
       ],
-      "needs": [
-        "a design record in docs/design/PF-1.md before rows are split"
-      ],
-      "open_decisions": [
-        "web stack (server framework, templating, no JS build or a small one)",
-        "listen address, port and TLS",
-        "login method and session handling",
-        "cross-compile path to aarch64-unknown-linux-gnu",
-        "least-privilege access to nft, conntrack and Pi-hole data",
-        "history storage versus eMMC wear"
-      ],
+      "needs": [],
       "features": [
         "docs/features/rules.md",
         "docs/features/devices.md",
         "docs/features/traffic.md",
         "docs/features/health.md"
       ],
-      "rows": []
+      "rows": [],
+      "design": "docs/design/PF-1.md",
+      "decisions": [
+        "U20",
+        "U21",
+        "U22",
+        "U23",
+        "U24",
+        "U25",
+        "U26",
+        "U27"
+      ]
     }
   ]
 }
