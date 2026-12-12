@@ -41,8 +41,7 @@ date; `pfarm passwd` sets the admin password; `pfarm serve --config <file>` runs
 With the Rust version in [`.github/rust-version`](.github/rust-version):
 
 ```sh
-cargo test --all
-cargo clippy --all-targets -- -D warnings
+python tools/dev.py check          # format, clippy and tests: the same commands CI runs
 python packaging/cross-build.py    # static arm64 binaries; needs cargo-zigbuild and the ziglang pip package
 ```
 
@@ -50,7 +49,7 @@ python packaging/cross-build.py    # static arm64 binaries; needs cargo-zigbuild
 
 | Read | For |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the processes, crates and data flow |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | what pfArm is and is not, the processes, crates and data flow |
 | [docs/features/](docs/features) | what each console page shows |
 | [docs/security/THREAT-MODEL.md](docs/security/THREAT-MODEL.md) | what pfArm defends against |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | decisions and their reasons |
@@ -59,12 +58,14 @@ python packaging/cross-build.py    # static arm64 binaries; needs cargo-zigbuild
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome: start with [CONTRIBUTING](.github/CONTRIBUTING.md) and the
-[Code of Conduct](.github/CODE_OF_CONDUCT.md). Report vulnerabilities privately: [SECURITY](.github/SECURITY.md).
+Use cases, test reports from your board, bug reports, ideas and pull requests are all welcome, with or without
+code: start with [CONTRIBUTING](.github/CONTRIBUTING.md) and the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
+The [issues](https://github.com/kartikgajjar/pfArm/issues) are the backlog; the ones labelled `accepted` are the
+plan. Report vulnerabilities privately: [SECURITY](.github/SECURITY.md).
 
 ## How this repo is built
 
-Work is planned in `docs/prd/backlog.json` and delivered through the agentic factory described in
+Accepted issues are broken into rows in `docs/prd/backlog.json` and delivered through the agentic factory described in
 [AGENTS.md](AGENTS.md) and [docs/ENGINEERING.md](docs/ENGINEERING.md): every product change is checked by an
 independent verifier before it reaches `main`.
 

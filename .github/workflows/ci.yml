@@ -44,12 +44,13 @@ jobs:
             target
           key: cargo-rust-${{ hashFiles('.github/rust-version', 'Cargo.lock') }}
           restore-keys: cargo-rust-
+      # tools/dev.py is the one command interface: the same three commands a contributor runs locally.
       - name: Format
-        run: cargo fmt --all --check
+        run: python3 tools/dev.py fmt
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: python3 tools/dev.py lint
       - name: Test
-        run: cargo test --all --locked
+        run: python3 tools/dev.py test
 
   deny:
     name: licenses, sources, advisories
@@ -82,7 +83,23 @@ jobs:
       - name: All jobs passed
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          RUST: ${{ needs.rust.result }}
+          DENY: ${{ needs.deny.result }}
+          BUILD: ${{ needs.build.result }}
         run: |
+          # The one validation summary of a run: every job, its result and how to reproduce it.
+          {
+            echo "## ci"
+            echo
+            echo "| Job | Result | Reproduce locally |"
+            echo "|---|---|---|"
+            printf '| fmt, clippy, test | %s | `python tools/dev.py check` |\n' "$RUST"
+            printf '| licenses, sources, advisories | %s | `cargo deny check` |\n' "$DENY"
+            printf '| aarch64 build, arm64 smoke test | %s | `python packaging/cross-build.py` |\n' "$BUILD"
+            echo
+            echo "A job that is skipped or cancelled counts as not passed. Next step for a failure: open the job, the"
+            echo "failing step prints the command; see .github/CONTRIBUTING.md (contributors) or docs/MAINTAINING.md."
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "$RESULTS"
           if echo "$RESULTS" | grep -Eq 'failure|cancelled|skipped'; then
             echo "::error::a required job did not pass"

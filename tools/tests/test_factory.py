@@ -607,8 +607,8 @@ class LifecycleTest(unittest.TestCase):
                 if ref.startswith("./"):
                     continue
                 self.assertRegex(ref, r"@[0-9a-f]{40}$", f"{p.name}: {ref} is not pinned to a commit")
-            if "pull_request_target" in text:
-                self.assertNotIn("actions/checkout", text, f"{p.name}: pull_request_target must not check out code")
+            # no privileged pull request trigger: GitHub blocks it on public repositories, and so do we
+            self.assertNotRegex(text, r"(?m)^\s*pull_request_target\s*:", f"{p.name}: uses pull_request_target")
             # the write-all token is never asked for
             self.assertNotIn("write-all", text)
         # labels used by issue forms and the labeler exist in the settings (or are GitHub defaults)
@@ -624,6 +624,116 @@ class LifecycleTest(unittest.TestCase):
             if line and not line.startswith((" ", "#")):
                 used.add(line.rstrip(":").strip('"'))
         self.assertFalse(used - known, f"labels not in tools/repo_settings.py: {used - known}")
+
+    def test_restricted_label_follows_high_risk_paths(self):
+        # the labeler's "restricted" class and the gate's high-risk list are the same list
+        text = (self.ROOT / ".github/labeler.yml").read_text(encoding="utf-8")
+        m = re.search(r"(?ms)^restricted:.*?any-glob-to-any-file:\s*(\[.*?\])", text)
+        self.assertTrue(m, "labeler.yml has no restricted class")
+        risk = fl.load_yaml(self.ROOT / "config/risk-paths.yaml")["high_risk"]
+        self.assertEqual(sorted(json.loads(m.group(1))), sorted(risk))
+        # the command file CI runs is itself a restricted path, so a pull request cannot quietly weaken its checks
+        self.assertIn("tools/dev.py", risk)
+        ci = (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for step in ("fmt", "lint", "test"):
+            self.assertIn(f"tools/dev.py {step}", ci)
+
+    def test_dev_commands(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import contextlib
+        import io
+        import dev
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(dev.main(["nope"]), 2)
+            self.assertEqual(dev.main([]), 2)
+        self.assertIn("dev.py check", err.getvalue())
+        self.assertEqual(dev.GROUPS["check"], ["fmt", "lint", "test"])
+        for name in dev.GROUPS["all"]:
+            self.assertIn(name, dev.STEPS)
+        self.assertIn("--locked", dev.STEPS["test"][0])
+        self.assertEqual(dev.STEPS["lint"][0][-2:], ["-D", "warnings"])
+
+    def test_reconcile(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import reconcile as rc
+        item = lambda title, status: {"id": "R020-9", "title": title, "status": status, "rows": []}
+        issue = lambda n, state, *labels: {"number": n, "state": state, "labels": list(labels)}
+        # in agreement
+        self.assertEqual(rc.compare([item("Thing (#7)", "in work")], [issue(7, "OPEN", "accepted")]), [])
+        self.assertEqual(rc.compare([item("Thing (#7)", "shipped")], [issue(7, "CLOSED")]), [])
+        self.assertEqual(rc.compare([item("Old thing", "shipped")], []), [])
+        self.assertEqual(rc.compare([item("Thing (#7)", "decided")], None), [])
+        # drift, one case each
+        self.assertIn("has no issue", rc.compare([item("Thing", "decided")], [])[0])
+        self.assertIn("has no issue", rc.compare([item("Thing", "decided")], None)[0])
+        self.assertIn("not an issue", rc.compare([item("Thing (#7)", "decided")], [])[0])
+        self.assertIn("is closed", rc.compare([item("Thing (#7)", "in work")], [issue(7, "CLOSED", "accepted")])[0])
+        self.assertIn("not the label accepted", rc.compare([item("Thing (#7)", "in work")], [issue(7, "OPEN")])[0])
+        self.assertIn("close #7", rc.compare([item("Thing (#7)", "built")], [issue(7, "OPEN", "accepted")])[0])
+        self.assertIn("still open", rc.compare([item("Thing (#7)", "shipped")], [issue(7, "OPEN", "accepted")])[0])
+        # an accepted issue whose work has not started is a note, not drift
+        self.assertEqual(rc.compare([], [issue(8, "OPEN", "accepted")]), [])
+        self.assertEqual(rc.queued([], [issue(8, "OPEN", "accepted"), issue(9, "CLOSED", "accepted")]), [8])
+        self.assertEqual(rc.queued([item("Thing (#8)", "decided")], [issue(8, "OPEN", "accepted")]), [])
+        self.assertEqual(rc.queued([], None), [])
+        self.assertEqual(rc.compare([], [issue(8, "OPEN", "needs-triage"), issue(9, "CLOSED", "accepted")]), [])
+        # version proposal: SemVer, a breaking change before 1.0 raises the minor number
+        self.assertEqual(rc.propose_version("0.2.0", {"bug"}), "0.2.1")
+        self.assertEqual(rc.propose_version("0.2.3", {"enhancement", "bug"}), "0.3.0")
+        self.assertEqual(rc.propose_version("0.2.3", {"breaking"}), "0.3.0")
+        self.assertEqual(rc.propose_version("1.4.2", {"breaking", "enhancement"}), "2.0.0")
+        self.assertEqual(rc.propose_version("1.4.2", set()), "1.4.3")
+
+    def test_release_workflow_jobs(self):
+        text = (self.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"(?ms)^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)", text.split("\njobs:\n", 1)[1]))
+        self.assertEqual(sorted(jobs), ["announce", "build", "check", "publish", "verify"])
+        # the release is checked after it is published, and issues are told only after that check
+        self.assertIn("publish", re.search(r"needs: \[(.*?)\]", jobs["verify"]).group(1))
+        self.assertIn("verify", re.search(r"needs: \[(.*?)\]", jobs["announce"]).group(1))
+        self.assertIn("gh attestation verify", jobs["verify"])
+        # only the publish job can write to the repository; jobs that write elsewhere check out no code
+        for name, body in jobs.items():
+            self.assertEqual("contents: write" in body, name == "publish", name)
+            if name in ("verify", "announce"):
+                self.assertNotIn("actions/checkout", body, name)
+        self.assertNotIn("contents: write", jobs["announce"])
+        # the announcement is repeated only if the workflow itself has not made it: other people's text does not count
+        self.assertIn('github-actions[bot]', jobs["announce"])
+        # backticks inside double quotes would run as commands in the summary step
+        ci = (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(ci, r'echo "[^"\n]*`')
+
+    def test_issue_forms(self):
+        forms = sorted((self.ROOT / ".github/ISSUE_TEMPLATE").glob("*.yml"))
+        names = [p.stem for p in forms]
+        for want in ("bug", "feature", "improvement", "docs", "idea"):
+            self.assertIn(want, names)
+        for p in forms:
+            if p.stem == "config":
+                continue
+            text = p.read_text(encoding="utf-8")
+            self.assertIn("needs-triage", text, f"{p.name}: new issues must wait for triage")
+            self.assertIn("Remove private network details", text, f"{p.name}: no privacy notice")
+
+    def test_markdown_links_resolve(self):
+        # relative links in the tracked reader-facing Markdown files point at files that exist
+        r = subprocess.run(["git", "-C", str(self.ROOT), "ls-files", "*.md"], capture_output=True, text=True, encoding="utf-8")
+        files = [f for f in r.stdout.split("\n") if f and not f.startswith((".claude/", "docs/briefs/", "docs/prd/", "tools/"))]
+        self.assertTrue(files)
+        broken = []
+        for f in files:
+            text = (self.ROOT / f).read_text(encoding="utf-8")
+            text = re.sub(r"(?s)```.*?```", "", text)
+            text = re.sub(r"`[^`\n]*`", "", text)
+            for target in re.findall(r"\]\(([^)\s]+)\)", text):
+                if re.match(r"[a-z][a-z0-9+.-]*:|#", target):
+                    continue
+                path = target.split("#", 1)[0]
+                if not (self.ROOT / f).parent.joinpath(path).exists():
+                    broken.append(f"{f}: {target}")
+        self.assertFalse(broken, "broken links: " + "; ".join(broken))
+
 
 if __name__ == "__main__":
     unittest.main()

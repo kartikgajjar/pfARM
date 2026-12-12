@@ -25,7 +25,10 @@ SECTIONS = ("labels", "repo", "security", "rulesets")
 LABELS = [
     ("improvement", "a2eeef", "Something that works but should work better"),
     ("needs-triage", "fbca04", "New, not yet looked at by the maintainer"),
-    ("accepted", "0e8a16", "Accepted: has an item in docs/prd/backlog.json"),
+    ("accepted", "0e8a16", "Accepted by the maintainer: it will be worked on"),
+    ("priority: high", "d93f0b", "Ahead of the other accepted issues"),
+    ("breaking", "b60205", "Changes something existing users rely on (config, pages, CLI)"),
+    ("restricted", "b60205", "Touches a high-risk path: needs the maintainer's recorded approval"),
     ("security", "b60205", "Security hardening (vulnerabilities go to the private form)"),
     ("dependencies", "0366d6", "Dependency update"),
     ("ci-failure", "b60205", "CI is red on main"),
@@ -38,6 +41,13 @@ REPO = {
     "description": "Open-source pfSense-type firewall and router system for ARM boards, written in Rust (pre-alpha)",
     "has_wiki": False,  # docs live in the repo
     "delete_branch_on_merge": True,
+    # One commit per pull request on main, named by the pull request (trunk-based; docs/SDLC.md).
+    "allow_squash_merge": True,
+    "allow_merge_commit": False,
+    "allow_rebase_merge": False,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
+    "allow_auto_merge": False,  # nothing merges on its own (U36)
 }
 TOPICS = ["firewall", "router", "rust", "nftables", "arm64"]
 
@@ -54,7 +64,7 @@ RULESETS = [
      "conditions": MAIN,
      "rules": [
          {"type": "pull_request", "parameters": {
-             "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": False,
+             "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
              "require_code_owner_review": False, "require_last_push_approval": False,
              "required_review_thread_resolution": True}},
          {"type": "required_status_checks", "parameters": {

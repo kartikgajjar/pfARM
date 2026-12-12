@@ -15,15 +15,21 @@ pfArm comes with ABSOLUTELY NO WARRANTY.
 
 ## Ways to help
 
+You do not need to write code to help. A report from a real router is worth as much as a patch.
+
 | You have | Do this |
 |---|---|
+| A use case, feedback, a question, a test report from your board | Open a **Use case, feedback or question** issue |
 | A bug | Open a **Bug report** issue |
 | An idea | Open a **Feature request** or **Improvement** issue before writing code, so the design can be agreed first |
 | A docs fix | Open a pull request directly, or a **Documentation** issue |
-| A question | Open an issue (blank issues are allowed) |
+| Time, and no idea where to start | Look at the issues labelled `good first issue` and `help wanted`, or review an open pull request |
 
-The maintainer triages new issues (label `needs-triage`). An accepted issue gets the label `accepted` and an item
-in the backlog, `docs/prd/backlog.json`, which is the plan of record. Issues are not closed for being old.
+The issues are the project's backlog. The maintainer triages new ones (label `needs-triage`); an accepted issue
+gets the label `accepted` and is closed when its change is on `main`; the release that carries it leaves a
+comment. A declined issue is closed with the reason. Issues are not closed for being old. What pfArm is meant to
+be, and what it will not become, is in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#product-boundaries): read
+it before proposing something large.
 
 ## Set up
 
@@ -31,11 +37,13 @@ You need Rust (the version in [`.github/rust-version`](rust-version)) and Python
 
 ```sh
 git clone https://github.com/kartikgajjar/pfArm
-cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all
 python tools/githooks/setup.py     # once per clone: the privacy and secret scan before each commit
+python tools/dev.py check          # format, clippy, tests: the same commands the ci check runs
 ```
+
+`python tools/dev.py` lists the other commands (`fmt`, `lint`, `test`, `factory`, `all`). When a step fails it
+prints the exact command to run again. If `ci` fails on your pull request, the run's summary page names the job
+and the command that reproduces it.
 
 The tests run on Linux, macOS and Windows; the product itself runs on Linux (arm64). To cross-build the router
 binaries see `packaging/cross-build.py`. The layout and the design are in
@@ -47,23 +55,29 @@ binaries see `packaging/cross-build.py`. The layout and the design are in
 2. Add or change tests with the behaviour. Parsers of untrusted bytes need tests with hostile input.
 3. Keep the product small: no new dependency without a reason in the pull request (licenses and sources are checked
    by `cargo deny`), no JavaScript, no database (see [docs/DECISIONS.md](../docs/DECISIONS.md)).
-4. Fill in the pull request template. The checks that run:
+4. Fill in the pull request template, including the compatibility, security and migration lines. The checks
+   that run:
 
 | Check | What it proves | Who fixes a failure |
 |---|---|---|
 | `ci` | format, clippy, tests on Linux, licenses and sources, the aarch64 build, the built binary starts on arm64 | you |
 | `factory-gate` | privacy scan; product changes carry an independent verification record; high-risk paths carry the maintainer's approval | you for the privacy scan, the maintainer for the rest |
 
-**Docs and tooling** pull requests are squash-merged by the maintainer when `ci` and `factory-gate` pass.
+### What each kind of change needs
 
-**Product** pull requests (`crates/`, Cargo files, `deny.toml`, `packaging/`) are never merged directly. pfArm is a
-firewall, so every product change is checked by an independent verifier against written acceptance lines before it
-reaches `main` ([docs/ENGINEERING.md](../docs/ENGINEERING.md)). The maintainer does this with your commits, keeping
-you as the author; `factory-gate` stays red on your pull request until then. Your branch is not changed without
-asking you.
+The class comes from the files a pull request changes, not from what its description says, and the labels on
+the pull request show it. A pull request in two classes needs both.
 
-**High-risk paths** (`.github/workflows/`, `config/`, `tools/gate.py`, hooks, anything under an `auth` or
-`firewall` directory, `deny.toml`) need the maintainer's recorded approval. Say why the change is needed.
+| Class | Files | What it must carry | How it reaches `main` |
+|---|---|---|---|
+| **Open** | docs, `tools/` (except the files below), tests of the tools, `lab/`, community files | green `ci` and `factory-gate`; resolved review threads | the maintainer squash-merges it |
+| **Governed** (label `area: product`) | `crates/`, Cargo files, `packaging/` | the above, plus tests for the behaviour, plus an independent verifier's verdict against written acceptance lines | never merged directly: the maintainer takes your commits through the verification step, keeping you as the author. `factory-gate` stays red on your pull request until then; that is expected |
+| **Restricted** (label `restricted`) | `.github/workflows/`, `config/`, `tools/gate.py`, `tools/dev.py`, hooks, anything under an `auth` or `firewall` directory, `deny.toml` | the above, plus the reason in the pull request, plus the maintainer's recorded approval | the maintainer adds the approval record, then merges or verifies as the files require |
+
+pfArm is a firewall, which is why product changes are checked by a second party before they land
+([docs/ENGINEERING.md](../docs/ENGINEERING.md)). The rules a pull request is judged by are taken from `main`, not
+from the pull request, so a change cannot relax its own checks. Your branch is not changed without asking you.
+Review apps may comment on your pull request; their comments are advice, and the maintainer decides.
 
 ## AI-assisted contributions
 

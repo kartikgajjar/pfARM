@@ -8,6 +8,10 @@
 "area: ci":
   - changed-files:
       - any-glob-to-any-file: [".github/**"]
+# The restricted contribution class: the high_risk list of config/risk-paths.yaml (kept equal by a self-test).
+restricted:
+  - changed-files:
+      - any-glob-to-any-file: [".github/workflows/**", "tools/gate.py", "tools/dev.py", "tools/hooks/**", "tools/githooks/**", "config/**", ".claude/settings.json", "**/auth/**", "**/firewall/**", "deny.toml"]
 documentation:
   - changed-files:
       - any-glob-to-any-file: ["docs/**", "*.md", ".github/*.md"]

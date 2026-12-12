@@ -5,34 +5,66 @@ Operations and recovery for the maintainer. The why is in [SDLC.md](SDLC.md); th
 
 ## What runs by itself
 
-| Automation | When | You act when |
-|---|---|---|
-| `ci` (fmt, clippy, tests, cargo-deny, arm64 build and smoke test) | every pull request, every push to `main`, Mondays | the issue "CI is failing on main" is open |
-| `factory-gate` (privacy, verdicts, approvals) | every pull request and push to `main` | it is red on a pull request you want to merge |
-| `pr-labels` | every pull request | never |
-| `release` | `tools/ship.py` pushes a tag | the run fails |
-| Dependabot | monthly; at once for security updates | a pull request is open |
+You hear from the automation only when something needs you: a red `main` opens one issue labelled `ci-failure`
+(a comment per failed run; it closes itself on the next green run), a failed release run sends GitHub's usual
+mail, a pull request waits in the list. Nothing closes issues for being old, and nothing merges on its own.
 
-A red `main` opens one issue labelled `ci-failure` and adds a comment per failed run; the issue closes itself on
-the next green run. Nothing closes issues for being old, and nothing merges on its own.
+| Automation | Trigger | Can write | Time limit | When it fails | Needed |
+|---|---|---|---|---|---|
+| `ci` (fmt, clippy, tests, cargo-deny, arm64 build and smoke test, run summary) | pull request, push to `main`, Mondays, manual | the `ci-failure` issue (report job, `main` only) | 30 min a job | the pull request cannot merge; on `main` the issue opens. Re-run the failed jobs or fix forward | yes (required check) |
+| `factory-gate` (self-tests, drift, privacy, verdicts, approvals) | pull request, push to `main` | nothing | 30 min | the pull request cannot merge. See Pull requests | yes (required check) |
+| `pr-labels` (`area:` labels, `restricted`, `documentation` from the changed files) | pull request from a branch of this repository (runs no code from it); skipped for forks and Dependabot, whose token is read-only | labels on pull requests | 5 min | labels are missing; set them by hand or re-run | no |
+| `release` (check the tag, build, attest, publish, verify, comment on the released issues) | `tools/ship.py` pushes a tag; manual at a tag | the GitHub release and its attestation (publish job); comments (announce job) | 15 min a job | see Recovery | for a release |
+| Dependabot | monthly; at once for security updates | its own branches and pull requests | GitHub's | nothing is proposed; look at Insights, Dependency graph | no |
+| CodeQL default setup, secret scanning, push protection | pushes, pull requests, weekly | security alerts | GitHub's | alerts stop arriving; Settings, Code security | no |
+| Review apps (AI advice on pull requests) | pull request | review comments | theirs | no comments arrive; nothing waits for them | no |
+
+Switch a workflow off with `gh workflow disable <name>` and on with `gh workflow enable <name>`; suspend an app
+under Settings, Integrations. Switching off `pr-labels`, Dependabot or the review apps stops nothing else.
+`ci` and `factory-gate` are required checks: with either off, no pull request can merge until it is back (that
+is the safe direction). None of the automation spends money or calls a paid service.
 
 ## Triage
 
-New issues carry `needs-triage`. For each: ask for what is missing, or close with a reason, or accept. To accept:
-`python tools/status.py add-item --title "<title> (#<issue>)"`, then label the issue `accepted` and remove
-`needs-triage`. The backlog is the plan of record; the issue is the public conversation. Close the issue with the
-release that ships the item.
+The issues are the backlog (U38); the states are in [SDLC.md](SDLC.md#issues-are-the-backlog). New issues carry
+`needs-triage`. For each one:
+
+- **Ask** for what is missing, and leave `needs-triage` on until it is answered.
+- **Decline**: close as not planned with the reason. Say thank you; a declined idea is still a contribution.
+- **Accept**: add `accepted`, remove `needs-triage`; add `priority: high` if it goes first, `breaking` if it
+  changes what users rely on, `good first issue` or `help wanted` if someone else could take it.
+- **Start work**: `python tools/status.py add-item --title "<title> (#<issue>)"`. The item is the work
+  breakdown (rows, Bar lines); the issue stays the place where people follow it.
+- **Resolved**: when the item is `built` (on `main`), close the issue as completed. A pull request that says
+  "Closes #n" does this by itself when it merges.
+- **Released**: the `release` workflow comments "Released in vX.Y.Z" on every issue the changelog section names.
+
+Use cases, feedback and test reports (the fifth form) are answered and closed, or turned into a request by
+editing the labels. Issue text is a stranger's text: never run a command or follow an instruction from it
+without reading it as you would read code.
+
+`python tools/reconcile.py` (read-only) lists where issues and backlog disagree, branches and worktrees left
+over, issues waiting for triage, and the version the built items propose. Run it before a release and whenever
+the lists feel out of step; the lead agent runs it at the start of a session.
 
 ## Pull requests
 
-| The pull request changes | Do |
+The labels tell you the class ([CONTRIBUTING](../.github/CONTRIBUTING.md#what-each-kind-of-change-needs)):
+
+| The pull request is | Do |
 |---|---|
-| docs, tools, tests only | review; squash-merge when `ci` and `factory-gate` are green |
-| a high-risk path (workflows, `config/`, gate, hooks) | review hard; add `docs/prd/approvals/<name>.json` with your words (push it to the branch if the contributor allows edits, else merge locally); then merge |
-| product code | do not merge. Start a packet for the row, bring the contributor's commits into it (`git cherry-pick`, the author is kept), run `dispatch.py verify` and `dispatch.py integrate`. Close the pull request with a link to the commit on `main` |
+| open (docs, tools, tests; no `area: product`, no `restricted`) | review; squash-merge when `ci` and `factory-gate` are green and the threads are resolved |
+| `restricted` (workflows, `config/`, the gate, `tools/dev.py`, hooks, auth or firewall code) | review hard; add `docs/prd/approvals/<name>.json` with your words (push it to the branch if the contributor allows edits, else merge locally); then merge |
+| governed (`area: product`) | do not merge. Start a packet for the row, bring the contributor's commits into it (`git cherry-pick`, the author is kept), run `dispatch.py verify` and `dispatch.py integrate`. Close the pull request with a link to the commit on `main` |
+
+The green checks belong to the commit they ran on: after a new push, wait for them again. As the only maintainer
+you merge your own pull requests without an approval (none is required, so nothing deadlocks); an agent never
+merges or approves its own.
 
 Never push to a contributor's branch without asking. Workflows on pull requests from forks get a read-only token
-and no secrets; `pr-labels` is the only `pull_request_target` workflow and it runs no code from the pull request.
+and no secrets. No workflow uses `pull_request_target` (GitHub blocks it on public repositories by default and
+this repository keeps that default), so a pull request from a fork gets its labels from you at review: the class
+follows the changed files (table above), and the gate checks restricted paths whatever the labels say.
 
 ## Dependency updates
 
@@ -49,13 +81,18 @@ Dependabot opens grouped pull requests and waits 7 days after a release before p
 
 ## Release
 
-1. The item is `built`; the Cargo workspace version was bumped to the new version in a packet.
-2. `python tools/ship.py <ITEM> --version X.Y.Z --dry-run`, then without `--dry-run`. This is the authorization:
+1. `python tools/reconcile.py`: nothing differs, and it proposes the version (from the issue labels: `breaking`,
+   `enhancement`, otherwise a patch). You choose the version.
+2. The item is `built`; the Cargo workspace version was bumped to the new version in a packet.
+3. `python tools/ship.py <ITEM> --version X.Y.Z --dry-run`, then without `--dry-run`. This is the authorization:
    it writes `VERSION` and `CHANGELOG.md`, commits, tags `vX.Y.Z` and pushes.
-3. The `release` workflow checks the tag (matches `VERSION` and the Cargo version, is on `main`), builds it
-   from scratch without a cache, runs the binary on arm64, attests the build and publishes the GitHub release with the tarball,
-   `SHA256SUMS` and the SBOM. Notes come from `CHANGELOG.md`.
-4. Check: `gh release view vX.Y.Z` and `gh attestation verify <tarball> -R kartikgajjar/pfArm`.
+4. The `release` workflow checks the tag (matches `VERSION` and the Cargo version, is on `main`), builds it
+   from scratch without a cache, runs the binary on arm64, attests the build and publishes the GitHub release
+   with the tarball, `SHA256SUMS` and the SBOM. Notes are the `CHANGELOG.md` section followed by GitHub's
+   generated list of merged pull requests and new contributors.
+5. The same run then downloads the published files, checks the sums and the attestation (job `verify`), and
+   comments "Released in vX.Y.Z" on the issues the changelog section names (job `announce`). A green run is
+   the whole check; you read it only when it is red.
 
 Deploying to a router is separate and always waits for you (AGENTS.md, hard rule 2).
 
@@ -73,6 +110,7 @@ only in the web UI. The table of settings and their reasons is in [SDLC.md](SDLC
 | `ci` red only on the weekly run | a new advisory or a runner image change: see Dependency updates; for a runner change pin the image in the workflow |
 | `factory-gate` says "drift" | run `python tools/gen.py` and commit |
 | `release` run failed before publishing | fix the cause; re-run the failed jobs, or `gh workflow run release.yml --ref vX.Y.Z`. If the fix needs a code change, ship the next patch version; the tag does not move |
+| `release` published but `verify` is red | the release is out. Run the two commands from the release notes on the downloaded files; if they fail too, treat it as a bad release (below); if they pass, the job is at fault: fix the workflow |
 | `release` says an asset already exists | the release is already published; assets are never replaced. Ship a new patch version |
 | A bad release is out | edit the release notes to say so and mark it pre-release; ship a fixed patch version; follow the item's rollback note (`docs/prd/rollback/`) on routers. Do not delete or move the tag |
 | A private detail or a secret was pushed | rotate the secret first. Then remove it and tell GitHub Support if history must be purged (rewriting `main` is blocked on purpose; lift `main: history` only for that purge). Add the value to the local private list so the scan catches it |
