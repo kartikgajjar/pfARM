@@ -284,9 +284,10 @@ Found by running it, fixed on the pull request:
   them; reconciliation counted an accepted, unstarted issue as a difference; the release notice could be
   suppressed by anyone writing the same words. Each has a self-test now.
 
-Known limit: the self-test `test_parallel_lock` (older than this work) failed in two of four local runs on
-Windows on 2026-12-12 and passes on Linux in `factory-gate`: one of nine parallel `status.py` processes exits 1
-when the laptop is busy. The lock code was not changed in this pass.
+Fixed after the merge: the self-test `test_parallel_lock` failed in two of four local runs on Windows. The cause
+was in the state lock (`tools/factory_lib.py`), not in the test: while one process deletes the lock file, Windows
+refuses another process's attempt to create it with a permission error, which the lock did not count as "busy".
+It now waits and retries; 168 runs of the test under parallel load passed, against 1 failure in 30 before.
 
 ## Done means
 

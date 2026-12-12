@@ -488,22 +488,31 @@ class Lock:
                 os.write(fd, str(os.getpid()).encode())
                 os.close(fd)
                 return self
-            except FileExistsError:
+            except (FileExistsError, PermissionError) as e:
+                # Windows: while another process is deleting the lock file, creating it, reading its age or
+                # deleting it is refused with PermissionError for a moment. That is "busy", not a failure.
+                denied = isinstance(e, PermissionError)
                 try:
                     if time.time() - self.path.stat().st_mtime > 60:
                         self.path.unlink()
                         continue
                 except FileNotFoundError:
                     continue
+                except PermissionError:
+                    denied = True
                 if time.monotonic() > deadline:
-                    raise Refused(f"state lock busy: {self.path}")
+                    raise Refused(f"state lock {'cannot be written' if denied else 'busy'}: {self.path}")
                 time.sleep(0.02)
 
     def __exit__(self, *a):
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+        for _ in range(50):  # Windows can refuse the delete while another process looks at the file
+            try:
+                self.path.unlink()
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                time.sleep(0.02)
 
 
 def pid_alive(pid) -> bool:

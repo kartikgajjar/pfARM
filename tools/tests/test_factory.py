@@ -287,9 +287,8 @@ class TestStatus(Base):
         procs = [subprocess.Popen([PY, str(self.r.root / "tools/status.py"), "add-row", "PF-1", "--title", f"t{i}",
                                    "--model", "cheap", "--where", "lane", "--bar", "b"], cwd=self.r.root,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(9)]
-        for p in procs:
-            p.communicate(timeout=120)
-        self.assertEqual([p.returncode for p in procs], [0] * 9)
+        errs = [p.communicate(timeout=120)[1].decode(errors="replace") for p in procs]
+        self.assertEqual([p.returncode for p in procs], [0] * 9, "\n".join(e for e in errs if e))
         rows = fl.read_json(self.r.root / "docs/prd/backlog.json")["items"][0]["rows"]
         self.assertEqual(sorted(int(x["id"][1:]) for x in rows), list(range(1, 10)))
         self.assertEqual(len(fl.read_json(self.r.root / ".factory/state/rows.json")), 9)
