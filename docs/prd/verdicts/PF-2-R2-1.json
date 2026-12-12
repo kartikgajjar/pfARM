@@ -1,0 +1,117 @@
+{
+  "item": "PF-2",
+  "row": "R2",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "c58f42a6be1510e50d2f440a33db154c1ee79caf8bb1bb9b1810bf5f1f9ea54f",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "9be3b20e39ad9c6b24b3f0e616ddb2b0f6368abc",
+    "crates/pfarm-classify/Cargo.toml": "dcc22397e6f6974696640b3f0f2bfee83cd7afc6",
+    "crates/pfarm-classify/src/dissect/dns.rs": "a7ae589e6ae72b249c463bc6c6f5e0969f14c2a7",
+    "crates/pfarm-classify/src/dissect/http.rs": "c943ed76ac16bb682d67c52857b01c2765724974",
+    "crates/pfarm-classify/src/dissect/mod.rs": "f14894a5e038d566378406d8ca0b1fd1f1bd95e7",
+    "crates/pfarm-classify/src/dissect/ntp.rs": "1c50cda2b97ada44534c63958125ad0381e11959",
+    "crates/pfarm-classify/src/dissect/openvpn.rs": "13bee26c3166b1ead3bac4a786043d50668ebe39",
+    "crates/pfarm-classify/src/dissect/quic.rs": "1dda95a803962512049560d6ff0a65bba1cef3aa",
+    "crates/pfarm-classify/src/dissect/ssh.rs": "454aa1605522d8630b88c57b84b803c845048dfe",
+    "crates/pfarm-classify/src/dissect/tls.rs": "8c93f79a04f08aa45142776b91366d7dfb98ac9f",
+    "crates/pfarm-classify/src/dissect/wireguard.rs": "cbdcac3b747fc31d3f484833fc5f0f99393f4c5c",
+    "crates/pfarm-classify/src/engine.rs": "ec99cb43851ac1768fe21d91ab699ea398abf160",
+    "crates/pfarm-classify/src/fixtures.rs": "1b49c2a88ccff0cc32fd76147d30e200661ece02",
+    "crates/pfarm-classify/src/lib.rs": "371bbd297021c0cf37b481a92d7727a30201dd3b",
+    "crates/pfarm-classify/src/no_panic.rs": "27d49c6a34e1a2f6e4f339d9469c20acf0d61ec5",
+    "crates/pfarm-classify/src/packet.rs": "579bef65aabe8b089879a2b781f3f799b8daca2e",
+    "crates/pfarm-classify/src/protocols.toml": "51c91efa390291bb5af26398d154f0e365a27cc5",
+    "crates/pfarm-helper/src/capture.rs": "52529f0fb03e665a67530787955c3df40bff0a0a",
+    "crates/pfarm-helper/src/main.rs": "d52ab2583b516abb6e8ab2b55a94973650e601df",
+    "crates/pfarm/src/apps.rs": "402f58430db2a4ed8156e94ac76f6600abfce0ed",
+    "crates/pfarm/src/apps.toml": "4b8a95df9c00f57bcee3b23140a3dea10cdf124e",
+    "crates/pfarm/src/handshakes.rs": "203389d9aad6af1078d80a4772afd84045f9957b",
+    "crates/pfarm/src/history.rs": "214d4ae0c3267cb3c8e881e591cff95a0e915908",
+    "crates/pfarm/src/traffic.rs": "2cda3c8a38f998808327081554e37f7b91ed9084"
+  },
+  "head": "9555fc10cef507c9123dfb4538834773093685ed",
+  "checked": [
+    {
+      "bar": "pfarm-classify has a protocol engine: given a flow (transport, ports, server address) and up to its first 4 captured payloads it returns a protocol and how it knew: detected from the payload, or guessed from port or address; guesses are always marked as guesses",
+      "result": "met",
+      "evidence": "engine.rs: classify()/FlowState::feed with MAX_PAYLOADS=4, Verdict{protocol, how}, How::{Payload,Port,Address}, How::is_guess; tests detected_from_the_payload, guesses_are_marked, a_flow_is_decided_after_at_most_four_payloads"
+    },
+    {
+      "bar": "The protocol list (name, category, transport, usual ports) is an embedded TOML file in pfarm-classify; a test checks every entry parses and every dissector has an entry",
+      "result": "met",
+      "evidence": "crates/pfarm-classify/src/protocols.toml embedded via include_str!; engine::tests::protocol_list_parses_and_every_dissector_has_an_entry (also checks transports, DoT/DoH/DNS/NTP, broken list errors without panic)"
+    },
+    {
+      "bar": "Dissectors detect TLS, QUIC, HTTP/1.x, SSH, WireGuard, OpenVPN (UDP and TCP with length prefix); each has a positive test and a near-miss negative test from public specs",
+      "result": "met",
+      "evidence": "dissect/tls.rs client_hello_is_tls/near_misses_are_not_tls; quic.rs rfc_initials_are_quic (RFC 9001/9369 vectors)/near_misses_are_not_quic; http.rs request_lines_are_http/near_misses_are_not_http; ssh.rs identification_strings_are_ssh/near_misses_are_not_ssh; wireguard.rs handshake_messages_are_wireguard/near_misses (147/149 bytes, swapped sizes); openvpn.rs hard_resets_are_openvpn (UDP and framed TCP)/near_misses_are_not_openvpn (length prefix +/-1, unframed)"
+    },
+    {
+      "bar": "DoT is TLS to port 853; DoH is TLS or QUIC to a known DoH resolver (by server name or address from apps.toml); DNS and NTP are named by port 53 and 123 and marked as guesses unless a payload confirms them",
+      "result": "met",
+      "evidence": "engine.rs FlowState::verdict; tests dot_and_doh, dns_and_ntp_are_guesses_until_a_payload_confirms; apps.toml doh_names + doh_resolvers loaded into Known (apps.rs Apps::add, builtin_list_parses_without_duplicates)"
+    },
+    {
+      "bar": "The kernel filter passes the first-packet signatures (TLS ClientHello and HTTP request lines on any TCP port, SSH banners, WireGuard handshakes, OpenVPN hard resets, QUIC long headers on any UDP port); the cBPF test interpreter shows each passes and bulk data (TCP payload mid-stream, WireGuard data packets) is dropped",
+      "result": "met",
+      "evidence": "capture.rs filter(); tests filter_passes_first_packet_signatures_on_any_port (v4/v6, non-443 ports, both directions), filter_drops_bulk_data (10000 random TCP payloads, WireGuard type-4 data, QUIC short headers); interpreter enforces M[] write-before-read like the kernel checker; filter_program_is_valid_classic_bpf"
+    },
+    {
+      "bar": "The helper ring holds at most 2048 packets of at most 1500 bytes; memory stays bounded and drops are counted",
+      "result": "met",
+      "evidence": "capture.rs MAX_PACKETS=2048, MAX_PACKET=1500; test ring_keeps_2048_packets_of_1500_bytes_and_counts_drops; answer_lists_packets_since_the_last_answer checks a full ring stays < MAX_ANSWER"
+    },
+    {
+      "bar": "pfarm keeps each flow's protocol with its name (same 4096-entry table and expiry), and the traffic sample totals bytes per protocol with a bounded map, ready for the R4 page",
+      "result": "met",
+      "evidence": "handshakes.rs Entry{flow,state,name,seen} in MAX_NAMES=4096 table with NAME_TTL; tests flows_keep_their_protocol_client_first, undecided_flows_stop_after_four_payloads; history.rs Stats.protocols Series bounded by MAX_PROTOCOLS=24 (protocol_totals_are_bounded_and_fold_into_other); traffic.rs record_protocol per counted flow (bytes_are_totalled_per_protocol)"
+    },
+    {
+      "bar": "No input panics the engine or any dissector: the no_panic tests cover every new entry point with at least 10000 random and mutated payloads",
+      "result": "met",
+      "evidence": "no_panic.rs RUNS=12000, run() asserts n>=10000; dissectors_never_panic (every DISSECTORS entry across 36 flows, engine::sender), engine_never_panics (classify, feed, verdict, guess), packet::split added to packet_entry_point_never_panics"
+    },
+    {
+      "bar": "Fixtures use documentation addresses and example names only; no code from any LGPL or GPL classifier",
+      "result": "met",
+      "evidence": "Test addresses are 192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::; names example.com/net/org; dissectors cite RFCs/whitepaper and are written in the repo's own style. apps.toml adds only public resolver names (cloudflare-dns.com, dns.google, ...), no home-network values"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "protocol_of() drops the How mark: guessed and detected flows are totalled under the same name. The engine marks guesses (bar met), but the R4 page cannot show 'guessed' per protocol unless Stats.protocols keys or counts carry the mark."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/capture.rs",
+      "text": "The UDP OpenVPN branch passes any UDP payload of 14..1024 bytes whose first byte is 0x08, 0x10 or 0x38 on any port, and HTTP request lines pass on every request of a keep-alive connection. Non-handshake traffic can fill the 2048-packet ring (drops are counted). Not covered by a bulk-data test for arbitrary UDP."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/capture.rs",
+      "text": "The filter passes no DNS or NTP payloads, so in production DNS and NTP will always be port guesses. This matches the bar, but the payload confirmation runs only in tests."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-classify/src/engine.rs",
+      "text": "Known::is_doh_name / add_doh_name are public but the no_panic test passes only 3 fixed names. Low risk (plain str ops), but arbitrary SNI strings are not fuzzed."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/capture.rs",
+      "text": "A full ring of 1500-byte packets makes an answer of about 8.19 MB, against MAX_ANSWER 8 MiB (8.39 MB). The headroom is small if MAX_PACKETS or the line format grows."
+    },
+    {
+      "severity": "note",
+      "text": "No brief file was given for this packet; it was checked against the Bar lines and the item goal only."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-2-R2-1",
+  "time": "2026-12-12T00:50:58-08:00"
+}
