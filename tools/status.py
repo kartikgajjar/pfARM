@@ -173,14 +173,14 @@ def cmd_show(st, a):
         print(f"  progress: {on_main}/{len(rs)} rows on {st.ctx.default}"
               f" | verify runs {runs} ({fails} FAIL) | row time {_fmt_s(sum(walls) if walls else None)}"
               f" | harness findings {len(it.get('harness_findings', []))}")
-        print(f"  {'row':<4}{'state':<8}{'model':<9}{'verdicts':<22}{'look':<9}{'behind':<8}{'time':<8}title")
+        print(f"  {'row':<4}{'state':<8}{'model':<9}{'verdicts':<26}{'look':<9}{'behind':<8}{'time':<8}title")
         for r in rs:
             ins = r["insight"]
             v = " > ".join(ins["verdicts"]) or "-"
             look = "ok" if ins["merged"] and ins["look"] else (ins["look"] or "n/a")
             behind = "-" if ins["merged"] or ins["behind"] is None else str(ins["behind"])
             state = "merged" if ins["merged"] else r["state"]
-            print(f"  {r['id']:<4}{state:<8}{r['model']:<9}{v:<22}{look:<9}{behind:<8}{_fmt_s(ins['wall_s']):<8}"
+            print(f"  {r['id']:<4}{state:<8}{r['model']:<9}{v:<25} {look:<9}{behind:<8}{_fmt_s(ins['wall_s']):<8}"
                   f"{r['title']}")
             if ins["conflicts"]:
                 print(f"        conflicts with {st.ctx.default}: {', '.join(ins['conflicts'])}")
