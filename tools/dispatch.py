@@ -6,7 +6,8 @@
   dispatch.py worktree ITEM ROW         print the packet's worktree path
   dispatch.py verify ITEM ROW           run the verifier headless; write and commit the verdict on the packet branch
   dispatch.py look ITEM ROW --note N    record the user's human look (asks the user: on the ask list)
-  dispatch.py integrate ITEM            merge the item's verified rows into the default branch (asks the user)
+  dispatch.py integrate ITEM [--rows R3,R2]  merge the item's verified rows (or only these, in this order) into
+                                        the default branch (asks the user)
 
 Env: FACTORY_VERIFIER_CMD replaces the claude command in tests (reads the prompt on stdin, prints the verdict JSON).
 """
@@ -248,7 +249,12 @@ def cmd_integrate(a):
     looks_p = ctx.state / "looks.json"
     looks = fl.read_json(looks_p) if looks_p.exists() else {}
     todo = []
-    for r in it["rows"]:
+    pick = [x.strip() for x in (getattr(a, "rows", "") or "").split(",") if x.strip()]
+    unknown = [x for x in pick if x not in {r["id"] for r in it["rows"]}]
+    if unknown:
+        fl.refuse(f"{a.item} has no row {', '.join(unknown)}")
+    ordered = [next(r for r in it["rows"] if r["id"] == x) for x in pick] if pick else it["rows"]
+    for r in ordered:
         br = branch_of(a.item, r["id"])
         if not fl.git_ok("rev-parse", "--verify", "--quiet", br, cwd=root):
             continue
@@ -328,6 +334,7 @@ def main():
         if n == "look":
             p.add_argument("--note", required=True)
     p = sp.add_parser("integrate"); p.add_argument("item")
+    p.add_argument("--rows", default="", help="comma-separated rows to integrate, in this order (default: all)")
     a = ap.parse_args()
     return {"fingerprint": cmd_fingerprint, "start": cmd_start, "worktree": cmd_worktree, "verify": cmd_verify,
             "look": cmd_look, "integrate": cmd_integrate}[a.cmd](a)
