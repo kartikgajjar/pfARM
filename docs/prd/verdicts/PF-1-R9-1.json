@@ -1,0 +1,54 @@
+{
+  "item": "PF-1",
+  "row": "R9",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "b096628f5a831142a3b10cecc118a13783da47566ccaf5fa254801ac341c6eeb",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm-helper/src/main.rs": "718e34d7a78771a51acd0d2e4e4dad8f3106ce92"
+  },
+  "head": "5f031d01a38238836d95a2f013ee4b97a27f8f5b",
+  "checked": [
+    {
+      "bar": "The helper socket gets mode 0660 from the bind itself: umask 0o117 for the bind, restored right after, no path-based chmod after the bind.",
+      "result": "met",
+      "evidence": "crates/pfarm-helper/src/main.rs:336-342 sets libc::umask(0o117) under UMASK_LOCK only around UnixListener::bind, then restores the old value. The set_permissions(path, 0o660) call is removed (diff), and PermissionsExt is now imported only in the tests. main.rs:605 binds before capture::start (main.rs:612-615), so no helper thread is running during the umask span. Test bind_restores_the_umask (main.rs:526) checks that the old value comes back."
+    },
+    {
+      "bar": "Socket group set without following a symlink (lchown or fd call), with a Linux unit test showing a symlinked target's mode, owner and group stay unchanged.",
+      "result": "met",
+      "evidence": "main.rs:353-355: set_group_no_follow uses std::os::unix::fs::lchown, and bind calls it at main.rs:345. Test group_step_does_not_follow_a_symbolic_link (main.rs:545) creates target 0o640 and a symlink h.sock -> target, calls set_group_no_follow(&link, gid), then asserts the target's gid, uid and mode are unchanged. It sits in #[cfg(unix)] mod unix, and linux_proof reports '3 Linux test binaries, 0 failed'."
+    },
+    {
+      "bar": "No other behaviour changes: protocol, commands, capture, socket directory rule unchanged; a helper that starts today still starts; no new dependency.",
+      "result": "met",
+      "evidence": "The diff touches only bind(), adds set_group_no_follow and UMASK_LOCK, and changes imports and tests. socket_dir_group (main.rs:299-319), the removal of a stale socket (main.rs:325-329), run_command, answer and capture are unchanged. The only changed file is crates/pfarm-helper/src/main.rs, with no Cargo.toml change; libc was already a dependency. The final mode is still 0660 and the group is still the directory's gid, so start-up conditions are unchanged."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, test --all).",
+      "result": "met",
+      "evidence": "Proof results: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof.py exit 0 (144 passed in pfarm, 3 Linux test binaries, 0 failed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/main.rs",
+      "text": "group_step_does_not_follow_a_symbolic_link is vacuous when the test runs as a non-root user that belongs to only one group: gid stays equal to the target's gid, so a following chown would not change anything either. It is meaningful in the root or multi-group Linux lab run. A later change could assert that the chosen gid differs from the target's, or skip with a message when it does not."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/main.rs",
+      "text": "The comment at line 330 says '0o666 & !0o117 = 0o660'. Linux AF_UNIX bind actually uses 0o777 & ~umask, which with 0o117 also gives 0o660. The result is correct and only the base in the comment is off."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, security and privacy: the change stays inside the row's one file and adds no shell or nft strings. The unsafe blocks are limited to umask and getgroups with a correctly sized buffer. No home-network values appear in the change, and nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R9-1",
+  "time": "2026-12-12T13:46:31-08:00"
+}

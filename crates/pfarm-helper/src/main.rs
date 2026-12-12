@@ -185,7 +185,7 @@ pub fn answer(line: Option<&[u8]>, run: &dyn Fn(Request) -> Result<Vec<u8>, Stri
 mod unix {
     use super::*;
     use std::io::{Read, Write};
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -327,13 +327,31 @@ mod unix {
                 let _ = std::fs::remove_file(path);
             }
         }
-        let listener = UnixListener::bind(path)
-            .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
-            .map_err(|e| format!("cannot set socket mode: {e}"))?;
-        std::os::unix::fs::chown(path, None, Some(gid))
-            .map_err(|e| format!("cannot set socket group: {e}"))?;
+        // The mode comes from the bind itself (0o666 & !0o117 = 0o660), so there is no moment
+        // when the socket has another mode and no path-based chmod that could follow a link.
+        let bound = {
+            // umask is process-wide: hold it for the bind call only, restore it at once, and
+            // serialise the span so two binds in one process (tests) cannot restore a wrong
+            // value. The helper binds in `main` before it starts any thread of its own.
+            let _guard = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: umask only swaps the process file-mode creation mask; it cannot fail.
+            let old = unsafe { libc::umask(0o117) };
+            let bound = UnixListener::bind(path);
+            // SAFETY: as above.
+            unsafe { libc::umask(old) };
+            bound
+        };
+        let listener = bound.map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
+        set_group_no_follow(path, gid).map_err(|e| format!("cannot set socket group: {e}"))?;
         Ok(listener)
+    }
+
+    /// Serialises the short umask change in [`bind`].
+    static UMASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Sets the group of `path` itself, never of the file a symbolic link points to (lchown).
+    pub fn set_group_no_follow(path: &Path, gid: u32) -> std::io::Result<()> {
+        std::os::unix::fs::lchown(path, None, Some(gid))
     }
 
     /// Serves one connection at a time, forever. An accept error is logged and
@@ -354,6 +372,7 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::os::unix::fs::PermissionsExt;
 
         fn fake(request: Request) -> Result<Vec<u8>, String> {
             match request {
@@ -500,6 +519,52 @@ mod unix {
             // The socket's group is the directory's group (pfarm's, set by the deploy unit).
             assert_eq!(meta.gid(), std::fs::metadata(&dir).unwrap().gid());
             drop(listener);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn bind_restores_the_umask() {
+            let dir = private_dir("umask", 0o750);
+            // SAFETY: reads the mask by swapping it; held under the same lock as `bind`.
+            let read_umask = || {
+                let _g = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                unsafe {
+                    let m = libc::umask(0o022);
+                    libc::umask(m);
+                    m
+                }
+            };
+            let before = read_umask();
+            drop(bind(&dir.join("h.sock")).unwrap());
+            assert_eq!(read_umask(), before);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn group_step_does_not_follow_a_symbolic_link() {
+            use std::os::unix::fs::MetadataExt;
+            let dir = private_dir("lchown", 0o700);
+            let target = dir.join("other");
+            std::fs::write(&target, b"x").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+            let link = dir.join("h.sock");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let before = std::fs::metadata(&target).unwrap();
+            // A group other than the target's, if this process may use one.
+            let mut gid = before.gid();
+            let mut groups = [0 as libc::gid_t; 64];
+            // SAFETY: the buffer holds 64 entries, as told to getgroups.
+            let n = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+            if let Some(g) = groups[..n.max(0) as usize].iter().find(|g| **g != gid) {
+                gid = *g;
+            } else if unsafe { libc::geteuid() } == 0 {
+                gid = gid.wrapping_add(1);
+            }
+            let _ = set_group_no_follow(&link, gid);
+            let after = std::fs::metadata(&target).unwrap();
+            assert_eq!(after.gid(), before.gid());
+            assert_eq!(after.uid(), before.uid());
+            assert_eq!(after.mode(), before.mode());
             let _ = std::fs::remove_dir_all(&dir);
         }
 
