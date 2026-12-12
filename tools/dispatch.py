@@ -127,7 +127,7 @@ def run_proof(ctx, wt: Path, evdir: Path) -> str:
         fl.write_text(evdir / f"proof-{i}.log", log)
         out.append(f"{' '.join(c)} -> exit {code}\n{log[-2000:]}")
         all_ok = all_ok and code == 0
-    # Recorded by tree: integrate's gate skips the proof when the merge result is this exact tree.
+    # Recorded by proof key: integrate's gate skips the proof when the merge result has the same proof inputs.
     fl.write_json(fl.proof_record(tree, ctx.root), {"tree": tree, "ok": all_ok, "commands": cmds, "time": fl.now()})
     return "\n\n".join(out)
 

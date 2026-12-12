@@ -398,8 +398,27 @@ def cargo_env(cwd=None) -> dict:
     return env
 
 
+# Paths the proof commands never read: a change to them alone does not change the proof result.
+PROOF_IGNORED = ("docs/", ".claude/", "tools/agents/", "tools/skills/")
+
+
+def proof_key(tree: str, cwd=None) -> str:
+    """Hash of every tracked file the proof can read in this tree (all but PROOF_IGNORED and Markdown files).
+
+    Two trees with the same key give the same proof result, so a docs-only commit on main does not force
+    integrate to run the proof again on the merge result."""
+    out = git("ls-tree", "-r", "--full-tree", tree, cwd=cwd)
+    h = __import__("hashlib").sha256()
+    for line in out.splitlines():
+        meta, path = line.split("\t", 1)
+        if path.startswith(PROOF_IGNORED) or path.endswith(".md"):
+            continue
+        h.update(f"{meta}\t{path}\n".encode())
+    return h.hexdigest()
+
+
 def proof_record(tree: str, cwd=None) -> Path:
-    return main_tree(cwd) / ".factory" / "state" / "proofs" / f"{tree}.json"
+    return main_tree(cwd) / ".factory" / "state" / "proofs" / f"{proof_key(tree, cwd)}.json"
 
 
 def proof_passed_for(tree: str, commands, cwd=None) -> bool:

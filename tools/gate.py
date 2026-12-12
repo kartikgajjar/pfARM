@@ -137,7 +137,7 @@ def run(argv=None) -> dict:
         rep["checks"]["proof"] = "not run (--no-proof)"
     elif (ctx.root / ctx.profile["proof"]["needs"]).exists() and product and fl.proof_passed_for(
             fl.git("rev-parse", f"{head}^{{tree}}", cwd=cwd), ctx.profile["proof"]["commands"], cwd):
-        rep["checks"]["proof"] = "pass (reused: the proof already passed on this exact tree)"
+        rep["checks"]["proof"] = "pass (reused: the proof already passed on the same proof inputs)"
     elif (ctx.root / ctx.profile["proof"]["needs"]).exists() and product:
         limit = 60 * (ctx.profile["budgets"]["check_minutes"] or 10)
         for c in ctx.profile["proof"]["commands"]:

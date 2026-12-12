@@ -360,7 +360,7 @@ class TestGate(Base):
         self.assertIsNone(blobs["src/missing.rs"])
         self.assertIsNone(blobs["src"])
 
-    def test_proof_reuse_only_on_exact_tree(self):
+    def test_proof_reuse_only_on_same_proof_inputs(self):
         r = self.r
         base = r.git("rev-parse", "HEAD")
         r.write("Cargo.toml", "[package]\n")
@@ -378,6 +378,12 @@ class TestGate(Base):
         self.assertTrue(fl.proof_passed_for(tree, cmds, r.root))
         rep = json.loads(r.tool("gate.py", "--base", base, "--report").stdout.split("\n", 0)[0] or "{}")
         self.assertIn("reused", rep["checks"]["proof"])
+        # A docs-only commit (as on main between verify and integrate) keeps the proof result.
+        r.write("docs/learning-process.md", "a lesson\n")
+        r.write("docs/prd/backlog.json", "{}\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "docs", env={"FACTORY_SCRIPT": "1"})
+        self.assertTrue(fl.proof_passed_for(r.git("rev-parse", "HEAD^{tree}"), cmds, r.root))
         r.write("src/lib.rs", "pub fn g() {}\n")
         r.git("add", "-A")
         r.git("commit", "-q", "-m", "y", env={"FACTORY_SCRIPT": "1"})
