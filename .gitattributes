@@ -1,0 +1,5 @@
+# Normalise text to LF in the repo; fingerprints use blob ids (2.5).
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary

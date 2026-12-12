@@ -1,0 +1,34 @@
+{
+  "items": [
+    {
+      "id": "PF-1",
+      "title": "Read-only router console (first milestone)",
+      "status": "decided",
+      "created": "2026-12-11",
+      "goal": "A read-only web console for a Debian + nftables + Pi-hole router on arm64: Rules in force in plain words, Devices on the network, Traffic per device and per app, router Health. Behind a login, reachable from the LAN only.",
+      "out_of_scope": [
+        "changing any rule, limit or schedule",
+        "WAN access",
+        "any change to a live router"
+      ],
+      "needs": [
+        "a design record in docs/design/PF-1.md before rows are split"
+      ],
+      "open_decisions": [
+        "web stack (server framework, templating, no JS build or a small one)",
+        "listen address, port and TLS",
+        "login method and session handling",
+        "cross-compile path to aarch64-unknown-linux-gnu",
+        "least-privilege access to nft, conntrack and Pi-hole data",
+        "history storage versus eMMC wear"
+      ],
+      "features": [
+        "docs/features/rules.md",
+        "docs/features/devices.md",
+        "docs/features/traffic.md",
+        "docs/features/health.md"
+      ],
+      "rows": []
+    }
+  ]
+}

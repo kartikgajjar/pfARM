@@ -1,0 +1,29 @@
+# Private background, never published (U4)
+/background/
+
+# Factory live state, evidence, private scan values (2.5, U4)
+/.factory/
+
+# Rust
+/target/
+**/target/
+
+# Secrets and local settings
+.env
+.env.*
+*.pem
+*.key
+*.p12
+id_*
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
