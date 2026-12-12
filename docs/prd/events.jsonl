@@ -7,3 +7,22 @@
 {"time": "2026-12-11T21:37:28-08:00", "item": "PF-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "2"}
 {"time": "2026-12-11T21:40:14-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 52628, "note": "working level A0"}
 {"time": "2026-12-11T21:40:25-08:00", "item": "PF-1", "kind": "merged", "row": "R1"}
+{"time": "2026-12-11T21:40:36-08:00", "item": "PF-1", "kind": "packet-start", "row": "R2", "note": "open"}
+{"time": "2026-12-11T21:40:37-08:00", "item": "PF-1", "kind": "packet-start", "row": "R3", "note": "open"}
+{"time": "2026-12-11T21:40:39-08:00", "item": "PF-1", "kind": "packet-start", "row": "R4", "note": "open"}
+{"time": "2026-12-11T21:47:59-08:00", "item": "PF-1", "kind": "verdict", "row": "R4", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-11T21:48:12-08:00", "item": "PF-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-11T21:51:26-08:00", "item": "PF-1", "kind": "verdict", "row": "R3", "verdict": "FAIL", "cause": "test-harness", "run": "1"}
+{"time": "2026-12-11T22:00:22-08:00", "item": "PF-1", "kind": "verdict", "row": "R3", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-11T22:10:39-08:00", "item": "PF-1", "kind": "human-look", "row": "R2", "note": "user looked at the page in WSL (localhost) and approved integrate"}
+{"time": "2026-12-11T22:10:41-08:00", "item": "PF-1", "kind": "human-look", "row": "R3", "note": "user looked at the page in WSL (localhost) and approved integrate"}
+{"time": "2026-12-11T22:10:47-08:00", "item": "PF-1", "kind": "human-look", "row": "R4", "note": "user looked at the page in WSL (localhost) and approved integrate"}
+{"time": "2026-12-11T22:10:59-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 65468, "note": "working level A0"}
+{"time": "2026-12-11T22:12:06-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 50712, "note": "working level A0"}
+{"time": "2026-12-11T22:12:35-08:00", "item": "PF-1", "kind": "merged", "row": "R3"}
+{"time": "2026-12-11T22:12:52-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 41516, "note": "working level A0"}
+{"time": "2026-12-11T22:13:18-08:00", "item": "PF-1", "kind": "merged", "row": "R3"}
+{"time": "2026-12-11T22:21:55-08:00", "item": "PF-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-11T22:22:20-08:00", "item": "PF-1", "kind": "human-look", "row": "R2", "note": "merge round only (main brought in, conflicts resolved); user approved integrate: yes allow git merge main and integrate R2 and R4"}
+{"time": "2026-12-11T22:22:27-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 9892, "note": "working level A0"}
+{"time": "2026-12-11T22:23:01-08:00", "item": "PF-1", "kind": "merged", "row": "R2"}

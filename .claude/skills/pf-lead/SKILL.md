@@ -29,7 +29,8 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
     they happen: `python tools/timing.py mark lead.<step> --item <item> --row <row> [--note ...]` (brief_ready,
     dev_spawned, dev_done, dev_returned, user_asked, user_answered). After each row is verified or integrated, run
     `python tools/timing.py sync --item <item>` (writes each row's `timing` into backlog.json) and read
-    `timing.py report` for the slowest steps.
+    `timing.py report` for the slowest steps. Record each performance finding on the item with
+    `timing.py finding <item> --step S --seconds N --text T --action A` (kept in backlog.json `harness_findings`).
 11. **Learn.** After a FAIL or a surprise, add a line to `docs/learning-process.md` and capture it to Open Brain.
 
 Never: write product code in the main tree, edit verdicts or state by hand, change a live router, push --force.

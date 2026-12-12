@@ -2,5 +2,40 @@
 {% block title %}Health{% endblock %}
 {% block content %}
 <h1>Health</h1>
-<p>Nothing to show yet.</p>
+
+<h2>System</h2>
+<table>
+<tr><th>Uptime</th><td>{{ uptime }}</td></tr>
+<tr><th>Load average (1, 5, 15 min)</th><td>{{ load }}</td></tr>
+<tr><th>CPU use (200 ms sample)</th><td>{{ cpu }}</td></tr>
+<tr><th>Memory total</th><td>{{ mem_total }}</td></tr>
+<tr><th>Memory used</th><td>{{ mem_used }}</td></tr>
+<tr><th>Memory available</th><td>{{ mem_avail }}</td></tr>
+<tr><th>Root filesystem size</th><td>{{ root_size }}</td></tr>
+<tr><th>Root filesystem free</th><td>{{ root_free }}</td></tr>
+</table>
+
+<h2>Temperature</h2>
+{% if temps.is_empty() %}<p>unavailable</p>{% else %}<table>
+<tr><th>Zone</th><th>&deg;C</th></tr>
+{% for t in temps %}<tr><td>{{ t.zone }}</td><td>{{ t.celsius }}</td></tr>
+{% endfor %}</table>{% endif %}
+
+<h2>Network interfaces</h2>
+{% if ifaces.is_empty() %}<p>unavailable</p>{% else %}<table>
+<tr><th>Interface</th><th>State</th><th>RX bytes</th><th>TX bytes</th><th>RX errors</th><th>TX errors</th><th>RX drops</th><th>TX drops</th></tr>
+{% for i in ifaces %}<tr><td>{{ i.name }}</td><td>{{ i.state }}</td><td>{{ i.rx_bytes }}</td><td>{{ i.tx_bytes }}</td><td>{{ i.rx_errors }}</td><td>{{ i.tx_errors }}</td><td>{{ i.rx_drops }}</td><td>{{ i.tx_drops }}</td></tr>
+{% endfor %}</table>{% endif %}
+
+<h2>eMMC wear</h2>
+{% if emmc.is_empty() %}<p>not reported</p>{% else %}<table>
+<tr><th>Device</th><th>Life time</th><th>Pre-EOL</th></tr>
+{% for e in emmc %}<tr><td>{{ e.device }}</td><td>{{ e.life }}</td><td>{{ e.eol }}</td></tr>
+{% endfor %}</table>{% endif %}
+
+<h2>Services</h2>
+<table>
+<tr><th>Unit</th><th>State</th></tr>
+{% for u in units %}<tr><td>{{ u.unit }}</td><td>{{ u.state }}</td></tr>
+{% endfor %}</table>
 {% endblock %}

@@ -2,7 +2,7 @@
 """pfArm factory status: the one writer of backlog rows, row state and the event log.
 
 Usage:
-  status.py show [--json]                          items, rows, row states
+  status.py show [--json]                          items and rows: verdicts, look, merged, behind main, conflicts, next step
   status.py --console                              one short line per item (for the lead's console)
   status.py next-id                                next free item id (checks the remote default branch too)
   status.py add-item --title T                     new item, status decided
@@ -94,19 +94,99 @@ def require_main_tree(ctx):
         fl.refuse("backlog changes are made by the lead in the main tree, not inside a packet")
 
 
+def _fmt_s(s):
+    if s is None:
+        return "-"
+    s = int(round(s))
+    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else (f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s")
+
+
+def _git_rc(ctx, *args):
+    import subprocess
+    p = subprocess.run(["git", "-C", str(ctx.main), *args], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
+    return p.returncode, p.stdout
+
+
+def row_insight(st, item, r, state, evs, looks):
+    """Where a row really is: verdict runs, look, merged or not, how far behind main, merge conflicts, next step."""
+    ctx, rid = st.ctx, r["id"]
+    br = f"pf/{item}-{rid}"
+    mine = [e for e in evs if e.get("row") == rid]
+    verdicts = [e["verdict"] for e in mine if e["kind"] == "verdict"]
+    merged = any(e["kind"] == "merged" for e in mine)
+    info = {"verdicts": verdicts, "merged": merged, "branch": br, "behind": None, "conflicts": None,
+            "look": None, "wall_s": (r.get("timing") or {}).get("wall_s")}
+    rc, head = _git_rc(ctx, "rev-parse", "--verify", "-q", br)
+    head = head.strip() if rc == 0 else ""
+    if head and not merged:
+        rc, out = _git_rc(ctx, "rev-list", "--count", f"{br}..{ctx.default}")
+        info["behind"] = int(out.strip()) if rc == 0 and out.strip().isdigit() else None
+        rc, out = _git_rc(ctx, "merge-tree", "--write-tree", "--name-only", ctx.default, br)
+        if rc == 1:
+            info["conflicts"] = [ln for ln in out.splitlines()[1:] if ln.strip() and not ln.startswith("Auto-merging")
+                                 and not ln.startswith("CONFLICT")]
+        elif rc == 0:
+            info["conflicts"] = []
+    lk = looks.get(f"{item}/{rid}")
+    if r.get("human_look"):
+        info["look"] = "none" if not lk else ("current" if head and lk.get("head") == head else "stale")
+    if merged:
+        nxt = "on main"
+    elif state != "done":
+        nxt = {"todo": "start the packet", "doing": "author at work", "waiting": "waiting on the user",
+               "blocked": "blocked"}.get(state, state)
+    elif info["conflicts"]:
+        nxt = "merge main into the packet and resolve conflicts, then re-verify"
+    elif info["look"] in ("none", "stale"):
+        nxt = "user look needed" + (" (head moved since the look)" if info["look"] == "stale" else "")
+    else:
+        nxt = "ready to integrate"
+    info["next"] = nxt
+    return info
+
+
 def cmd_show(st, a):
     b, rows = st.backlog(), st.rows()
+    looks_p = st.ctx.state / "looks.json"
+    looks = fl.read_json(looks_p) if looks_p.exists() else {}
     data = []
     for it in b["items"]:
-        data.append({**it, "rows": [{**r, "state": rows.get(f"{it['id']}/{r['id']}", {}).get("state", "todo"),
-                                     "updated": rows.get(f"{it['id']}/{r['id']}", {}).get("updated")} for r in it["rows"]]})
+        evs = st.events(it["id"])
+        out_rows = []
+        for r in it["rows"]:
+            rs = rows.get(f"{it['id']}/{r['id']}", {})
+            state = rs.get("state", "todo")
+            out_rows.append({**r, "state": state, "updated": rs.get("updated"),
+                             "insight": row_insight(st, it["id"], r, state, evs, looks)})
+        data.append({**it, "rows": out_rows})
     if a.json:
         print(json.dumps({"items": data}, indent=2))
-    else:
-        for it in data:
-            print(f"{it['id']} [{it['status']}] {it['title']}")
-            for r in it["rows"]:
-                print(f"  {r['id']} {r['state']:<8} {r['model']:<8} {r['title']}")
+        return 0
+    for it in data:
+        rs = it["rows"]
+        on_main = sum(1 for r in rs if r["insight"]["merged"])
+        walls = [r["insight"]["wall_s"] for r in rs if r["insight"]["wall_s"]]
+        runs = sum(len(r["insight"]["verdicts"]) for r in rs)
+        fails = sum(r["insight"]["verdicts"].count("FAIL") for r in rs)
+        print(f"{it['id']} [{it['status']}] {it['title']}")
+        print(f"  progress: {on_main}/{len(rs)} rows on {st.ctx.default}"
+              f" | verify runs {runs} ({fails} FAIL) | row time {_fmt_s(sum(walls) if walls else None)}"
+              f" | harness findings {len(it.get('harness_findings', []))}")
+        print(f"  {'row':<4}{'state':<8}{'model':<9}{'verdicts':<22}{'look':<9}{'behind':<8}{'time':<8}title")
+        for r in rs:
+            ins = r["insight"]
+            v = " > ".join(ins["verdicts"]) or "-"
+            look = "ok" if ins["merged"] and ins["look"] else (ins["look"] or "n/a")
+            behind = "-" if ins["merged"] or ins["behind"] is None else str(ins["behind"])
+            state = "merged" if ins["merged"] else r["state"]
+            print(f"  {r['id']:<4}{state:<8}{r['model']:<9}{v:<22}{look:<9}{behind:<8}{_fmt_s(ins['wall_s']):<8}"
+                  f"{r['title']}")
+            if ins["conflicts"]:
+                print(f"        conflicts with {st.ctx.default}: {', '.join(ins['conflicts'])}")
+            if not ins["merged"]:
+                print(f"        next: {ins['next']}")
+        print()
     return 0
 
 

@@ -18,6 +18,8 @@ pub struct Config {
     pub leases_file: PathBuf,
     /// Pi-hole query log for the per-device DNS counts.
     pub query_log: PathBuf,
+    /// Unix socket of pfarm-helper.
+    pub helper_socket: PathBuf,
 }
 
 impl Default for Config {
@@ -28,6 +30,7 @@ impl Default for Config {
             hash_file: PathBuf::from(DEFAULT_HASH_FILE),
             leases_file: PathBuf::from(crate::devices::DEFAULT_LEASES_FILE),
             query_log: PathBuf::from(crate::devices::DEFAULT_QUERY_LOG),
+            helper_socket: PathBuf::from(crate::rules::DEFAULT_HELPER_SOCKET),
         }
     }
 }

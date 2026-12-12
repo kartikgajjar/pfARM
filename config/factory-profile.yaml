@@ -28,7 +28,7 @@
                     "AGENTS.md", "CLAUDE.md", "README.md", "NOTICE", "LICENSE", ".gitignore", ".gitattributes"],
   "proof": {
     "commands": [["cargo", "fmt", "--all", "--check"], ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"],
-                 ["cargo", "test", "--all"]],
+                 ["cargo", "test", "--all"], ["python", "tools/linux_proof.py"]],
     "needs": "Cargo.toml"
   },
   "verify_surface": {"kind": "docker-lab", "decision": "U14", "compose": "lab/compose.yaml", "human_look": ["web pages"]},
