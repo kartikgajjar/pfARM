@@ -436,7 +436,7 @@
     {
       "id": "PF-2",
       "title": "Rust traffic classifier (clean-room, inspired by nDPI-class libraries)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-11",
       "rows": [
         {
