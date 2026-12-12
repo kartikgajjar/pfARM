@@ -94,15 +94,16 @@ the repository: it receives the built files, checks their sums and uploads them.
 
 ## Repository settings
 
-In `tools/repo_settings.py`. Applying them needs the admin role and the maintainer's go-ahead. The labels and the
-two `main` rulesets are applied (U37); the rest waits:
+In `tools/repo_settings.py`. Applying them needs the admin role and the maintainer's go-ahead. All four sections
+were applied on 2026-12-12 on the maintainer's word (U37) and the comparison reports them in sync. To change a
+setting, edit the script and apply that section again:
 
 | Section | Setting | Why | Apply |
 |---|---|---|---|
 | labels | 9 labels used by the forms, the labeler and CI | classification | `--apply labels` |
 | repo | description, topics, wiki off, delete merged branches | findable; docs in one place | `--apply repo` |
 | security | Dependabot alerts and security updates, CodeQL default setup | known-vulnerable dependencies and code scanning at no cost | `--apply security` |
-| rulesets | `main: history`; `main: pull request and checks` (`ci`, `factory-gate`); `release tags: fixed`; `release tags: maintainer creates` | `main` and release tags cannot be rewritten; outside changes need green checks | `main`: applied; tags: `--apply rulesets` |
+| rulesets | `main: history`; `main: pull request and checks` (`ci`, `factory-gate`); `release tags: fixed`; `release tags: maintainer creates` | `main` and release tags cannot be rewritten; outside changes need green checks | `--apply rulesets` |
 
 Already on: secret scanning, push protection, private vulnerability reporting, read-only default workflow token.
 Optional, in the web UI: immutable releases (Settings, General), which the release workflow is compatible with.
