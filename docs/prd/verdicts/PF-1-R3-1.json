@@ -1,0 +1,87 @@
+{
+  "item": "PF-1",
+  "row": "R3",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "8c23511c8b4f5e8fb257763c2eceb6c7c9c721c7507747196a0688ba50de22c3",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "6a5466262631428ce09854513d0fc6a71f8f1e66",
+    "Cargo.toml": "f989036c458ff24c7159cc9e300d3d0a304b4523",
+    "crates/pfarm-helper/Cargo.toml": "a46212b3322ecc23a7e2cc24c7e15eabef46c378",
+    "crates/pfarm-helper/src/main.rs": "ed773833df01ef7c9158face91b335997afb5cc0",
+    "crates/pfarm/Cargo.toml": "7e769111b25652548ada7d5e78a8f0c48ebe596c",
+    "crates/pfarm/src/config.rs": "3074de8b7b340b5f575d715c58741ea122a841c5",
+    "crates/pfarm/src/helper_client.rs": "68017fb859f523811c65b2e30263442eb48ace96",
+    "crates/pfarm/src/main.rs": "d1d41adf01511a3a2d116a6b347d05522ab6ed14",
+    "crates/pfarm/src/rules.rs": "ab112a1e637129fb3b104fd959b9f018184b0831",
+    "crates/pfarm/src/server.rs": "d889792c734750107da7106ceb08ef7ead478e01",
+    "crates/pfarm/src/web.rs": "ea6205fb13b5d96bbd5a4fe75c6bdcbf0fb9f292",
+    "crates/pfarm/templates/rules.html": "f82622f9e12dd3c0ee7ba5319d373a0c9c1b212d",
+    "packaging/cross-build.py": "b8ae8fd78d40ff58b40b7fe9855716688ec99d33"
+  },
+  "head": "987fa4a4fa3226fa119fad49d585f6b834bd4a4c",
+  "checked": [
+    {
+      "bar": "New workspace member crates/pfarm-helper (binary pfarm-helper) listens on a Unix socket (path from its argument, default /run/pfarm/helper.sock), reads one line, and answers only \"ruleset\" (output of nft -j list ruleset) or \"conntrack\" (conntrack -L -o extended with byte counters, as text); any other request gets an error line; it never runs a command built from the request text. Unix-only code is behind cfg(unix) and the crate builds on the laptop.",
+      "result": "met",
+      "evidence": "Cargo.toml members adds crates/pfarm-helper; crates/pfarm-helper/Cargo.toml [[bin]] pfarm-helper; main.rs DEFAULT_SOCKET=/run/pfarm/helper.sock, main() takes [] or [path]; Request::parse matches exactly 'ruleset'/'conntrack'; Request::command returns fixed (/usr/sbin/nft, [-j,list,ruleset]) and (/usr/sbin/conntrack, [-L,-o,extended]) run with Command::new (no shell); answer() gives 'error: unknown request' otherwise. Tests only_two_exact_words_parse, commands_are_fixed, unknown_request_never_runs_anything, answers_and_errors passed on the laptop. The unix module and unix main are behind #[cfg(unix)], and the crate built on Windows (clippy/test output). The unix tests did not run (see the cross-build line)."
+    },
+    {
+      "bar": "The helper limits each answer to 8 MiB and each command to 5 s, serves one request at a time, and closes the connection after the answer.",
+      "result": "met",
+      "evidence": "MAX_ANSWER=8*1024*1024 and COMMAND_TIMEOUT=5s (test answer_is_limited_to_8_mib passed); run_command reads through take(limit+1) and kills the child on recv_timeout. serve() handles incoming() one connection after another on one thread. serve_connection shuts down the socket after write_all. Met by inspection: the tests for the timeout, cap and close (command_output_is_capped, slow_command_is_stopped, answers_both_requests_and_closes) are cfg(unix) and never ran."
+    },
+    {
+      "bar": "crates/pfarm has a helper client (cfg(unix)) with a 5 s timeout, used by /rules, and a 10 s cache of the ruleset.",
+      "result": "met",
+      "evidence": "helper_client.rs: #[cfg(unix)] request/exchange with TIMEOUT=5s and a deadline across all reads; non-unix stub returns an error. web.rs rules() calls RulesSource::fetch inside spawn_blocking. rules.rs CACHE_TTL=10s; test cache_holds_for_10_seconds passed. The unix client tests (reads_the_answer, silent_helper_times_out, ...) never ran."
+    },
+    {
+      "bar": "A pure function turns nft JSON into plain sentences per table and chain, for example \"input on <LAN_IF>: accept\", \"policy drop: anything else coming in is blocked\", \"masquerade traffic leaving <WAN_IF>\", \"forward from <LAN_IF> to <WAN_IF>: allowed\", \"established and related: allowed\"; unknown expressions fall back to the raw rule text. Tests cover a fixture ruleset with an inet filter table (policy drop, iif accept, ct state established,related accept, forward lan to wan) and an ip nat table with masquerade.",
+      "result": "met",
+      "evidence": "rules.rs explain() and sentence_for() are pure. FIXTURE has inet filter (input/forward policy drop, iifname lan0 accept, ct state in [established,related] accept, forward lan0->wan0 accept, an unknown dport rule) and ip nat postrouting oifname wan0 masquerade. Tests fixture_filter_table_reads_as_plain_sentences, fixture_forward_and_unknown_rule (sentence == raw for the unknown rule), fixture_nat_table_masquerades, raw_text_is_kept_for_every_rule and other_verdicts_and_shapes all passed."
+    },
+    {
+      "bar": "/rules lists each table and chain with its policy, the plain sentences, and the raw rule shown under each sentence in a <details> element (no JavaScript); when the helper is not reachable the page says so instead of failing.",
+      "result": "met",
+      "evidence": "templates/rules.html loops over tables and chains, shows the policy and <li>{{ rule.sentence }}<details><summary>Raw rule</summary><pre>{{ rule.raw }}</pre></details>, with no script. The session is checked before any helper call (web.rs rules()). Tests rules::tests::page::page_lists_sentences_with_raw_rules_in_details (checks the escaped raw JSON) and page_says_so_when_the_helper_is_not_reachable (200 with a notice, no <details>) passed. Visual layout was not checked (web page look)."
+    },
+    {
+      "bar": "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop; cross-build.py builds both binaries.",
+      "result": "not met",
+      "evidence": "fmt, clippy and test all exit 0 in the proof (pfarm 39 passed, pfarm-helper 5 passed). The cross-build has no evidence: .factory/evidence/PF-1-R3-1 holds only proof-0..2 (the three cargo commands), config/factory-profile.yaml:29-31 lists no cross-build, and there are no target/aarch64-unknown-linux-musl/release/pfarm* artefacts. packaging/cross-build.py:36-41 is right by inspection. In R1 this clause was accepted by inspection, but in this row most of the new logic is cfg(unix): the helper's socket server, run_command, bind and serve, the client exchange, and 12 unix-only tests. None of it has been compiled, linted or tested anywhere, so 'builds both binaries' cannot be taken on trust."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "packaging/cross-build.py",
+      "text": "No proof shows the cross-build ran. On the Windows laptop every cfg(unix) item is cfg'd out of fmt-checked builds, clippy and tests: crates/pfarm-helper/src/main.rs mod unix and the unix main, plus crates/pfarm/src/helper_client.rs request/exchange and its tests. The privileged helper has therefore never been compiled, and its timeout, size-cap, one-line and socket-mode tests have never run. To fix, run `python packaging/cross-build.py` (or at least `cargo clippy --target aarch64-unknown-linux-musl --all-targets -- -D warnings`) and record its output. Better still, run `cargo test --all` on Linux, for example in the Docker lab, so the 12 unix tests execute. Installing the musl target, cargo-zigbuild and ziglang needs the user's confirmation (AGENTS.md rule 4). Harness gap: config/factory-profile.yaml proof.commands has no Linux build or test step for cfg(unix) code."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/main.rs",
+      "text": "`conntrack -L -o extended` prints byte counters only when net.netfilter.nf_conntrack_acct=1. The helper cannot and should not change that sysctl (that would be a live change). Document it as a deployment prerequisite, or have the Traffic row cope when there are no counters."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/helper_client.rs",
+      "text": "UnixStream::connect is not covered by the 5 s deadline. It can block if the helper's listen backlog is full. That is low risk here because the cache lock means pfarm makes one call at a time, but connect time is outside the bound."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/main.rs",
+      "text": "serve() uses listener.incoming().flatten(), which silently skips accept errors. A persistent error such as EMFILE would spin the loop at full CPU. Consider logging the error and backing off."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, privacy and safety: every changed file is within the row. Fixtures use the interface names lan0/wan0 and no addresses, MACs or hostnames. No secrets. The helper uses fixed absolute program paths with no shell, the request text never reaches argv, requests are capped at 32 bytes, the socket is mode 0660, and a stale path is removed only if it is a socket. Askama escapes the raw JSON, and there is no JavaScript. Nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R3-1",
+  "time": "2026-12-11T21:51:25-08:00",
+  "cause": "test-harness"
+}
