@@ -298,6 +298,19 @@
               "lead.brief_ready"
             ]
           }
+        },
+        {
+          "id": "R8",
+          "title": "Version 0.3.0",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "The workspace version in Cargo.toml is 0.3.0 and Cargo.lock names 0.3.0 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper); no dependency version changes in Cargo.lock.",
+            "No other file changes: the diff of the packet is Cargo.toml and Cargo.lock only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all), including the existing test that the footer and --version carry the crate version."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/PF-1-R8.md"
         }
       ],
       "design": "docs/design/PF-1.md",
