@@ -120,6 +120,8 @@ struct Inner {
     limiter: Mutex<Limiter>,
     /// One secret check at a time: bounds the memory Argon2 uses.
     check_gate: tokio::sync::Semaphore,
+    /// Root of the OS files the Health page reads (`/`; a fixture tree in tests).
+    sysroot: std::path::PathBuf,
 }
 
 #[derive(Clone)]
@@ -133,6 +135,19 @@ impl AppState {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             check_gate: tokio::sync::Semaphore::new(1),
+            sysroot: std::path::PathBuf::from("/"),
+        }))
+    }
+
+    /// Like `new`, with the Health page reading below `sysroot`.
+    #[cfg(test)]
+    pub fn with_sysroot(hash: String, sysroot: std::path::PathBuf) -> AppState {
+        AppState(Arc::new(Inner {
+            hash,
+            sessions: Mutex::default(),
+            limiter: Mutex::default(),
+            check_gate: tokio::sync::Semaphore::new(1),
+            sysroot,
         }))
     }
 
@@ -189,10 +204,6 @@ struct LoginPage {
 }
 
 #[derive(Template)]
-#[template(path = "health.html")]
-struct HealthPage;
-
-#[derive(Template)]
 #[template(path = "rules.html")]
 struct RulesPage;
 
@@ -221,7 +232,13 @@ fn protected<T: Template>(state: &AppState, headers: &HeaderMap, page: &T) -> Re
 }
 
 async fn health(State(s): State<AppState>, h: HeaderMap) -> Response {
-    protected(&s, &h, &HealthPage)
+    if !s.has_session(&h) {
+        return Redirect::to("/login").into_response();
+    }
+    match crate::health::page(&s.0.sysroot).await {
+        Some(page) => render(StatusCode::OK, &page),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn rules(State(s): State<AppState>, h: HeaderMap) -> Response {
