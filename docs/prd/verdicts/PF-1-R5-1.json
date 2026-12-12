@@ -1,0 +1,117 @@
+{
+  "item": "PF-1",
+  "row": "R5",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "1567bac97005ac7a47e5e2834cc5b034161970b5f0464c5d63d97a0f76fda0c7",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm-helper/src/main.rs": "a63428d6c0f7f93ce5d83573c06df6306e9202b9",
+    "crates/pfarm/src/apps.rs": "e2b0b9a9eab9489bb4480e0ae8966ed43e7147e6",
+    "crates/pfarm/src/apps.toml": "379be41ccbc5d9204611e082477baa2e9f5fe39a",
+    "crates/pfarm/src/config.rs": "aa21c2a2eb60cf9fbb0d0f93efd0488b768335ce",
+    "crates/pfarm/src/conntrack.rs": "341294d6d86ca41d15b46202c5dee651b990dd13",
+    "crates/pfarm/src/devices.rs": "c8983a31b9ccbf12530744c23d37f9ffdd466e72",
+    "crates/pfarm/src/dnslog.rs": "71fd48cbac6fe38ea8d2b4723ab2c1c7b2b43ff6",
+    "crates/pfarm/src/history.rs": "089e304ef0d194e2ea916379d61036b9d63e8ee6",
+    "crates/pfarm/src/main.rs": "d5c882b81ff16b52d8a516c87e64a594649ea328",
+    "crates/pfarm/src/netdev.rs": "2b7e8b5917e402a032195b22f4c0e223f7b19670",
+    "crates/pfarm/src/rdns.rs": "89c4e3c10e9bbb04ff05f05c4efed272c230eb30",
+    "crates/pfarm/src/server.rs": "12018437dbb908baf1e1d261120fbe5e0dc32b5e",
+    "crates/pfarm/src/traffic.rs": "0972665e98dde84b21c17180ce810e850af78aec",
+    "crates/pfarm/src/web.rs": "aa8c8e78c571ee182425ec8e20bef92093ece6e3",
+    "crates/pfarm/static/style.css": "db3db4566d6043deb2c2219d91ac19cc9976ae6c",
+    "crates/pfarm/templates/base.html": "faf3a72d150d32444c7aaa7310f111867111e9c6",
+    "crates/pfarm/templates/traffic.html": "743e13ebe11b3a7842bc1f406f193b99f07f6674"
+  },
+  "head": "4956d908875eda0f410ecadcd1cb07bfa1266f05",
+  "checked": [
+    {
+      "bar": "pfarm-helper answers `conntrack` by reading /proc/net/nf_conntrack (fixed path, capped at MAX_ANSWER), runs `/usr/sbin/conntrack -L -o extended` only when that file does not exist; no new request words; nothing from the client reaches a path or command line; a test drives `answer` with fixture text",
+      "result": "met",
+      "evidence": "crates/pfarm-helper/src/main.rs:28 CONNTRACK_PROC const; conntrack_answer (main.rs:57-69) falls back to run_command only on ErrorKind::NotFound; read_capped takes limit+1; Request::command unchanged (main.rs:52); tests conntrack_reads_the_fixed_proc_file (drives answer(Some(b\"conntrack\"))), conntrack_command_runs_only_when_the_file_is_missing, conntrack_file_is_capped, only_two_exact_words_parse all pass"
+    },
+    {
+      "bar": "Pure conntrack parser (procfs layout); lines without bytes= give no counts and /traffic then says byte counting is off (nf_conntrack_acct=0) instead of zeros; placeholder fixtures",
+      "result": "met",
+      "evidence": "crates/pfarm/src/conntrack.rs parse_line/accounting_off; tests conntrack::parses_procfs_lines, lines_without_bytes_have_no_counts; traffic::tests::byte_counting_off_is_said_instead_of_zeros checks the acct=0 text and no \"0 B\"; fixtures use 192.0.2/198.51.100/203.0.113/2001:db8"
+    },
+    {
+      "bar": "Pure /proc/net/dev parser; WAN/LAN speed is difference of two samples over elapsed time; optional wan_if/lan_if (absent: every interface except lo); old configs still load",
+      "result": "met",
+      "evidence": "crates/pfarm/src/netdev.rs parse/select/rates/Speed; tests speed_is_the_difference_over_time, without_config_every_interface_but_lo_is_listed, counter_reset_is_not_negative; config.rs:9 serde(default, deny_unknown_fields) + test config::interface_keys_are_optional"
+    },
+    {
+      "bar": "One background sampler (tokio interval, 60 s, no other background task) asks helper for conntrack, attributes flows to LAN device = original source (down = reply, up = original), counts only growth (new flows fully); names from R4 leases parser",
+      "result": "met",
+      "evidence": "server.rs:58 single tokio::spawn(run_sampler) (server.rs:85 is the pre-existing per-connection accept spawn); traffic.rs every() uses tokio::time::interval + spawn_blocking; SAMPLE_EVERY=60s asserted; FlowTracker::growth + test only_growth_is_counted; traffic::tests::flows_are_attributed_to_devices_with_growth_only; leases via crate::devices::parse_leases. Note: the first sample only primes (flows existing at start are not counted)"
+    },
+    {
+      "bar": "Type of traffic: every flow gets app+category; DNS answers from Pi-hole log (reply/cached lines, incremental chunks, map capped 20000); embedded TOML suffix match, override /etc/pfarm/apps.toml; protocol/port fallback types",
+      "result": "met",
+      "evidence": "dnslog.rs LogTail (64 KiB chunks, 4 MiB budget) + DnsAnswers (MAX_ANSWERS=20000, test map_is_capped); apps.rs + apps.toml, tests domains_match_by_suffix_longest_first, override_file_adds_and_replaces, port_types; traffic::tests::every_flow_gets_an_app_and_category"
+    },
+    {
+      "bar": "History: 1-minute rings for 24 h per device, app, category, WAN, LAN; caps 64 devices / 64 apps, rest folds into other; hourly totals appended to <state_dir>/history/YYYY-MM-DD.jsonl; files >30 days deleted; tests use temp dir and injected clock",
+      "result": "met",
+      "evidence": "history.rs Ring::minutes (1440), Series cap + other, HistoryFile::tick, prune_files; server.rs passes state_dir.join(\"history\"); tests ring_keeps_24_hours_of_minutes, caps_hold_and_rest_folds_into_other, history_is_written_once_an_hour_and_old_files_go (tempfile, fixed T0). WAN/LAN rings are only filled when wan_if/lan_if are configured"
+    },
+    {
+      "bar": "/traffic behind login, meta refresh 5 s, speed now, last hour and 24 h: top devices, categories, apps, domains, <meter> bars, no inline style, CSP default-src 'self', human units, \"collecting\" until first sample, no <script",
+      "result": "met",
+      "evidence": "web.rs traffic handler checks has_session -> /login; templates/traffic.html + base.html head block; tests web::tests::traffic_page_refreshes_and_takes_a_device (CSP header, refresh meta, login redirect), traffic::tests::page_says_collecting_then_shows_traffic (asserts no style=, no <script, <meter, units), web::tests::no_template_or_served_file_contains_script"
+    },
+    {
+      "bar": "Website details: per device top domains with down/up for last hour and 24 h on /traffic; /traffic?device=<ip> lists all its domains, apps, categories; domain is the name asked for (CDN shows own name)",
+      "result": "met",
+      "evidence": "traffic.rs window() sites (TOP_SITES) and device_view(); dnslog CNAME chain maps to first name; tests device_page_lists_its_domains_apps_and_categories, dnslog::answers_map_addresses_to_the_asked_name, every_flow_gets_an_app_and_category (www.example.com via CDN)"
+    },
+    {
+      "bar": "Other DNS: port 53/853 to non-router address or known DoH resolver -> \"uses outside DNS\"; destinations without DNS answer get PTR name, max 50 per sample, 1 s timeout, cached; else bare address with port type",
+      "result": "met",
+      "evidence": "traffic.rs Core::prepare outside check; apps.toml doh_resolvers; rdns.rs MAX_PER_SAMPLE=50, TIMEOUT=1s, RdnsCache (failures cached); tests outside_dns_is_marked, at_most_50_reverse_lookups_per_sample, resolver_on_loopback_answers_and_times_out, cache_is_bounded_and_keeps_failures"
+    },
+    {
+      "bar": "Memory stays bounded (test checks ring capacity and caps after more devices/apps than caps); page handler with fixtures renders < 300 ms; fmt, clippy -D warnings, cargo test --all pass on laptop",
+      "result": "not met",
+      "evidence": "Proof commands passed (fmt exit 0, clippy exit 0, 107+8 tests ok, linux_proof 112 ok) and page_with_many_devices_renders_quickly_and_memory_stays_bounded passes, but memory is not bounded: history.rs Stats::record past MAX_DOMAINS inserts one (device, \"other\") DomainEntry per distinct device IP with no cap on device count (the test itself only asserts domains.len() <= MAX_DOMAINS + 200 for 200 devices)"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/history.rs",
+      "text": "Stats.domains is not bounded. Once MAX_DOMAINS (2048) is reached, Stats::record adds a (device, \"other\") DomainEntry (two rings, ~600-700 B) for every new source address. The number of device addresses has no cap: devices Series folds at 64 and info caps at 256, but domains does not. A LAN host can make many source addresses inside the LAN IPv6 /64 (privacy addresses, or deliberately), each with a short flow, and the map grows for 24 h until prune. At conntrack-scale rates that means many MB to GB on an always-on router. This breaks the Bar's 'Memory stays bounded' and the design's fixed-capacity rule. The test only checks <= MAX_DOMAINS + 200 with 200 devices. Fix: past the cap, fold into one shared (other, other) entry, or only keep per-device 'other' for devices that hold a slot in stats.devices. Add a test that feeds more device addresses than any cap and asserts a fixed bound."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/dnslog.rs",
+      "text": "The IP-to-name map is global, not per device, and the last answer wins. When devices share a CDN address, a device's flow can be labelled with a name another device asked for. This is a fair approximation, but 'the domain is the DNS name the device asked for' holds only roughly."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm-helper/src/main.rs",
+      "text": "With a large conntrack table (more than about 8 MiB of text, roughly 60k+ flows), the whole answer fails with 'answer too large' and that sample counts nothing. Consider truncating at a line boundary instead. Also, peak memory during a sample (up to 8 MiB of text plus parsed flows plus a tracker of up to 65536 keys) is a large share of the U20 20 MB RSS budget."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Behaviour to document: (a) the first sample only primes the tracker, so flows already open at start-up are not counted (sensible, but different from the literal 'new flows count fully'); (b) WAN/LAN history rings and hourly wan/lan totals are filled only when wan_if/lan_if are configured. The speed-now table lists all non-lo interfaces when they are not configured."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "The test page_with_many_devices_renders_quickly_and_memory_stays_bounded uses 10.0.0.0/16 device addresses. The brief asks fixtures to use only the documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32). It is not a home value as far as the diff shows (private-values not read), but it breaks the fixture rule."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "AppState::with_traffic silently does nothing if the Arc is already shared (Arc::get_mut returns None). Today it is called before cloning, but a debug_assert or a returned error would make misuse visible."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R5-1",
+  "time": "2026-12-11T23:06:08-08:00",
+  "cause": "bar-gap"
+}
