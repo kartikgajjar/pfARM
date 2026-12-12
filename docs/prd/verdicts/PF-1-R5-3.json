@@ -1,0 +1,115 @@
+{
+  "item": "PF-1",
+  "row": "R5",
+  "run": "3",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "ee0f118d094cbb77955aad411a6a8812015ddcfb3f4e6b07aca478eef91b8e08",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm-helper/src/main.rs": "07764e9d7e2b780ab268a301184cb6633939b0af",
+    "crates/pfarm/src/apps.rs": "e2b0b9a9eab9489bb4480e0ae8966ed43e7147e6",
+    "crates/pfarm/src/apps.toml": "379be41ccbc5d9204611e082477baa2e9f5fe39a",
+    "crates/pfarm/src/config.rs": "aa21c2a2eb60cf9fbb0d0f93efd0488b768335ce",
+    "crates/pfarm/src/conntrack.rs": "805a4e0fcf4955158513a8a55ea9c15ff9c77707",
+    "crates/pfarm/src/devices.rs": "c8983a31b9ccbf12530744c23d37f9ffdd466e72",
+    "crates/pfarm/src/dnslog.rs": "9cd81cc336cd68802830748cdaea40b5f35f9e87",
+    "crates/pfarm/src/history.rs": "03a56caeec411e29c80971223c36cd301fa4e091",
+    "crates/pfarm/src/main.rs": "d5c882b81ff16b52d8a516c87e64a594649ea328",
+    "crates/pfarm/src/netdev.rs": "2b7e8b5917e402a032195b22f4c0e223f7b19670",
+    "crates/pfarm/src/rdns.rs": "89c4e3c10e9bbb04ff05f05c4efed272c230eb30",
+    "crates/pfarm/src/server.rs": "e24fe7d9e8f05d39da7cf8ffad1c8421e5a9967d",
+    "crates/pfarm/src/traffic.rs": "afba8938f9a2051ec6a440ed01bc00395361a3e3",
+    "crates/pfarm/src/web.rs": "1fb01c11fbd93bdf54ff5e24046e160d1fb3a624",
+    "crates/pfarm/static/style.css": "db3db4566d6043deb2c2219d91ac19cc9976ae6c",
+    "crates/pfarm/templates/base.html": "faf3a72d150d32444c7aaa7310f111867111e9c6",
+    "crates/pfarm/templates/traffic.html": "880a48eeee3bd77d0080c73e93d40774897ccd41"
+  },
+  "head": "bb1f1d97a90244eeb5fa0a49294c1852a5086bdb",
+  "checked": [
+    {
+      "bar": "pfarm-helper answers conntrack from /proc/net/nf_conntrack (fixed path, capped at MAX_ANSWER), runs /usr/sbin/conntrack -L -o extended only when the file is missing; no new request words; a test drives answer with fixture text",
+      "result": "met",
+      "evidence": "crates/pfarm-helper/src/main.rs: CONNTRACK_PROC const, conntrack_answer() runs the command only on ErrorKind::NotFound; read_capped(limit+1) and truncate_lines cap the answer at MAX_ANSWER; Request still parses only two words (tests only_two_exact_words_parse, unknown_request_never_runs_anything). Tests conntrack_reads_the_fixed_proc_file (drives answer(Some(b\"conntrack\"))), conntrack_command_runs_only_when_the_file_is_missing, conntrack_file_is_capped all pass in the proof."
+    },
+    {
+      "bar": "Pure conntrack parser for the procfs layout; lines without bytes= give no counts and /traffic says byte counting is off (nf_conntrack_acct=0) instead of zeros; placeholder fixtures",
+      "result": "met",
+      "evidence": "crates/pfarm/src/conntrack.rs parse_line/parse/accounting_off; tests parses_procfs_lines, lines_without_bytes_have_no_counts; traffic.rs test byte_counting_off_is_said_instead_of_zeros checks the nf_conntrack_acct=0 text and no \"0 B\"; templates/traffic.html:27-28. Fixture addresses are 192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32."
+    },
+    {
+      "bar": "Pure /proc/net/dev parser; WAN/LAN bit/s from two samples over elapsed time; optional wan_if/lan_if (all but lo when absent); old configs still load",
+      "result": "met",
+      "evidence": "crates/pfarm/src/netdev.rs parse/select/rates/Speed; tests parses_counters, speed_is_the_difference_over_time, without_config_every_interface_but_lo_is_listed, counter_reset_is_not_negative; config.rs wan_if/lan_if Option fields with test interface_keys_are_optional loading an old-format config."
+    },
+    {
+      "bar": "One background sampler (tokio interval, 60 s, no other task) asks helper for conntrack, attributes flows to the LAN source device (down=reply, up=orig), counts only growth (new flows fully), names from R4 leases",
+      "result": "met",
+      "evidence": "server.rs spawns only traffic::run_sampler; traffic.rs every() uses tokio::time::interval with SAMPLE_EVERY=60 s (test sampler_runs_at_once_and_then_every_period); conntrack.rs FlowTracker::growth (test only_growth_is_counted); Stats::record(now, src, ..., down=reply, up=orig); leases via crate::devices::parse_leases; test flows_are_attributed_to_devices_with_growth_only."
+    },
+    {
+      "bar": "Every flow gets an app and category: DNS answers (reply/cached ... is ip) read incrementally in chunks, map capped at 20000; embedded TOML suffix list with /etc/pfarm/apps.toml override; port-based fallback types",
+      "result": "met",
+      "evidence": "dnslog.rs LogTail (64 KiB chunks, 4 MiB budget), DnsAnswers capped at MAX_ANSWERS=20000 (test map_is_capped); apps.rs + apps.toml with streaming, video calls, gaming, social, web, cloud, updates (test builtin_list_parses_without_duplicates), longest-suffix classify (domains_match_by_suffix_longest_first), override (override_file_adds_and_replaces), port_type covers all listed ports (port_types); traffic.rs every_flow_gets_an_app_and_category."
+    },
+    {
+      "bar": "History rings of 1-minute samples for 24 h per device, app, category, WAN, LAN; caps 64 devices / 64 apps with fold into other; hourly JSONL in <state_dir>/history, files >30 days deleted; temp dir + injected clock",
+      "result": "met",
+      "evidence": "history.rs Ring::minutes (1440 slots), Series cap with other ring, MAX_DEVICES=64, MAX_APPS=64; HistoryFile::tick writes once per hour and prune_files with KEEP_DAYS=30; server.rs history_dir = state_dir.join(\"history\"); tests caps_hold_and_rest_folds_into_other, history_is_written_once_an_hour_and_old_files_go (tempfile + fixed T0)."
+    },
+    {
+      "bar": "/traffic behind login, meta refresh 5 s; WAN/LAN speed now, then last hour and 24 h: top devices, categories, apps, domains; <meter> bars, no inline style, CSP default-src 'self'; human units; collecting until first sample; no <script",
+      "result": "met",
+      "evidence": "web.rs:309-319 traffic handler redirects without session (test pages_need_a_session covers /traffic); templates/traffic.html meta refresh 5, meter bars, no style attribute; tests page_says_collecting_then_shows_traffic (checks refresh, collecting, meter, no <script, no style=), every_response_has_security_headers, no_template_or_served_file_contains_script, units."
+    },
+    {
+      "bar": "Per-device top websites with down/up for last hour and 24 h; /traffic?device=<ip> lists all domains, apps, categories; domain is the name the device asked for (CDN keeps own name)",
+      "result": "met",
+      "evidence": "traffic.rs window() builds sites (TOP_SITES per device), device_view() lists all domains/apps/categories; device_param only accepts a parsed IpAddr; dnslog CNAME chain maps to the first name (tests answers_map_addresses_to_the_asked_name, cname_chain_ends_at_an_answer_for_another_domain); tests device_page_lists_its_domains_apps_and_categories, traffic_page_refreshes_and_takes_a_device."
+    },
+    {
+      "bar": "Outside DNS: port 53/853 to non-router address or a known DoH resolver marks the device 'uses outside DNS'; unanswered destinations get PTR names, at most 50 per sample, 1 s timeout, cached; else bare address with port type",
+      "result": "met",
+      "evidence": "traffic.rs prepare() marks outside DNS using local addrs from fib_trie/if_inet6 and apps.is_doh_resolver (embedded doh_resolvers list); rdns.rs MAX_PER_SAMPLE=50, TIMEOUT=1 s, RdnsCache bounded and caches failures; tests outside_dns_is_marked, at_most_50_reverse_lookups_per_sample, resolver_on_loopback_answers_and_times_out, cache_is_bounded_and_keeps_failures, every_flow_gets_an_app_and_category (bare 203.0.113.77 typed VPN)."
+    },
+    {
+      "bar": "Memory bounded (test checks ring capacity and caps after exceeding them); page handler with fixtures renders < 300 ms; fmt, clippy -D warnings, cargo test --all pass on the laptop",
+      "result": "met",
+      "evidence": "history tests caps_hold_and_rest_folds_into_other (200 devices/apps) and every_map_is_bounded_with_10000_device_addresses; traffic.rs:1417-1495 page_with_many_devices_renders_quickly_and_memory_stays_bounded asserts ring capacity, caps and < 300 ms; proof: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0 (120 + 8 passed), linux_proof exit 0 (125 passed)."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "Traffic::sample_now reads the Pi-hole query log (up to 4 MiB per sample) while holding the core mutex, so a /traffic request arriving then waits for that read. It is bounded and rare (once a minute), but the read could move outside the lock as the helper call already does.",
+      "file": "crates/pfarm/src/traffic.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The 300 ms render test's fixture uses only a few apps, so the apps cap is not exceeded there. The cap is still covered by history::tests::caps_hold_and_rest_folds_into_other (200 apps).",
+      "file": "crates/pfarm/src/traffic.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Detection of outside DNS on port 53/853 needs the router's own addresses from /proc/net/fib_trie. When that file is unavailable only DoH resolvers are detected, and the page says so. This is reasonable, but it should be confirmed on the lab or router with verify-pfarm.",
+      "file": "crates/pfarm/src/traffic.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The embedded apps.toml names public resolver IPs (1.1.1.1, 8.8.8.8 and others) and public service domains. These are public values, not home-network data, and the brief allows them. No private values were found in the diff; fixtures use documentation ranges and host-a style names.",
+      "file": "crates/pfarm/src/apps.toml"
+    },
+    {
+      "severity": "note",
+      "text": "Turning on byte accounting (net.netfilter.nf_conntrack_acct=1) on the live router is a deploy step and is not part of this packet. Until it is done the live page will show the 'byte counting is off' message."
+    }
+  ],
+  "evidence": ".factory/evidence/PF-1-R5-3",
+  "time": "2026-12-11T23:15:33-08:00"
+}
