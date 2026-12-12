@@ -504,7 +504,8 @@
             "The page shows the handshake drop count and the name-table eviction count when either is non-zero",
             "No JavaScript; CSP unchanged; the page renders in under 50 ms with 64 devices and 64 apps of fixture data"
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/PF-2-R4.md"
         }
       ],
       "goal": "Name the site, app and protocol of every connection through the router in pure Rust, including devices that bypass Pi-hole DNS. The user asked: \"should we port? if so, put it in the backlog\" about a 450+-protocol C classifier. Then the user decided: \"in that case, lets understand the solution and reimplent , may be mot all 400+ protocols, top 20 only.\"",
