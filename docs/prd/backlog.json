@@ -78,9 +78,9 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R2.md",
           "timing": {
-            "wall_s": 1313,
+            "wall_s": 2121,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-11T21:48:12-08:00",
+            "last": "2026-12-11T22:01:40-08:00",
             "steps": {
               "status.ready": 0.2,
               "start.worktree_add": 0.2,
@@ -92,7 +92,8 @@
             "marks": [
               "lead.brief_ready",
               "lead.dev_spawned",
-              "lead.dev_done"
+              "lead.dev_done",
+              "lead.user_asked"
             ]
           }
         },
@@ -112,22 +113,25 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R3.md",
           "timing": {
-            "wall_s": 1566,
+            "wall_s": 2121,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-11T21:52:25-08:00",
+            "last": "2026-12-11T22:01:40-08:00",
             "steps": {
               "status.ready": 0.2,
               "start.worktree_add": 0.2,
               "dispatch.start": 0.7,
-              "verify.proof": 15.8,
-              "verify.verifier_call": 79.5,
-              "dispatch.verify": 97.5
+              "verify.proof": 31.8,
+              "verify.verifier_call": 122.3,
+              "dispatch.verify": 158.2
             },
             "marks": [
               "lead.brief_ready",
               "lead.dev_spawned",
               "lead.dev_done",
-              "lead.dev_returned"
+              "lead.dev_returned",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_asked"
             ]
           }
         },
@@ -147,9 +151,9 @@
           "human_look": true,
           "brief": "docs/briefs/PF-1-R4.md",
           "timing": {
-            "wall_s": 1300,
+            "wall_s": 2122,
             "first": "2026-12-12T05:26:19Z",
-            "last": "2026-12-11T21:47:59-08:00",
+            "last": "2026-12-11T22:01:41-08:00",
             "steps": {
               "status.ready": 0.2,
               "start.worktree_add": 0.2,
@@ -161,7 +165,8 @@
             "marks": [
               "lead.brief_ready",
               "lead.dev_spawned",
-              "lead.dev_done"
+              "lead.dev_done",
+              "lead.user_asked"
             ]
           }
         }
@@ -247,6 +252,13 @@
           "seconds": 91.0,
           "finding": "The new Linux check took 91 s cold (router clippy plus Linux test build). On R3 it ran 57 Linux tests and found one failure the Windows proof cannot see: a test reads files through env!(\"CARGO_MANIFEST_DIR\"), which holds the Windows path inside WSL.",
           "action": "Tests read the manifest dir with std::env::var at run time (linux_proof sets it). Expect the warm run to be much faster; measure it on the next verify."
+        },
+        {
+          "date": "2026-12-11",
+          "step": "integrate (all rows at once)",
+          "seconds": 855.0,
+          "finding": "R2 and R4 passed at about 05:48 but waited about 14 min for R3 (FAIL, Linux check added, fix round, re-verify), because integrate merges every started row of the item together. The warm Linux check then took 8.3 s, against 91 s cold.",
+          "action": "Let integrate take only the rows that are done (dispatch.py integrate ITEM --rows R2,R4), so one failing row does not hold back the others."
         }
       ]
     }
