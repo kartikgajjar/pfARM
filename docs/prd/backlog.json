@@ -46,7 +46,7 @@
               "start.worktree_add": 0.2,
               "verify.proof": 55.4,
               "verify.verifier_call": 109.6,
-              "dispatch.verify": 169.0,
+              "dispatch.verify": 169,
               "integrate.gate": 8.8
             },
             "marks": [
@@ -86,11 +86,11 @@
               "start.worktree_add": 0.2,
               "dispatch.start": 0.7,
               "verify.proof": 39.3,
-              "verify.verifier_call": 73.0,
+              "verify.verifier_call": 73,
               "dispatch.verify": 115.6,
               "dispatch.look": 0.2,
               "integrate.gate": 57.4,
-              "dispatch.integrate": 41.0
+              "dispatch.integrate": 41
             },
             "marks": [
               "lead.brief_ready",
@@ -133,7 +133,7 @@
               "verify.verifier_call": 122.3,
               "dispatch.verify": 158.2,
               "dispatch.look": 0.2,
-              "integrate.gate": 50.0,
+              "integrate.gate": 50,
               "dispatch.integrate": 34.9
             },
             "marks": [
@@ -188,6 +188,40 @@
               "lead.dev_done"
             ]
           }
+        },
+        {
+          "id": "R5",
+          "title": "Traffic page",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "pfarm-helper answers `conntrack` by reading /proc/net/nf_conntrack (fixed path, capped at MAX_ANSWER) and runs `/usr/sbin/conntrack -L -o extended` only when that file does not exist; no new request words and nothing from the client reaches a path or command line; a test drives `answer` with fixture text.",
+            "A pure parser reads conntrack lines (the procfs layout: family, protocol, timeout, state, then original and reply src=, dst=, sport=, dport=, packets=, bytes=); lines without bytes= parse with no byte counts, and then /traffic says byte counting is off on the router (net.netfilter.nf_conntrack_acct=0) instead of showing zeros; tests use fixture lines with placeholder addresses.",
+            "A pure parser reads /proc/net/dev; WAN and LAN speed (bits per second in and out) is the difference of two samples over the time between them; optional Config keys `wan_if` and `lan_if` name the interfaces (when absent every interface except lo is listed); existing config files still load.",
+            "One background sampler (a tokio interval on the existing runtime, every 60 s, no other background task) asks the helper for conntrack, and attributes each flow to the LAN device whose address is the original source (download = reply bytes, upload = original bytes), counting only the growth of each flow since the last sample (new flows count fully); device names come from the R4 leases parser.",
+            "Type of traffic: every flow gets an app and a category. Apps come from destination addresses joined to DNS answers in the Pi-hole query log (\"reply <domain> is <ip>\" and \"cached <domain> is <ip>\" lines, read incrementally in chunks like R4, IP-to-domain map capped at 20000 entries); domains map to an app and category (streaming, video calls, gaming, social, web, cloud, updates and so on) through an embedded TOML list matched by domain suffix, optionally overridden by /etc/pfarm/apps.toml; flows with no known domain are typed by protocol and port (web 80/443 tcp, QUIC 443 udp, DNS 53, NTP 123, SSH 22, VPN 51820/1194/500/4500, mail 25/465/587/993, other).",
+            "History: in-memory ring buffers of 1-minute samples for 24 h for each device, app, category, WAN and LAN, with fixed caps (64 devices, 64 apps; the rest fold into \"other\"); hourly totals are appended to <state_dir>/history/YYYY-MM-DD.jsonl once an hour and files older than 30 days are deleted; tests use a temporary directory and an injected clock.",
+            "Website details: for each device, the top websites (domains) with bytes down and up for the last hour and 24 h, shown on /traffic (a device link such as /traffic?device=<ip> lists all its domains, apps and categories); the domain is the DNS name the device asked for, so a site reached through a CDN still shows its own name.",
+            "Other DNS: a device whose flows go to port 53 or 853 on any address other than the router, or to a known public DNS-over-HTTPS resolver (an embedded list of resolver addresses), is marked \"uses outside DNS\" on /traffic; destinations with no DNS answer get a reverse-DNS (PTR) name, looked up at most 50 per sample with a 1 s timeout and cached, else they show as the bare address with the protocol-and-port type.",
+            "/traffic (behind login, meta refresh 5 s) shows WAN and LAN speed now, then for the last hour and the last 24 h: top devices (name, IP, down, up), traffic by category, top apps, and top domains, with <meter> bars (no inline style, CSP stays default-src 'self'), human-readable units, and \"collecting\" until the first sample; no <script.",
+            "Memory stays bounded (a test checks ring capacity and caps after feeding more devices and apps than the caps); the page handler with fixtures renders in under 300 ms; cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
+          ],
+          "human_look": true,
+          "brief": "docs/briefs/PF-1-R5.md"
+        },
+        {
+          "id": "R6",
+          "title": "Certificate that iPhones accept",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "The generated certificate is accepted by Apple devices: CN \"pfArm\", subject alternative names from the configured names, extended key usage serverAuth, not_before one day before now and not_after at most 397 days after, ECDSA P-256 with SHA-256.",
+            "The names are the listen IP address, \"localhost\" and the router hostname read from /proc/sys/kernel/hostname when present (plus <hostname>.local); a test checks the names given to the generator.",
+            "On start, an existing cert.pem is replaced (with a new key) when it expires within 30 days, is valid for more than 398 days, has no serverAuth usage, or its names differ from the wanted names; otherwise it is reused unchanged; tests cover reuse and each replace reason using a parsed certificate.",
+            "cargo fmt --all --check, cargo clippy --all-targets -- -D warnings and cargo test --all pass on the laptop."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/PF-1-R6.md"
         }
       ],
       "design": "docs/design/PF-1.md",
@@ -205,21 +239,21 @@
         {
           "date": "2026-12-11",
           "step": "lead.dev (pf-dev author)",
-          "seconds": 430.0,
+          "seconds": 430,
           "finding": "Writing the packet is the largest step: R1 took 430 s (50 tool uses) for about 2,500 lines plus Context7 lookups. A fix round took 89 s.",
           "action": "Expected cost of the work. Keep rows small; put exact API notes (crate versions, deprecated calls) in the brief so the author spends less time on lookups."
         },
         {
           "date": "2026-12-11",
           "step": "verify.verifier_call",
-          "seconds": 110.0,
+          "seconds": 110,
           "finding": "The headless verifier takes about 55 s per run, the same on the second run even though only 3 files changed.",
           "action": "Give the verifier on run 2+ the diff since its last verdict plus the earlier findings, so it re-reads less. Try the standard model for re-runs."
         },
         {
           "date": "2026-12-11",
           "step": "verify (FAIL loop)",
-          "seconds": 273.0,
+          "seconds": 273,
           "finding": "One verifier FAIL (concurrent logins bypassing the rate limit) cost a full loop: verify 103 s + fix 89 s + re-verify 66 s + lead time.",
           "action": "Briefs for security rows name the concurrency and table-full cases as Bar lines, so the author tests them before verify."
         },
@@ -240,70 +274,70 @@
         {
           "date": "2026-12-11",
           "step": "verifier notes (cross-build)",
-          "seconds": 0.0,
+          "seconds": 0,
           "finding": "Both verifier runs noted that the aarch64 cross-build is not in the proof, so the Bar line about it is met by inspection only; the lead ran it by hand (1.6 MB static binary).",
           "action": "Add packaging/cross-build.py to the proof commands (config/factory-profile.yaml is high risk: needs a user approval record)."
         },
         {
           "date": "2026-12-11",
           "step": "timing records",
-          "seconds": 0.0,
+          "seconds": 0,
           "finding": "Gate runs were recorded under the commit sha as the step name, and the lead steps were invisible to the scripts.",
           "action": "Fixed: run_main names steps by subcommand only; the lead marks its steps with timing.py mark; row timings sync into backlog.json."
         },
         {
           "date": "2026-12-11",
           "step": "verify.proof (Linux gap)",
-          "seconds": 100.0,
+          "seconds": 100,
           "finding": "R3 failed verify (100 s) because the proof runs only on Windows, so cfg(unix) code (the helper, the socket client) is never compiled or tested. A lead-side check with cargo-zigbuild clippy for aarch64-unknown-linux-musl took 18 s and passed.",
           "action": "Add a Linux step to the proof: zigbuild clippy for the router target, plus Linux test binaries (x86_64-unknown-linux-musl, built with zig) run in WSL. Needs the user to approve the target install and the profile change."
         },
         {
           "date": "2026-12-11",
           "step": "parallel rows",
-          "seconds": 536.0,
+          "seconds": 536,
           "finding": "Three authors in parallel took 362 s (R4), 378 s (R2) and 536 s (R3) of wall time, against about 430 s for R1 alone. R2 and R4 verified side by side (65 s and 48 s) with no cargo lock wait seen.",
           "action": "Keep running independent rows in parallel (max 3); the slowest row sets the pace."
         },
         {
           "date": "2026-12-11",
           "step": "verify.proof.linux_proof",
-          "seconds": 91.0,
+          "seconds": 91,
           "finding": "The new Linux check took 91 s cold (router clippy plus Linux test build). On R3 it ran 57 Linux tests and found one failure the Windows proof cannot see: a test reads files through env!(\"CARGO_MANIFEST_DIR\"), which holds the Windows path inside WSL.",
           "action": "Tests read the manifest dir with std::env::var at run time (linux_proof sets it). Expect the warm run to be much faster; measure it on the next verify."
         },
         {
           "date": "2026-12-11",
           "step": "integrate (all rows at once)",
-          "seconds": 855.0,
+          "seconds": 855,
           "finding": "R2 and R4 passed at about 05:48 but waited about 14 min for R3 (FAIL, Linux check added, fix round, re-verify), because integrate merges every started row of the item together. The warm Linux check then took 8.3 s, against 91 s cold.",
           "action": "Let integrate take only the rows that are done (dispatch.py integrate ITEM --rows R2,R4), so one failing row does not hold back the others."
         },
         {
           "date": "2026-12-11",
           "step": "integrate (parallel rows conflict)",
-          "seconds": 100.0,
+          "seconds": 100,
           "finding": "Integrating R2-R4 together failed twice: first the gate (R2 alone lacked the Linux test fix that R3 carried), then a merge conflict in main.rs and web.rs, because all three rows edited the same router and AppState lines even with the instruction to keep edits small. R3 went in alone; R2 and R4 each need a merge round, then a re-verify and a re-look.",
           "action": "Before starting parallel rows that add pages, the lead lands a small shared seam on main first (a page registry: one module per page, with no shared lines to edit), or runs page rows one after another. Implemented: integrate --rows to pick and order rows."
         },
         {
           "date": "2026-12-11",
           "step": "status.py show",
-          "seconds": 0.0,
+          "seconds": 0,
           "finding": "status show printed only done/todo per row: it hid that R2 and R4 were verified but not on main, 10 commits behind, and in conflict. The user saw four rows done while two could not be integrated.",
           "action": "status show now prints per item: rows on main, verify runs and FAILs, row time, findings; per row: verdict history, look (current/stale), commits behind main, conflicting files (git merge-tree) and the next step."
         },
         {
           "date": "2026-12-11",
           "step": "deploy (trial install)",
-          "seconds": 170.0,
+          "seconds": 170,
           "finding": "From all rows on main to a staged router install took about 3 min: cross-build 70 s, copy and a non-root smoke test on the router about 100 s (most of it SSH round trips). The root step cannot be automated: the router admin account has no passwordless sudo, so the user runs one command.",
           "action": "R6 Packaging should ship this as a tracked install bundle (units, install and uninstall scripts, placeholder config) and a smoke command, so the trial bundle in the lead scratchpad becomes product code."
         },
         {
           "date": "2026-12-11",
           "step": "deploy (root step)",
-          "seconds": 480.0,
+          "seconds": 480,
           "finding": "The root step took about 8 minutes of back-and-forth: the serial console was not logged in, the router allows key-only SSH so a password PuTTY session could not log in, and repeated read-only checks raised prompts. What worked: a terminal window started with the existing key running the install under sudo, so the user typed only the sudo password.",
           "action": "For root steps, open a key-authenticated terminal that already runs the exact command and leave only the sudo password to the user. R6 Packaging should ship install and uninstall scripts and a post-install check that the lead runs from the laptop."
         }
