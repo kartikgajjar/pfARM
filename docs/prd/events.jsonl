@@ -48,3 +48,12 @@
 {"time": "2026-12-11T23:38:13-08:00", "item": "PF-1", "kind": "verdict", "row": "R7", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-11T23:44:50-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 55252, "note": "working level A0"}
 {"time": "2026-12-11T23:45:35-08:00", "item": "PF-1", "kind": "merged", "row": "R7"}
+{"time": "2026-12-11T22:59:54-08:00", "item": "PF-2", "kind": "item-added", "note": "Rust traffic classifier (clean-room, inspired by nDPI-class libraries)"}
+{"time": "2026-12-12T00:00:27-08:00", "item": "PF-2", "kind": "row-added", "row": "R1", "note": "Site names from TLS and QUIC handshakes"}
+{"time": "2026-12-12T00:00:28-08:00", "item": "PF-2", "kind": "row-added", "row": "R2", "note": "Classifier engine and first 10 protocols"}
+{"time": "2026-12-12T00:00:29-08:00", "item": "PF-2", "kind": "row-added", "row": "R3", "note": "Classifier: other 10 protocols"}
+{"time": "2026-12-12T00:00:30-08:00", "item": "PF-2", "kind": "row-added", "row": "R4", "note": "Traffic page: protocols"}
+{"time": "2026-12-12T00:01:01-08:00", "item": "PF-2", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-12T00:21:13-08:00", "item": "PF-2", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T00:21:20-08:00", "item": "PF-2", "kind": "integrate-start", "pid": 61328, "note": "working level A0"}
+{"time": "2026-12-12T00:22:10-08:00", "item": "PF-2", "kind": "merged", "row": "R1"}
