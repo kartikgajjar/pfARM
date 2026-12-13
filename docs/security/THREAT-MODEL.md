@@ -82,6 +82,16 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - The common name of a newly made self-signed certificate becomes "pfARM"; a certificate that exists is kept and
   its name is not compared with anything.
 
+## R052-1: legend, axis labels and a top 3 in the Trends charts
+- Tampering / injection: device names (from DHCP leases and the history files) and website names (from DNS and TLS
+  handshakes) are new text in the top 3 lists, beside the device names already in headings. Every text is written by
+  the Askama template, so it is escaped; the charts stay inline SVG with no script, no `style=` attribute, no
+  `url(` and no link inside an svg, and the CSP is unchanged.
+- Denial of service: the top 3 lists are computed on request from data already bounded in memory (rings, domain
+  totals, the cached daily totals); no new timer, file read, file write or store.
+- Information disclosure: the top 3 shows only what the Traffic and Trends pages already show behind the login.
+- Spoofing, Repudiation, Elevation: no change; no handler, header, check or permission changes.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
