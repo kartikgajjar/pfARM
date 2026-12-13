@@ -33,8 +33,39 @@ sha256sum -c SHA256SUMS
 gh attestation verify pfarm-<version>-aarch64-unknown-linux-musl.tar.gz -R kartikgajjar/pfArm
 ```
 
-To install on a Debian arm64 router (pre-alpha, not yet tested on a router), follow
-[packaging/README.md](packaging/README.md): systemd units, an install and an uninstall script and a default config.
+### Install or update on a Debian arm64 router
+
+```sh
+curl -LO https://github.com/kartikgajjar/pfArm/releases/download/v<version>/pfarm_<version>_arm64.deb
+curl -LO https://github.com/kartikgajjar/pfArm/releases/download/v<version>/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+sudo apt install ./pfarm_<version>_arm64.deb
+```
+
+On a first install, set the admin password and start the console:
+
+```sh
+sudo -u pfarm /usr/bin/pfarm passwd
+sudo systemctl start pfarm.service
+```
+
+An update keeps the config (`/etc/pfarm`), the password and the history (`/var/lib/pfarm`) and restarts the
+console. Check with `pfarm --version` and `systemctl status pfarm.service pfarm-helper.service`, then load the
+login page again.
+
+### Roll back
+
+Install the package of the earlier version over it; config, password and history stay:
+
+```sh
+sudo apt install --allow-downgrades ./pfarm_<earlier version>_arm64.deb
+```
+
+`sudo apt remove pfarm` removes the programs and keeps config and data; `sudo apt purge pfarm` removes those too.
+
+pfArm is pre-alpha. The package does not touch nftables, DHCP or DNS and opens no port. Moving from an install made
+with the scripts, capture for the Traffic page and every other detail: [packaging/README.md](packaging/README.md).
+
 `pfarm --version` prints the version, commit and build date; `pfarm passwd` sets the admin password;
 `pfarm serve --config <file>` runs the console.
 
