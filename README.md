@@ -83,6 +83,17 @@ with the scripts, capture for the Traffic page and every other detail: [packagin
 `pfarm --version` prints the version, commit and build date; `pfarm passwd` sets the admin password;
 `pfarm serve --config <file>` runs the console.
 
+## Verified devices
+
+Boards pfARM has been installed and used on, with the last version checked there. A check mark means the package
+installed, both services ran and the console pages showed live data on that board; it is not a warranty (see above).
+
+| Device | System | Verified | Version |
+|---|---|:---:|---|
+| SolidRun ClearFog CN9130 (4 GB RAM, eMMC) | Debian 13, nftables, Pi-hole v6 | ✅ | v0.5.1 |
+
+Ran it on another arm64 board? Open an issue with the board, the system and the version, and it is added here.
+
 ## Build and test from source
 
 With the Rust version in [`.github/rust-version`](.github/rust-version):
