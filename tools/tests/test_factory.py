@@ -195,6 +195,18 @@ class TestGuard(Base):
         self.assertEqual(b(f"git -C {wt.as_posix()} stash"), "deny")
         self.assertEqual(b("git commit -am x", cwd=wt), "deny")
         self.assertEqual(b("git commit -m x", cwd=wt), "none")
+        # a command that asks for permission is refused in a packet, not asked (nobody answers there)
+        for c in ("wsl -e ls", "MSYS_NO_PATHCONV=1 wsl -e ls", "ls && docker ps", "sudo ls", "ssh host ls",
+                  "cargo install cargo-deb", "pip install x", "python -m pip install x", "rustup update",
+                  "apt install x", "C:/Windows/System32/wsl.exe -e ls"):
+            self.assertEqual(b(c, cwd=wt), "deny", c)
+        self.assertEqual(b(f"wsl -e ls {wt.as_posix()}"), "deny")
+        for c in ("rustup show", "cargo test", "python tools/linux_proof.py .", "git commit -m 'no wsl here'"):
+            self.assertEqual(b(c, cwd=wt), "none", c)
+        # in the main tree the settings decide (they ask); the guard stays out of it
+        for c in ("wsl -e ls", "docker ps", "sudo ls"):
+            self.assertEqual(b(c), "none", c)
+        self.assertEqual(b('git commit -m "ship.py takes several items"'), "none")
         self.assertEqual(b("git push origin pf/PF-1-R1", cwd=wt), "deny")
         self.assertEqual(b("git rebase main", cwd=wt), "deny")
         self.assertEqual(b("git merge main", cwd=wt), "none")  # bringing main in is allowed (factory-merge-main)
@@ -515,7 +527,10 @@ class TestGenProfileShip(Base):
         self.refused(r.tool("profile.py", "settings", "--check"), "differs")
         st = json.loads(r.tool("profile.py", "settings").stdout)
         self.assertEqual(st["permissions"]["defaultMode"], "default")
-        self.assertIn("Bash(*ship.py*)", st["permissions"]["ask"])
+        ask = st["permissions"]["ask"]
+        self.assertIn("Bash(python tools/ship.py*)", ask)
+        self.assertIn("Bash(python tools/dispatch.py look*)", ask)
+        self.assertFalse([a for a in ask if a.startswith("Bash(*")], "an ask pattern that matches any command line")
 
     def test_ship(self):
         r = self.r

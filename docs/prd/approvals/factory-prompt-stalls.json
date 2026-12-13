@@ -1,0 +1,11 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-13",
+  "decision": "U46: ask patterns for the ship script and dispatch.py look start at the command (generated settings); the guard refuses a command that asks for permission inside a packet worktree instead of asking.",
+  "user_words": "approve",
+  "paths": [
+    ".claude/settings.json",
+    "tools/hooks/guard.py",
+    ".claude/hooks/guard.py"
+  ]
+}

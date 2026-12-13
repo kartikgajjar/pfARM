@@ -37,6 +37,8 @@ SECRET_RES = [
 ]
 STATE_PARTS = (".factory/state", ".factory\\state", "docs/prd/verdicts", "docs\\prd\\verdicts")
 WRITE_WORDS = re.compile(r"(>|\btee\b|\brm\b|\bmv\b|\bcp\b|\bdel\b|\bremove-item\b|\bset-content\b|\bout-file\b|\badd-content\b|\bsed\s+-i|\btruncate\b|\bcopy-item\b|\bmove-item\b)", re.I)
+# Commands the settings ask the user about. In a packet worktree nobody answers the prompt, so they are refused.
+PROMPT_HEADS = {"wsl", "docker", "ssh", "scp", "plink", "pscp", "sudo", "winget", "apt", "apt-get", "rustup"}
 URL_RE = re.compile(r"https?://[^\s'\"<>|;)]+", re.I)
 
 
@@ -165,6 +167,45 @@ def tokens(seg: str) -> list[str]:
         return seg.split()
 
 
+def prompting(toks: list[str]) -> str | None:
+    """The name of a command that asks for permission (the ask list of tools/profile.py), or None."""
+    i = 0
+    while i < len(toks) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[i]):
+        i += 1
+    toks = toks[i:]
+    if not toks:
+        return None
+    head = Path(toks[0].replace("\\", "/")).name.lower()
+    head = head[:-4] if head.endswith(".exe") else head
+    nxt = [t.lower() for t in toks[1:4]]
+    if head in PROMPT_HEADS:
+        return None if (head == "rustup" and nxt[:1] == ["show"]) else head
+    if head == "cargo" and nxt[:1] == ["install"]:
+        return "cargo install"
+    if head in ("pip", "pip3") and nxt[:1] == ["install"]:
+        return "pip install"
+    if head in ("python", "python3", "py") and nxt[:3] == ["-m", "pip", "install"]:
+        return "pip install"
+    return None
+
+
+def packet_worktrees(cwd) -> list[str]:
+    """Paths of the linked worktrees of this repo, lower case, forward slashes."""
+    out, first = [], True
+    for line in git(["worktree", "list", "--porcelain"], cwd).splitlines():
+        if line.startswith("worktree "):
+            if not first:
+                out.append(line[9:].strip().replace("\\", "/").lower())
+            first = False
+    return out
+
+
+def names_packet(cmd: str, cwd) -> bool:
+    low = cmd.replace("\\", "/").lower()
+    return any(w and (w in low or re.sub(r"^([a-z]):", r"/mnt/\1", w) in low or re.sub(r"^([a-z]):", r"/\1", w) in low)
+               for w in packet_worktrees(cwd))
+
+
 def parse_git(toks: list[str], cwd: str):
     """Return (directory, subcommand, args) after git global options, or None."""
     if not toks or Path(toks[0]).name.lower() not in ("git", "git.exe"):
@@ -283,6 +324,10 @@ def check_command(cmd: str, cwd: str, profile: dict):
         if not toks:
             continue
         head = Path(toks[0]).name.lower()
+        p = prompting(toks)
+        if p and (in_linked_worktree(cwd) or names_packet(cmd, cwd)):
+            return "deny", (f"'{p}' asks the user for permission and nobody answers that in a packet. Linux runs go "
+                            "through python tools/linux_proof.py <worktree>; for anything else stop and report to the lead.")
         if head in ("curl", "curl.exe", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"):
             r = None if (head in ("curl", "curl.exe") and local_policy().get("curl_any_host")) else \
                 check_url_hosts(seg, approved)

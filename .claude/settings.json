@@ -122,8 +122,14 @@
       "PowerShell(Measure-Object*)"
     ],
     "ask": [
-      "Bash(*dispatch.py look*)",
-      "Bash(*ship.py*)",
+      "Bash(python tools/dispatch.py look*)",
+      "Bash(python */dispatch.py look*)",
+      "Bash(py *dispatch.py look*)",
+      "Bash(python3 *dispatch.py look*)",
+      "Bash(python tools/ship.py*)",
+      "Bash(python */ship.py*)",
+      "Bash(py *ship.py*)",
+      "Bash(python3 *ship.py*)",
       "Bash(docker *)",
       "Bash(wsl *)",
       "Bash(ssh *)",

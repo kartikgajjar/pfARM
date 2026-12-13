@@ -32,7 +32,11 @@ def settings(ctx) -> dict:
     allow += ["Bash(curl *)", "Bash(python tools/status.py*)", "Bash(python tools/profile.py*)",
               "Bash(python tools/gen.py*)", "Bash(python tools/gate.py*)", "Bash(python tools/dispatch.py *)"]
     allow += [f"PowerShell({c}*)" for c in PS]
-    ask = ["Bash(*dispatch.py look*)", "Bash(*ship.py*)", "Bash(docker *)",
+    # The patterns match the whole command line: they start at the command, so that a commit message or a note
+    # that names the script does not prompt. The guard asks too, for any python call of ship.py or dispatch.py look.
+    ask = ["Bash(python tools/dispatch.py look*)", "Bash(python */dispatch.py look*)", "Bash(py *dispatch.py look*)",
+           "Bash(python3 *dispatch.py look*)", "Bash(python tools/ship.py*)", "Bash(python */ship.py*)",
+           "Bash(py *ship.py*)", "Bash(python3 *ship.py*)", "Bash(docker *)",
            "Bash(wsl *)", "Bash(ssh *)", "Bash(scp *)", "Bash(plink*)", "Bash(pscp*)", "Bash(sudo *)",
            "Bash(rustup *)", "Bash(cargo install*)", "Bash(winget *)", "Bash(apt*)", "Bash(pip install*)",
            "Bash(git reset --hard*)", "Bash(git -C * reset --hard*)", "Bash(gh pr merge*)", "Bash(gh repo *)"]
