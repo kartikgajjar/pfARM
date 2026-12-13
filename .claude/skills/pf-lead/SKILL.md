@@ -26,7 +26,7 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 4. **Brief.** Write `docs/briefs/<item>-<row>.md` with `Fact: <path>[@sha]: <exact text>` lines, `Interface:`
    lines and `Bar:` lines; then `status.py ready <item> <row> --brief <file>`.
 5. **Start.** `python tools/dispatch.py start <item> <row>` (at most 3 at once), then spawn pf-dev with the worktree
-   path, the bar and the brief. Three to five minutes after each spawn, and again whenever you wake while a
+   path, the bar and the brief. About ten minutes after each spawn (when the author is not done by then), and again whenever you wake while a
    packet runs, run `python tools/dispatch.py stalled`: it lists each running packet with the minutes since a
    file last changed and exits 1 when one is quiet for more than 10 minutes. A stalled author is most often
    waiting on a permission prompt (R040-2: two authors sat 2 h and 1 h on a line that contained `wsl`): stop
@@ -43,6 +43,10 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    when privileged or risk paths (root helper, service units, install script, risk paths) changed and
    `docs/security/reviews/<item>.md` is missing or older than the change: run the security review first (PF-2's
    review ran after the deploy and found a Medium). A deploy is the user's step (AGENTS.md rule 2).
+   - **Ask patterns match the whole command line.** A pattern such as `*ship.py*` also matches a commit message
+     or a note that only names the script, and the command then waits for the user (2026-12-13: a commit on
+     `main` waited 31 min). Give commit messages with `git commit -F <file>`, and keep the names of prompting
+     commands out of every other command line.
    - **Prompts while the user is away.** Commands that prompt (scp, ssh, a sudo window, AskUserQuestion) wait
      for the user. Say in the message before them that they will prompt, and batch them together. When the user
      has not answered for a while, do not queue more prompting commands; finish the non-prompting work, then

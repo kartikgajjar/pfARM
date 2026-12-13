@@ -769,7 +769,7 @@
     {
       "id": "R040-1",
       "title": "Console: trend charts, password change and data reset (#6)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-12",
       "rows": [
         {
@@ -854,7 +854,7 @@
     {
       "id": "R040-2",
       "title": "Packaging: Debian package (arm64) for install and update with apt (#7)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-12",
       "rows": [
         {
@@ -871,7 +871,19 @@
             "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock; no change under .github/."
           ],
           "human_look": false,
-          "brief": "docs/briefs/R040-2-R1.md"
+          "brief": "docs/briefs/R040-2-R1.md",
+          "timing": {
+            "wall_s": 13509,
+            "first": "2026-12-13T01:08:49-08:00",
+            "last": "2026-12-13T04:53:58-08:00",
+            "steps": {
+              "start.worktree_add": 0.3,
+              "verify.proof": 197.2,
+              "verify.verifier_call": 308.4,
+              "integrate.gate": 1.3
+            },
+            "marks": []
+          }
         },
         {
           "id": "R2",
@@ -884,7 +896,51 @@
             "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all), including the existing test that the footer and --version carry the crate version."
           ],
           "human_look": false,
-          "brief": "docs/briefs/R040-2-R2.md"
+          "brief": "docs/briefs/R040-2-R2.md",
+          "timing": {
+            "wall_s": 2470,
+            "first": "2026-12-13T09:20:19-08:00",
+            "last": "2026-12-13T10:01:29-08:00",
+            "steps": {
+              "status.ready": 0.3,
+              "start.worktree_add": 0.4,
+              "dispatch.start": 1.0,
+              "verify.proof": 117.9,
+              "verify.verifier_call": 17.8,
+              "dispatch.verify": 137.2,
+              "integrate.gate": 1.4
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_spawned",
+              "lead.dev_done"
+            ]
+          }
+        }
+      ],
+      "harness_findings": [
+        {
+          "date": "2026-12-13",
+          "step": "lead.dev_spawned",
+          "seconds": 10800.0,
+          "finding": "Two authors of R1 waited 2 h and 1 h on a permission prompt from their first minute; nobody looked until a nudge.",
+          "action": "Agents never run prompting commands (shared agent rules); the stalled command of dispatch lists quiet packets, pf-lead step 5."
+        },
+        {
+          "date": "2026-12-13",
+          "step": "lead.commit",
+          "seconds": 1860.0,
+          "finding": "A commit on main waited 31 min: its message named a script on the ask list.",
+          "action": "pf-lead step 8a: commit messages from a file; narrower ask patterns proposed to the user."
+        },
+        {
+          "date": "2026-12-13",
+          "step": "verify.proof",
+          "seconds": 38.0,
+          "finding": "Linux proof beside the cargo checks: 31-35 s against 36-40 s, one of two runs failed the tests under load.",
+          "action": "Not adopted; the machine path of a simple row stays 4 to 5 minutes."
         }
       ]
     }
