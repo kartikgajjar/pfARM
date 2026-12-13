@@ -52,6 +52,10 @@ Specification: [docs/design/R030-1.md](../docs/design/R030-1.md).
    A `pfarm passwd` while the console runs is in force at the next login or Settings-page change, without a
    restart: the console reads the file again before it checks a password, and when the file holds a new hash
    it takes it and ends every session (a file it cannot read, or one without a valid hash, changes nothing).
+   Until then a session opened before keeps working (up to its 12 hours). To end every open session at once
+   after `pfarm passwd`, restart the console: `sudo systemctl restart pfarm.service` (sessions live only in its
+   memory). `pfarm passwd` writes the line ending last, and the console takes a file only when it ends with it,
+   so it never takes a half-written hash.
    Later changes can be made on the console's Settings page, which replaces the file (a new file, synced,
    renamed over the old one), ends every other session and gives the changing session a new cookie.
 4. The console listens on `127.0.0.1:8443`. To reach it from the LAN, set `listen = "<LAN_ADDR>:8443"` in
@@ -70,8 +74,9 @@ and `/var/lib/pfarm/admin.hash` is absent or empty, `install.sh` moves it there 
 `moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash`; a second run changes nothing. `install.sh` never edits
 the config: when `/etc/pfarm/pfarm.toml` still sets `hash_file = "/etc/pfarm/admin.hash"` (that exact value, on a
 line that is not a comment), it moves and copies nothing, leaves `pfarm.service` stopped, and prints a `note:` line
-and "The console is not started". Remove that line from the config and run `install.sh` again: it then moves the
-file and starts the console. A file left in `/etc/pfarm` after the move is named by a `note:` line too; remove it.
+and "The console is not started", which it repeats with what to do as the last line of its output. Remove that line
+from the config and run `install.sh` again: it then moves the file and starts the console. A file left in
+`/etc/pfarm` after the move is named by a `note:` line too; remove it.
 
 `install.sh` stops `pfarm.service` (the only program that runs as `pfarm`) while it handles the hash file, and
 starts it again at the end when the file is set. It never writes through a name in `/var/lib/pfarm`, where `pfarm`

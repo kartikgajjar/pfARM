@@ -107,6 +107,11 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// Forgets the totals in memory (the reset): the next `get` reads the directory again.
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+
     /// The daily totals for `now`: from memory when they were read in the same hour, else read
     /// again (blocking).
     pub fn get(&mut self, dir: &Path, now: u64) -> &Daily {

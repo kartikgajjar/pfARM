@@ -491,9 +491,18 @@ pub fn date_of(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Days since the epoch of a `YYYY-MM-DD.jsonl` file name.
+/// Days since the epoch of a `YYYY-MM-DD.jsonl` file name: exactly four, two and two ASCII
+/// digits, so no sign, space, dot or path separator can be part of a name it accepts.
 fn day_of_file(name: &str) -> Option<i64> {
     let stem = name.strip_suffix(".jsonl")?;
+    let shape = stem.len() == 10
+        && stem.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    if !shape {
+        return None;
+    }
     let mut p = stem.splitn(3, '-');
     let y: i64 = p.next()?.parse().ok()?;
     let m: u32 = p.next()?.parse().ok()?;
@@ -564,6 +573,63 @@ fn prune_files(dir: &Path, now: u64) {
     }
 }
 
+/// What `delete_day_files` did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Deleted {
+    /// History files deleted.
+    pub files: usize,
+    /// History files found that could not be deleted.
+    pub failed: usize,
+    /// The history directory was refused (a symbolic link, or not a directory): nothing was
+    /// looked at in it.
+    pub dir_refused: bool,
+}
+
+/// Deletes every regular file named `YYYY-MM-DD.jsonl` (`day_of_file`) directly in `dir`, and
+/// nothing else: no name is built from outside input, only names the listing of `dir` gives
+/// are taken; each is checked with `symlink_metadata` (no link followed) to be a regular file
+/// before that one name is removed; a symbolic link, a directory or any other file stays;
+/// nothing is recursive. A `dir` that is itself a symbolic link or not a directory is refused;
+/// an absent `dir` has nothing to delete. Blocking.
+pub fn delete_day_files(dir: &Path) -> Deleted {
+    let mut out = Deleted::default();
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return out,
+        _ => {
+            out.dir_refused = true;
+            return out;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        out.dir_refused = true;
+        return out;
+    };
+    for e in entries {
+        let Ok(e) = e else {
+            out.failed += 1;
+            continue;
+        };
+        let name = e.file_name();
+        let Some(name) = name.to_str().filter(|n| day_of_file(n).is_some()) else {
+            continue;
+        };
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_file() => match std::fs::remove_file(&path) {
+                Ok(()) => out.files += 1,
+                Err(_) => out.failed += 1,
+            },
+            // A link, a directory, a FIFO: not a history file; it stays.
+            Ok(_) => {}
+            // Gone since the listing.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => out.failed += 1,
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,6 +661,120 @@ mod tests {
         assert_eq!(day_of_file("2026-12-11.jsonl"), Some((T0 / DAY) as i64));
         assert_eq!(day_of_file("notes.txt"), None);
         assert_eq!(day_of_file("2026-13-01.jsonl"), None);
+    }
+
+    /// Only exactly `DDDD-DD-DD.jsonl` names are history files.
+    #[test]
+    fn day_file_names_are_strict() {
+        for bad in [
+            "+026-12-11.jsonl",
+            "-026-12-11.jsonl",
+            " 026-12-11.jsonl",
+            "2026-1-011.jsonl",
+            "2026-12-1 .jsonl",
+            "2026-12-+1.jsonl",
+            "2026/12/11.jsonl",
+            "2026-12-11.jsonl.bak",
+            "2026-12-11.json",
+            "x2026-12-11.jsonl",
+            "../2026-12-11.jsonl",
+            ".jsonl",
+            "2026-12-00.jsonl",
+            "2026-00-11.jsonl",
+            "２026-12-11.jsonl",
+        ] {
+            assert_eq!(day_of_file(bad), None, "{bad}");
+        }
+        assert!(day_of_file("1999-01-31.jsonl").is_some());
+    }
+
+    /// `delete_day_files` removes the regular day files directly in the directory and nothing
+    /// else.
+    #[test]
+    fn delete_day_files_takes_only_regular_day_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("history");
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["2026-12-10.jsonl", "2026-12-11.jsonl", "1999-01-01.jsonl"] {
+            std::fs::write(dir.join(name), "{}\n").unwrap();
+        }
+        let kept = [
+            "README",
+            "notes.jsonl",
+            "2026-12-11.jsonl.bak",
+            "+026-12-11.jsonl",
+        ];
+        for name in kept {
+            std::fs::write(dir.join(name), "keep\n").unwrap();
+        }
+        // A directory named like a day file, with a day file inside: neither is touched.
+        std::fs::create_dir(dir.join("2026-12-09.jsonl")).unwrap();
+        std::fs::write(dir.join("2026-12-09.jsonl").join("2026-12-08.jsonl"), "x").unwrap();
+        let d = delete_day_files(&dir);
+        assert_eq!(
+            d,
+            Deleted {
+                files: 3,
+                failed: 0,
+                dir_refused: false
+            }
+        );
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut want: Vec<String> = kept.iter().map(|s| s.to_string()).collect();
+        want.push("2026-12-09.jsonl".into());
+        want.sort();
+        assert_eq!(left, want);
+        assert!(dir
+            .join("2026-12-09.jsonl")
+            .join("2026-12-08.jsonl")
+            .is_file());
+        // Again: nothing left to delete. Absent: nothing, and not refused.
+        assert_eq!(delete_day_files(&dir), Deleted::default());
+        assert_eq!(
+            delete_day_files(&root.path().join("absent")),
+            Deleted::default()
+        );
+        // A file in the place of the directory: refused, and it stays.
+        let file = root.path().join("plain");
+        std::fs::write(&file, "x").unwrap();
+        assert!(delete_day_files(&file).dir_refused);
+        assert!(file.is_file());
+    }
+
+    /// Links: a link named like a day file is removed never, nor its target; a history
+    /// directory that is a link is refused.
+    #[cfg(unix)]
+    #[test]
+    fn delete_day_files_leaves_links_and_refuses_a_linked_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("history");
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let target = outside.join("2026-12-11.jsonl");
+        std::fs::write(&target, "outside\n").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("2026-12-11.jsonl")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("2026-12-12.jsonl")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("gone"), dir.join("2026-12-13.jsonl")).unwrap();
+        assert_eq!(delete_day_files(&dir), Deleted::default());
+        for name in ["2026-12-11.jsonl", "2026-12-12.jsonl", "2026-12-13.jsonl"] {
+            assert!(std::fs::symlink_metadata(dir.join(name))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "outside\n");
+        // The history directory itself a link to a directory of day files: refused.
+        let linked = root.path().join("linked");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        let d = delete_day_files(&linked);
+        assert!(d.dir_refused);
+        assert_eq!(d.files, 0);
+        assert!(target.is_file());
     }
 
     #[test]

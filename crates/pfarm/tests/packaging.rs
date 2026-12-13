@@ -714,6 +714,13 @@ mod unix {
         assert!(notes[0].contains("left stopped"));
         assert!(notes[0].contains("remove that line, then run install.sh again"));
         assert!(o.contains("The console is not started; see the note above."));
+        // R040-N5: the note is repeated as the last line of the output.
+        assert_eq!(
+            o.lines().last().unwrap(),
+            "The console is not started: /etc/pfarm/pfarm.toml sets hash_file to \
+             /etc/pfarm/admin.hash; remove that line, then run install.sh again.",
+            "{o}"
+        );
         assert!(!o.contains("skip: systemctl restart pfarm.service"));
         assert!(!o.contains("pfarm passwd"));
         assert_eq!(
@@ -731,6 +738,11 @@ mod unix {
         assert!(o.contains("kept: /var/lib/pfarm/admin.hash"));
         assert_eq!(o.lines().filter(|l| l.starts_with("note:")).count(), 1);
         assert!(o.contains("The console is not started"));
+        assert!(o
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("The console is not started:"));
         assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
         assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), "");
         // The line removed: the next run moves the file and restarts the console.
@@ -743,6 +755,7 @@ mod unix {
         assert!(o.contains("moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash"));
         assert!(o.contains("skip: systemctl restart pfarm.service"));
         assert!(!o.contains("note:"));
+        assert!(!o.contains("The console is not started"));
         assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
         assert!(!s.root.join(OLD).exists());
     }

@@ -296,3 +296,7 @@ else
     printf '  sudo systemctl start pfarm.service\n'
 fi
 printf 'pfArm installed. pfArm comes with ABSOLUTELY NO WARRANTY.\n'
+# The note again as the last line, where it is not lost among the lines above (R040-N5).
+if [ "$OLD_IN_CONFIG" = yes ]; then
+    printf 'The console is not started: /etc/pfarm/pfarm.toml sets hash_file to /etc/pfarm/admin.hash; remove that line, then run install.sh again.\n'
+fi

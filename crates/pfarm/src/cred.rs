@@ -118,8 +118,17 @@ pub fn write_hash_file(path: &Path, phc: &str) -> Result<(), String> {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(err)?;
     }
-    writeln!(file, "{phc}").map_err(err)?;
+    write_hash_line(&mut file, phc).map_err(err)?;
     file.sync_all().map_err(err)
+}
+
+/// Writes `phc`, then the line ending in a write of its own, so the line ending is the last
+/// byte to reach the file: a reader that sees it has the whole hash (`reread_hash_file`).
+fn write_hash_line(file: &mut impl Write, phc: &str) -> std::io::Result<()> {
+    file.write_all(phc.as_bytes())?;
+    file.flush()?;
+    file.write_all(b"\n")?;
+    file.flush()
 }
 
 /// The fixed suffix of the temporary file `replace_hash_file` writes next to the hash file
@@ -165,7 +174,7 @@ pub fn replace_hash_file(path: &Path, phc: &str) -> Result<(), String> {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        writeln!(file, "{phc}")?;
+        write_hash_line(&mut file, phc)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, path)
@@ -196,9 +205,25 @@ pub fn read_hash_file(path: &Path) -> Result<String, String> {
             path.display()
         )
     })?;
+    parse_hash(path, &text)
+}
+
+fn parse_hash(path: &Path, text: &str) -> Result<String, String> {
     let phc = text.trim().to_string();
     PasswordHash::new(&phc).map_err(|e| format!("{} is not a valid hash: {e}", path.display()))?;
     Ok(phc)
+}
+
+/// The console's re-read of the hash file while it runs (R040-N3): as `read_hash_file`, but a
+/// file that does not end with a line ending is refused, since `pfarm passwd` may be writing it
+/// at that moment (it writes the line ending last, `write_hash_line`).
+pub fn reread_hash_file(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if !text.ends_with('\n') {
+        return Err(format!("{} is not complete", path.display()));
+    }
+    parse_hash(path, &text)
 }
 
 /// `pfarm passwd`: asks twice without echo, then writes the hash file.
@@ -405,5 +430,52 @@ mod tests {
         std::fs::write(&path, "hello").unwrap();
         assert!(read_hash_file(&path).is_err());
         assert!(read_hash_file(&dir.path().join("missing")).is_err());
+    }
+
+    /// A writer that records each write call, to see the order of the bytes.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// R040-N3: the line ending is written last, in a write of its own, and the console's
+    /// re-read takes a file only when it ends with it.
+    #[test]
+    fn line_ending_is_written_last_and_needed_on_reread() {
+        let mut w = Writes::default();
+        write_hash_line(&mut w, "$argon2id$new").unwrap();
+        assert_eq!(w.0.last().unwrap(), b"\n");
+        assert_eq!(w.0.concat(), b"$argon2id$new\n");
+        assert!(w.0[..w.0.len() - 1].iter().all(|b| !b.contains(&b'\n')));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin.hash");
+        let phc = hash(GOOD).unwrap();
+        // A file cut before its line ending (as while `pfarm passwd` writes it): refused,
+        // even when what is there parses as a hash.
+        std::fs::write(&path, &phc).unwrap();
+        assert!(PasswordHash::new(&phc).is_ok());
+        assert!(reread_hash_file(&path).is_err());
+        let cut = &phc[..phc.len() - 4];
+        std::fs::write(&path, cut).unwrap();
+        assert!(reread_hash_file(&path).is_err());
+        std::fs::write(&path, "").unwrap();
+        assert!(reread_hash_file(&path).is_err());
+        // Whole: taken. Both writers end the file with the line ending.
+        write_hash_file(&path, &phc).unwrap();
+        assert_eq!(reread_hash_file(&path).unwrap(), phc);
+        replace_hash_file(&path, &phc).unwrap();
+        assert_eq!(reread_hash_file(&path).unwrap(), phc);
+        std::fs::write(&path, "not a hash\n").unwrap();
+        assert!(reread_hash_file(&path).is_err());
+        assert!(reread_hash_file(&dir.path().join("missing")).is_err());
     }
 }

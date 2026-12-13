@@ -50,15 +50,21 @@ fn options(args: &[String], allowed: &[&str]) -> Result<Vec<(String, PathBuf)>, 
 /// The file `pfarm passwd` writes, and a warning when --hash-file is not the file the config
 /// names (the console reads the config's file, so the new password would not be in force).
 /// The config is `--config`, else `default_config` when it exists, else the built-in defaults;
-/// a config that exists but cannot be read is an error, never a silent fallback.
+/// a config that exists but cannot be read is an error, never a silent fallback, and so is a
+/// default config whose existence cannot be checked (R040-N1).
 fn passwd_target(
     config: Option<PathBuf>,
     hash_file: Option<PathBuf>,
     default_config: &std::path::Path,
 ) -> Result<(PathBuf, Option<String>), String> {
+    let default_exists = || {
+        default_config
+            .try_exists()
+            .map_err(|e| format!("cannot check {}: {e}", default_config.display()))
+    };
     let (cfg, source) = match config {
         Some(path) => (config::Config::load(&path)?, path),
-        None if default_config.exists() => (
+        None if default_exists()? => (
             config::Config::load(default_config)?,
             default_config.to_path_buf(),
         ),
@@ -216,5 +222,30 @@ mod tests {
         assert!(passwd_target(None, None, &bad).is_err());
         assert!(passwd_target(Some(absent.clone()), None, &absent).is_err());
         assert!(run(&v(&["passwd", "--config", bad.to_str().unwrap()])).is_err());
+    }
+
+    /// R040-N1: a default config whose existence cannot be checked is an error, never taken as
+    /// absent (which would write the built-in default hash file instead).
+    #[test]
+    fn unreadable_default_config_is_an_error() {
+        // A name the system refuses to look up (`exists` says false for it).
+        let refused = std::path::Path::new("pfarm\0.toml");
+        assert!(!refused.exists());
+        let e = passwd_target(None, None, refused).unwrap_err();
+        assert!(e.starts_with("cannot check "), "{e}");
+        // --config does not look at the default place.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("pfarm.toml");
+        std::fs::write(&cfg, "hash_file = \"/tmp/x.hash\"\n").unwrap();
+        assert!(passwd_target(Some(cfg), None, refused).is_ok());
+        #[cfg(unix)]
+        {
+            // A path through a regular file: not "absent", an error.
+            let file = dir.path().join("plain");
+            std::fs::write(&file, "x").unwrap();
+            let below = file.join("pfarm.toml");
+            assert!(!below.exists());
+            assert!(passwd_target(None, None, &below).is_err());
+        }
     }
 }
