@@ -804,6 +804,13 @@
           "brief": "docs/briefs/R040-1-R2.md"
         }
       ]
+    },
+    {
+      "id": "R040-2",
+      "title": "Packaging: Debian package (arm64) for install and update with apt (#7)",
+      "status": "decided",
+      "created": "2026-12-12",
+      "rows": []
     }
   ]
 }
