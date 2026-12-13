@@ -1,5 +1,5 @@
 #!/bin/sh
-# pfArm install (and upgrade). pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM install (and upgrade). pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # Usage: install.sh [--bin-dir DIR] [--capture-if IF] [--root DIR]
 #
@@ -141,7 +141,7 @@ if [ -n "$CAPTURE_IF" ]; then
     own root:root 0755 "$DROPIN_DIR"
     rm -f -- "$DROPIN_DIR/capture.conf.pfarm-new"
     printf '%s\n' \
-        '# pfArm capture (PF-2): written by install.sh --capture-if. Remove this file to stop capture.' \
+        '# pfARM capture (PF-2): written by install.sh --capture-if. Remove this file to stop capture.' \
         '[Service]' \
         'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW' \
         'RestrictAddressFamilies=' \
@@ -178,7 +178,7 @@ else
     printf '  sudo -u pfarm /usr/local/bin/pfarm passwd\n'
     printf '  sudo systemctl start pfarm.service\n'
 fi
-printf 'pfArm installed. pfArm comes with ABSOLUTELY NO WARRANTY.\n'
+printf 'pfARM installed. pfARM comes with ABSOLUTELY NO WARRANTY.\n'
 # The note again as the last line, where it is not lost among the lines above (R040-N5).
 if [ "$OLD_IN_CONFIG" = yes ]; then
     printf 'The console is not started: /etc/pfarm/pfarm.toml sets hash_file to /etc/pfarm/admin.hash; remove that line, then run install.sh again.\n'

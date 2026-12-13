@@ -1,5 +1,5 @@
 #!/bin/sh
-# pfArm Debian package: postinst. pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM Debian package: postinst. pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # dpkg runs it as root: "configure OLD" (OLD empty on a first install), "abort-upgrade NEW",
 # "abort-remove", "abort-deconfigure ...". Anything else does nothing and succeeds.

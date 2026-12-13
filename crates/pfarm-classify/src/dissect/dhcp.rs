@@ -5,7 +5,7 @@
 //! DHCPv6 (UDP 546 and 547) is a different protocol and is not read here.
 //!
 //! Seen by the router only, like mDNS and SSDP (see `mdns`): a DHCP exchange between a LAN
-//! device and another DHCP server on the LAN does not cross the router; pfArm counts DHCP only
+//! device and another DHCP server on the LAN does not cross the router; pfARM counts DHCP only
 //! when the router itself takes part (its own DHCP server or client).
 
 use super::{Answer, Dissector};

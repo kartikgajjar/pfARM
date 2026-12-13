@@ -1,4 +1,4 @@
-# pfArm protocol list. One entry per protocol the engine can name: its category, the transports it
+# pfARM protocol list. One entry per protocol the engine can name: its category, the transports it
 # runs over and its usual server ports. The ports are used only to guess (a guess is always marked
 # as one); a dissector that reads the payload decides first. A dissector's name must have an
 # entry here (a test checks it). Adding a protocol: a module under src/dissect, one line in

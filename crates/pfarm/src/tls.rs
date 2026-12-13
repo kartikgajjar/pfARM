@@ -90,7 +90,7 @@ fn generate(names: &[String], now: OffsetDateTime) -> Result<Identity, String> {
     let fail = |e: rcgen::Error| format!("cannot generate certificate: {e}");
     let mut params = CertificateParams::new(names.to_vec()).map_err(fail)?;
     params.distinguished_name = DistinguishedName::new();
-    params.distinguished_name.push(DnType::CommonName, "pfArm");
+    params.distinguished_name.push(DnType::CommonName, "pfARM");
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = now - Duration::days(1);
     params.not_after = now + Duration::days(LIFETIME_DAYS);
@@ -257,7 +257,7 @@ mod tests {
         let der = parsed(&id.cert_pem);
         let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
         let cn = cert.subject().iter_common_name().next().unwrap();
-        assert_eq!(cn.as_str().unwrap(), "pfArm");
+        assert_eq!(cn.as_str().unwrap(), "pfARM");
         assert!(
             cert.extended_key_usage()
                 .unwrap()

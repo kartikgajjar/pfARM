@@ -1,5 +1,5 @@
 #!/bin/sh
-# pfArm Debian package: prerm. pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM Debian package: prerm. pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # dpkg runs it as root: "remove", "upgrade NEW", "failed-upgrade OLD", "deconfigure ...".
 # remove: stop and disable both units. upgrade: nothing (the units stay enabled; postinst

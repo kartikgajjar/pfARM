@@ -1,11 +1,11 @@
-# pfArm console: the read-only web console, user and group pfarm, no capability.
+# pfARM console: the read-only web console, user and group pfarm, no capability.
 # Installed by packaging/install.sh in /etc/systemd/system, with the binaries in /usr/local/bin,
 # or by the Debian package in /usr/lib/systemd/system, with the binaries in /usr/bin (the
 # package's copy differs from this file only in the ExecStart path).
-# pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM comes with ABSOLUTELY NO WARRANTY.
 
 [Unit]
-Description=pfArm read-only router console
+Description=pfARM read-only router console
 # The pages degrade without the helper; the console still starts.
 Wants=pfarm-helper.service
 After=pfarm-helper.service

@@ -1,5 +1,5 @@
 #!/bin/sh
-# pfArm Debian package: postrm. pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM Debian package: postrm. pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # dpkg runs it as root: "remove", "purge", "upgrade NEW", "failed-upgrade OLD",
 # "abort-install", "abort-upgrade", "disappear ...". At purge the package's files are gone,

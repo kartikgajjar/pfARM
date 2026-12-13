@@ -1,5 +1,5 @@
 #!/bin/sh
-# pfArm Debian package: preinst. pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM Debian package: preinst. pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # dpkg runs it as root, before the package's files are unpacked, so it uses nothing of the
 # package: "install" (a first install), "install OLD" (an install after a remove without
@@ -60,7 +60,7 @@ hand_made() {
 case ${1-} in
     install)
         if TRACE=$(hand_made); then
-            printf 'pfarm preinst: a hand-made install of pfArm is present (%s). Remove it first with uninstall.sh from the packaging folder of the version you installed (without --purge, so /etc/pfarm and /var/lib/pfarm stay), then install the package again.\n' "$TRACE" >&2
+            printf 'pfarm preinst: a hand-made install of pfARM is present (%s). Remove it first with uninstall.sh from the packaging folder of the version you installed (without --purge, so /etc/pfarm and /var/lib/pfarm stay), then install the package again.\n' "$TRACE" >&2
             exit 1
         fi
         # A plain new file: whatever is at the name (a link too) is removed first, and

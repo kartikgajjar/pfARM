@@ -1,5 +1,5 @@
 #!/bin/sh
-# pfArm: builds the Debian package pfarm_VERSION_arm64.deb. pfArm comes with ABSOLUTELY NO
+# pfARM: builds the Debian package pfarm_VERSION_arm64.deb. pfARM comes with ABSOLUTELY NO
 # WARRANTY.
 #
 # Usage: build-deb.sh BIN_DIR VERSION OUT_DIR
@@ -29,7 +29,7 @@ TZ=UTC
 export TZ
 umask 022
 
-MAINTAINER='pfArm maintainers <kartikgajjar@users.noreply.github.com>'
+MAINTAINER='pfARM maintainers <kartikgajjar@users.noreply.github.com>'
 
 die() {
     printf 'build-deb.sh: %s\n' "$1" >&2
@@ -97,7 +97,7 @@ cp -- "$PACKAGING/pfarm-setup.sh" "$PKG/usr/share/pfarm/pfarm-setup.sh"
 cp -- "$HERE/copyright" "$PKG/usr/share/doc/pfarm/copyright"
 # A native package (the version has no Debian revision): changelog.gz, one entry.
 DATE=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a, %d %b %Y %H:%M:%S +0000')
-printf 'pfarm (%s) unstable; urgency=medium\n\n  * pfArm %s.\n\n -- %s  %s\n' \
+printf 'pfarm (%s) unstable; urgency=medium\n\n  * pfARM %s.\n\n -- %s  %s\n' \
     "$VERSION" "$VERSION" "$MAINTAINER" "$DATE" | gzip -9n >"$PKG/usr/share/doc/pfarm/changelog.gz"
 for s in preinst postinst prerm postrm; do
     cp -- "$HERE/$s" "$PKG/DEBIAN/$s"
@@ -120,11 +120,11 @@ KIB=$(((BYTES + 1023) / 1024))
     printf 'Section: net\n'
     printf 'Priority: optional\n'
     printf 'Description: read-only firewall and router console for ARM boards\n'
-    printf ' pfArm shows the firewall rules, the devices, the traffic and the health of\n'
+    printf ' pfARM shows the firewall rules, the devices, the traffic and the health of\n'
     printf ' a Debian router in a web console behind a login. It does not change the\n'
     printf ' firewall, DHCP or DNS.\n'
     printf ' .\n'
-    printf ' pfArm comes with ABSOLUTELY NO WARRANTY.\n'
+    printf ' pfARM comes with ABSOLUTELY NO WARRANTY.\n'
 } >"$PKG/DEBIAN/control"
 
 # Fixed modes and times, whatever the umask and the clock.

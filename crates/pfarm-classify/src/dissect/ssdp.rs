@@ -3,7 +3,7 @@
 //! The answers to a search are unicast HTTP responses and are not read.
 //!
 //! Seen by the router only, like mDNS and DHCP (see `mdns`): announcements and searches
-//! between two LAN devices never pass through the router's forwarding path; pfArm counts SSDP
+//! between two LAN devices never pass through the router's forwarding path; pfARM counts SSDP
 //! only when the router itself sends or receives it.
 
 use super::{prefix, Answer, Dissector};

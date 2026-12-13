@@ -1,4 +1,4 @@
-//! pfArm: read-only router console. Comes with ABSOLUTELY NO WARRANTY.
+//! pfARM: read-only router console. Comes with ABSOLUTELY NO WARRANTY.
 
 mod apps;
 mod config;
@@ -24,7 +24,7 @@ mod web;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:\n  pfarm serve [--config PATH]\n  pfarm passwd [--config PATH] [--hash-file PATH]\n  pfarm --version\n\npfarm passwd writes the hash_file of the config (default: /etc/pfarm/pfarm.toml when it\nexists); --hash-file writes another file.\n\npfArm comes with ABSOLUTELY NO WARRANTY.";
+const USAGE: &str = "usage:\n  pfarm serve [--config PATH]\n  pfarm passwd [--config PATH] [--hash-file PATH]\n  pfarm --version\n\npfarm passwd writes the hash_file of the config (default: /etc/pfarm/pfarm.toml when it\nexists); --hash-file writes another file.\n\npfARM comes with ABSOLUTELY NO WARRANTY.";
 
 /// The config `pfarm passwd` reads when no --config is given (the one the unit serves).
 const DEFAULT_CONFIG: &str = "/etc/pfarm/pfarm.toml";

@@ -1,8 +1,8 @@
 //! The build identity shown in every page footer, on the Health page and by `--version`.
 
-/// "pfArm <crate version> (<short git commit>, built <UTC date>)".
+/// "pfARM <crate version> (<short git commit>, built <UTC date>)".
 pub const TEXT: &str = concat!(
-    "pfArm ",
+    "pfARM ",
     env!("CARGO_PKG_VERSION"),
     " (",
     env!("PFARM_GIT_COMMIT"),
@@ -17,7 +17,7 @@ mod tests {
 
     #[test]
     fn text_has_version_commit_and_date() {
-        assert!(TEXT.starts_with(concat!("pfArm ", env!("CARGO_PKG_VERSION"), " (")));
+        assert!(TEXT.starts_with(concat!("pfARM ", env!("CARGO_PKG_VERSION"), " (")));
         assert!(TEXT.ends_with(')'));
         assert!(TEXT.contains(", built "));
         let date = env!("PFARM_BUILD_DATE");

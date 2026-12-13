@@ -1789,7 +1789,7 @@ mod tests {
             ] {
                 assert!(text.contains(&format!("href=\"{link}\"")));
             }
-            assert!(text.contains("pfArm comes with ABSOLUTELY NO WARRANTY"));
+            assert!(text.contains("pfARM comes with ABSOLUTELY NO WARRANTY"));
             assert!(text.contains(crate::version::TEXT), "{path}");
             assert!(!text.contains("<script"));
         }

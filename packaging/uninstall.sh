@@ -1,5 +1,5 @@
 #!/bin/sh
-# pfArm uninstall. pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM uninstall. pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # Usage: uninstall.sh [--purge] [--root DIR]
 #
@@ -153,7 +153,7 @@ if [ "$PURGE" = yes ]; then
     else
         printf 'skip: remove user pfarm and group pfarm\n'
     fi
-    printf 'pfArm removed, with its configuration and data.\n'
+    printf 'pfARM removed, with its configuration and data.\n'
 else
-    printf 'pfArm removed. Kept /etc/pfarm and /var/lib/pfarm (--purge removes them).\n'
+    printf 'pfARM removed. Kept /etc/pfarm and /var/lib/pfarm (--purge removes them).\n'
 fi

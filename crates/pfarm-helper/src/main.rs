@@ -1,6 +1,6 @@
 //! pfarm-helper: the small privileged process. It listens on a Unix socket, reads one line and
 //! answers only three fixed requests. The request text never reaches a command line.
-//! pfArm comes with ABSOLUTELY NO WARRANTY.
+//! pfARM comes with ABSOLUTELY NO WARRANTY.
 //!
 //! Usage: `pfarm-helper [--capture-if <IF>] [SOCKET_PATH]`.
 //!
