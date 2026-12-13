@@ -53,6 +53,20 @@ An update keeps the config (`/etc/pfarm`), the password and the history (`/var/l
 console. Check with `pfarm --version` and `systemctl status pfarm.service pfarm-helper.service`, then load the
 login page again.
 
+### Reset the admin password
+
+A forgotten password is reset on the router, with the same command that set it. It asks for the new password
+twice, without echo (at least 12 characters):
+
+```sh
+sudo -u pfarm /usr/bin/pfarm passwd
+```
+
+No restart is needed: the console reads the hash file again at the next login, takes the new password and ends
+every session. Until that login, a session opened before keeps working (up to its 12 hours); to end every open
+session at once, run `sudo systemctl restart pfarm.service`. An install made with the scripts has the program at
+`/usr/local/bin/pfarm`. When the password is known, it can also be changed on the console's Settings page.
+
 ### Roll back
 
 Install the package of the earlier version over it; config, password and history stay:
