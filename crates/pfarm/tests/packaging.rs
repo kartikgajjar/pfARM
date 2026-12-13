@@ -697,8 +697,9 @@ mod unix {
         assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
     }
 
-    /// A config that still names the old path: install.sh does not edit it, keeps the old file
-    /// (the console reads it) and puts a copy at the new path, so the unit's condition holds.
+    /// A config that still names the old path (R040-S2): install.sh does not edit it, keeps the
+    /// old file, copies nothing to the new path, and leaves the console stopped with a note.
+    /// Once the line is gone, a second run moves the file.
     #[test]
     fn config_naming_the_old_path_keeps_it() {
         let config = "listen = \"192.0.2.1:8443\"\nhash_file = \"/etc/pfarm/admin.hash\"\n";
@@ -706,33 +707,186 @@ mod unix {
         old_layout(&s, Some(config));
         let out = install(&s, &[]);
         let o = text(&out.stdout);
-        assert!(o.contains("copied: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash"));
-        assert!(!o.contains("moved:"));
+        assert!(!o.contains("copied:") && !o.contains("moved:"), "{o}");
         let notes: Vec<_> = o.lines().filter(|l| l.starts_with("note:")).collect();
         assert_eq!(notes.len(), 1, "{o}");
         assert!(notes[0].contains("sets hash_file to /etc/pfarm/admin.hash"));
+        assert!(notes[0].contains("left stopped"));
+        assert!(notes[0].contains("remove that line, then run install.sh again"));
+        assert!(o.contains("The console is not started; see the note above."));
+        assert!(!o.contains("skip: systemctl restart pfarm.service"));
+        assert!(!o.contains("pfarm passwd"));
         assert_eq!(
             std::fs::read_to_string(s.root.join("etc/pfarm/pfarm.toml")).unwrap(),
             config
         );
         assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
         assert_eq!(mode(&s.root.join(OLD)), 0o600);
-        assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
-        assert_eq!(mode(&s.root.join(NEW)), 0o600);
-        assert!(o.contains("skip: systemctl restart pfarm.service"));
-        // The second run changes nothing and says the same note.
+        // No copy of the hash: the new path holds the empty file of a fresh install.
+        assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), "");
+        assert!(!s.root.join("var/lib/pfarm-install").exists());
+        // The second run changes nothing and says the same.
         let o = text(&install(&s, &[]).stdout);
-        assert!(!o.contains("copied:"));
+        assert!(!o.contains("copied:") && !o.contains("moved:"));
         assert!(o.contains("kept: /var/lib/pfarm/admin.hash"));
         assert_eq!(o.lines().filter(|l| l.starts_with("note:")).count(), 1);
+        assert!(o.contains("The console is not started"));
         assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
-        assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
-        // A commented line is not a setting.
-        let s = stage();
-        old_layout(&s, Some("# hash_file = \"/etc/pfarm/admin.hash\"\n"));
+        assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), "");
+        // The line removed: the next run moves the file and restarts the console.
+        std::fs::write(
+            s.root.join("etc/pfarm/pfarm.toml"),
+            "listen = \"192.0.2.1:8443\"\n",
+        )
+        .unwrap();
         let o = text(&install(&s, &[]).stdout);
-        assert!(o.contains("moved:"));
+        assert!(o.contains("moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash"));
+        assert!(o.contains("skip: systemctl restart pfarm.service"));
         assert!(!o.contains("note:"));
+        assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
+        assert!(!s.root.join(OLD).exists());
+    }
+
+    /// The verifier's note: only a setting of exactly the old path counts; a commented line, a
+    /// longer path or another key does not.
+    #[test]
+    fn only_an_exact_setting_of_the_old_path_counts() {
+        let named = [
+            "hash_file = \"/etc/pfarm/admin.hash\"\n",
+            "hash_file='/etc/pfarm/admin.hash'\n",
+            "  hash_file\t=\t\"/etc/pfarm/admin.hash\"  # still in use\n",
+            "listen = \"192.0.2.1:8443\"\nhash_file = \"/etc/pfarm/admin.hash\"\n",
+        ];
+        let not_named = [
+            "# hash_file = \"/etc/pfarm/admin.hash\"\n",
+            "  # hash_file = \"/etc/pfarm/admin.hash\"\n",
+            "hash_file = \"/etc/pfarm/admin.hash.bak\"\n",
+            "hash_file = \"/etc/pfarm/admin.hash2\"\n",
+            "hash_file = \"/etc/pfarm/adminxhash\"\n",
+            "hash_file = \"/old/etc/pfarm/admin.hash\"\n",
+            "old_hash_file = \"/etc/pfarm/admin.hash\"\n",
+            "listen = \"192.0.2.1:8443\"\n",
+        ];
+        for (config, is_named) in named
+            .iter()
+            .map(|c| (c, true))
+            .chain(not_named.iter().map(|c| (c, false)))
+        {
+            let s = stage();
+            old_layout(&s, Some(config));
+            let o = text(&install(&s, &[]).stdout);
+            assert_eq!(o.contains("left stopped"), is_named, "{config:?}: {o}");
+            assert_eq!(o.contains("moved:"), !is_named, "{config:?}: {o}");
+            assert_eq!(s.root.join(OLD).exists(), is_named, "{config:?}");
+        }
+    }
+
+    /// R040-S1: the console is stopped before the hash section, the file is staged in a
+    /// root-only directory outside /var/lib/pfarm and renamed with mv -T; nothing is left.
+    #[test]
+    fn hash_section_runs_with_the_console_stopped_and_leaves_no_stage() {
+        let s = stage();
+        let out = install(&s, &[]);
+        let o = text(&out.stdout);
+        let stop = o
+            .find("skip: systemctl stop pfarm.service\n")
+            .expect("stop");
+        let reload = o.find("skip: systemctl daemon-reload").unwrap();
+        let hash = o
+            .find("owner pfarm:pfarm 0600 /var/lib/pfarm/admin.hash")
+            .unwrap();
+        let restart = o
+            .find("skip: systemctl restart pfarm-helper.service")
+            .unwrap();
+        assert!(reload < stop && stop < hash && hash < restart, "{o}");
+        assert!(!s.root.join("var/lib/pfarm-install").exists());
+        only_allowed_paths(&s.root);
+        // A leftover of an interrupted run is removed first.
+        let stage_dir = s.root.join("var/lib/pfarm-install");
+        std::fs::create_dir(&stage_dir).unwrap();
+        std::fs::write(stage_dir.join("admin.hash"), "partial\n").unwrap();
+        install(&s, &[]);
+        assert!(!stage_dir.exists());
+        // A link at the staging name is refused, and nothing is written through it.
+        let outside = s._dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &stage_dir).unwrap();
+        let out = sh(
+            "install.sh",
+            &[
+                "--bin-dir",
+                s.bin.to_str().unwrap(),
+                "--root",
+                s.root.to_str().unwrap(),
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("is a symbolic link"));
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        std::fs::remove_file(&stage_dir).unwrap();
+        // The script text: every rename of the hash file is mv -fT, from the stage.
+        let script = read("install.sh");
+        assert!(script.contains("STAGE=$ROOT/var/lib/pfarm-install\n"));
+        assert!(script.contains("mkdir -m 0700 -- \"$STAGE\""));
+        assert!(script.contains("    mv -fT -- \"$1\" \"$HASH\"\n"));
+        assert!(script.contains("stat -c %d"));
+        assert!(script.contains("this mv has no -T"));
+        for line in script.lines().filter(|l| l.contains("\"$HASH\"")) {
+            assert!(
+                !line.trim_start().starts_with("mv -f ")
+                    && !line.trim_start().starts_with("cp ")
+                    && !line.contains(">\"$HASH\""),
+                "writes through the name: {line}"
+            );
+        }
+        // Uninstall removes a leftover stage too.
+        std::fs::create_dir(&stage_dir).unwrap();
+        uninstall(&s, &[]);
+        assert!(!stage_dir.exists());
+    }
+
+    /// An mv without -T makes install.sh stop before it touches the hash file.
+    #[test]
+    fn an_mv_without_t_is_refused() {
+        let s = stage();
+        // install.sh sets its own PATH, so the stand-in is a shell function defined right
+        // after that line, in a copy of the packaging folder: an mv that refuses -T, as an old
+        // busybox does, and is the system mv otherwise.
+        let copy = s._dir.path().join("packaging");
+        std::fs::create_dir_all(copy.join("systemd")).unwrap();
+        for f in [
+            "pfarm.toml",
+            "systemd/pfarm.service",
+            "systemd/pfarm-helper.service",
+        ] {
+            std::fs::copy(packaging(f), copy.join(f)).unwrap();
+        }
+        let script = read("install.sh");
+        let anchor = "export PATH\n";
+        assert!(script.contains(anchor));
+        let fake = "mv() {\n    for a in \"$@\"; do\n        case $a in\n            -*T*) echo 'mv: invalid option' >&2; return 1 ;;\n        esac\n    done\n    command mv \"$@\"\n}\n";
+        std::fs::write(
+            copy.join("install.sh"),
+            script.replacen(anchor, &format!("{anchor}{fake}"), 1),
+        )
+        .unwrap();
+        let out = Command::new("sh")
+            .arg(copy.join("install.sh"))
+            .args([
+                "--bin-dir",
+                s.bin.to_str().unwrap(),
+                "--root",
+                s.root.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            text(&out.stderr).contains("this mv has no -T"),
+            "{}",
+            text(&out.stderr)
+        );
+        assert!(!s.root.join(NEW).exists());
     }
 
     /// pfarm may write in /var/lib/pfarm: a link or a non-file there is refused, and nothing

@@ -45,10 +45,15 @@ Specification: [docs/design/R030-1.md](../docs/design/R030-1.md).
    ```
 
    The console unit does not start while `/var/lib/pfarm/admin.hash` is empty (`ConditionFileNotEmpty`). The file
-   must exist and belong to `pfarm` (pfarm:pfarm 0600): `install.sh` makes it. `pfarm passwd` writes into the
-   existing file, so its owner stays, and refuses a symbolic link. Later changes can be made on the console's
-   Settings page, which replaces the file (a new file, synced, renamed over the old one) and ends every other
-   session.
+   must exist and belong to `pfarm` (pfarm:pfarm 0600): `install.sh` makes it. `pfarm passwd` writes the
+   `hash_file` of `/etc/pfarm/pfarm.toml` (another config: `--config PATH`; another file: `--hash-file PATH`,
+   with a warning when that is not the file the config names). It writes into the existing file, so its owner
+   stays, and refuses a symbolic link, a FIFO, a device and a file with a second name (hard link).
+   A `pfarm passwd` while the console runs is in force at the next login or Settings-page change, without a
+   restart: the console reads the file again before it checks a password, and when the file holds a new hash
+   it takes it and ends every session (a file it cannot read, or one without a valid hash, changes nothing).
+   Later changes can be made on the console's Settings page, which replaces the file (a new file, synced,
+   renamed over the old one), ends every other session and gives the changing session a new cookie.
 4. The console listens on `127.0.0.1:8443`. To reach it from the LAN, set `listen = "<LAN_ADDR>:8443"` in
    `/etc/pfarm/pfarm.toml` (and `wan_if`, `lan_if` for the Traffic page), then
    `sudo systemctl restart pfarm.service`. Whether port 8443 is reachable from the LAN is your firewall's input
@@ -63,10 +68,19 @@ and (when the hash file is set) the console. It sets the mode and owner of `/etc
 Up to v0.4.0 the hash file was `/etc/pfarm/admin.hash`, where the console cannot write. When that file is not empty
 and `/var/lib/pfarm/admin.hash` is absent or empty, `install.sh` moves it there once (pfarm:pfarm 0600) and prints
 `moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash`; a second run changes nothing. `install.sh` never edits
-the config: when `/etc/pfarm/pfarm.toml` still sets `hash_file = "/etc/pfarm/admin.hash"`, it copies the file
-instead of moving it (the console keeps reading the old one, so the login keeps working) and prints a `note:` line.
-With that line in the config a password change on the Settings page fails and changes nothing; remove the line and
-restart `pfarm.service`. A file left in `/etc/pfarm` after the move is named by a `note:` line too; remove it.
+the config: when `/etc/pfarm/pfarm.toml` still sets `hash_file = "/etc/pfarm/admin.hash"` (that exact value, on a
+line that is not a comment), it moves and copies nothing, leaves `pfarm.service` stopped, and prints a `note:` line
+and "The console is not started". Remove that line from the config and run `install.sh` again: it then moves the
+file and starts the console. A file left in `/etc/pfarm` after the move is named by a `note:` line too; remove it.
+
+`install.sh` stops `pfarm.service` (the only program that runs as `pfarm`) while it handles the hash file, and
+starts it again at the end when the file is set. It never writes through a name in `/var/lib/pfarm`, where `pfarm`
+may write: the file is made in `/var/lib/pfarm-install` (root only, mode 0700, removed at the end; a leftover of an
+interrupted run is removed first, and `uninstall.sh` removes it too), given its owner and mode there, and renamed
+into place with `mv -T`, which replaces the name and never moves into a directory found there; then the name is
+checked to be a regular file. This needs `mv -T` and `stat -c` (GNU coreutils, as on Debian and Raspberry Pi OS,
+or a busybox with both), and `/var/lib/pfarm` on the same filesystem as `/var/lib`; otherwise `install.sh` stops
+with a message before it changes the hash file.
 
 ## Capture on and off
 

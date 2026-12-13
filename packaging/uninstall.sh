@@ -110,6 +110,8 @@ rm -f -- "$ROOT/etc/systemd/system/pfarm.service" "$ROOT/etc/systemd/system/pfar
 rm -rf -- "$ROOT/etc/systemd/system/pfarm.service.d" "$ROOT/etc/systemd/system/pfarm-helper.service.d"
 rm -f -- "$ROOT/usr/local/bin/pfarm" "$ROOT/usr/local/bin/pfarm-helper" \
     "$ROOT/usr/local/bin/pfarm.pfarm-new" "$ROOT/usr/local/bin/pfarm-helper.pfarm-new"
+# The root-owned staging directory an interrupted install may have left.
+rm -rf -- "$ROOT/var/lib/pfarm-install"
 run systemctl daemon-reload
 
 if [ "$PURGE" = yes ]; then

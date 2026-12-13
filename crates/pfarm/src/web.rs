@@ -19,7 +19,9 @@ use axum::routing::{get, post};
 use axum::{Extension, Form, Router};
 use serde::Deserialize;
 
-pub const SESSION_COOKIE: &str = "pfarm_session";
+/// The `__Host-` prefix: browsers take the cookie only when it is Secure, has Path=/ and no
+/// Domain (which `session_cookie` gives it), so another host cannot set or shadow it.
+pub const SESSION_COOKIE: &str = "__Host-pfarm_session";
 pub const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 pub const MAX_FAILURES: usize = 5;
 pub const FAILURE_WINDOW: Duration = Duration::from_secs(60);
@@ -136,9 +138,9 @@ impl Sessions {
         self.entries.remove(id);
     }
 
-    /// Ends every session but `keep` (after a password change).
-    fn end_others(&mut self, keep: &str) {
-        self.entries.retain(|id, _| id == keep);
+    /// Ends every session (the password in force changed).
+    fn end_all(&mut self) {
+        self.entries.clear();
     }
 }
 
@@ -389,6 +391,27 @@ impl AppState {
     /// The hash in force now. Callers hold `check_gate`, so no change is half done.
     fn current_hash(&self) -> String {
         self.hash().clone()
+    }
+
+    /// The hash to check a password against, read again from the hash file: when the file holds
+    /// a valid hash other than the one in force (`pfarm passwd` ran since the console started),
+    /// that hash is put in force and every session ends. When the file cannot be read or is not
+    /// a valid hash, the hash in force stays. Blocking (a small file read); call it under
+    /// `check_gate`, off the async threads.
+    fn refresh_hash(&self) -> String {
+        if let Some(path) = &self.0.hash_file {
+            if let Ok(on_disk) = crate::cred::read_hash_file(path) {
+                // Sessions, then hash: the order the password change takes them in.
+                let mut sessions = self.sessions();
+                let mut hash = self.hash();
+                if *hash != on_disk {
+                    *hash = on_disk;
+                    sessions.end_all();
+                    eprintln!("{LOG_RELOADED}");
+                }
+            }
+        }
+        self.current_hash()
     }
 
     fn has_session(&self, headers: &HeaderMap) -> bool {
@@ -650,10 +673,14 @@ async fn login_submit(
     let Ok(_permit) = s.0.check_gate.acquire().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let hash = s.current_hash();
-    let ok = tokio::task::spawn_blocking(move || crate::cred::verify(&form.pw, &hash))
-        .await
-        .unwrap_or(false);
+    // The hash file is read again first, so a `pfarm passwd` is in force without a restart.
+    let state = s.clone();
+    let ok = tokio::task::spawn_blocking(move || {
+        let hash = state.refresh_hash();
+        crate::cred::verify(&form.pw, &hash)
+    })
+    .await
+    .unwrap_or(false);
     if !ok {
         return render_login(
             StatusCode::UNAUTHORIZED,
@@ -667,15 +694,22 @@ async fn login_submit(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     s.sessions().create(id.clone(), csrf, Instant::now());
-    let cookie = format!(
-        "{SESSION_COOKIE}={id}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}",
-        SESSION_TTL.as_secs()
-    );
     (
         StatusCode::SEE_OTHER,
-        [(LOCATION, "/health".to_string()), (SET_COOKIE, cookie)],
+        [
+            (LOCATION, "/health".to_string()),
+            (SET_COOKIE, session_cookie(&id)),
+        ],
     )
         .into_response()
+}
+
+/// The Set-Cookie value of a new session: Secure, Path=/ and no Domain, as `__Host-` needs.
+fn session_cookie(id: &str) -> String {
+    format!(
+        "{SESSION_COOKIE}={id}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}",
+        SESSION_TTL.as_secs()
+    )
 }
 
 async fn logout(
@@ -720,8 +754,11 @@ struct PasswordForm {
 
 /// The journal lines of a password change. Fixed text, or the error of the hash file write
 /// (its path and the system error): never a password or anything the client sent.
-const LOG_CHANGED: &str = "pfarm: password changed; all other sessions ended";
+const LOG_CHANGED: &str =
+    "pfarm: password changed; all other sessions ended, the changing one has a new id";
 const LOG_FAILED: &str = "pfarm: password change failed, the password in force is unchanged";
+const LOG_RELOADED: &str =
+    "pfarm: the hash file holds a new password (pfarm passwd); it is in force, all sessions ended";
 
 const MSG_CHANGED: &str = "Password changed. All other sessions have ended.";
 const MSG_WRONG: &str = "Wrong current password. The password was not changed.";
@@ -761,10 +798,13 @@ fn change_password(
 
 /// POST /settings/password. Order: session and CSRF token (`check_post`), the new password's
 /// rules (`cred::check_new`, no Argon2 work), the limiter (a wrong current password counts as
-/// a failed login for the client), then under the one-at-a-time gate: the current password
-/// against the hash in force, the new hash, the hash file replaced, and only when the write
-/// succeeded the new hash put in force and every other session ended. A failure leaves the
-/// hash in force, the file and the sessions as they were.
+/// a failed login for the client), then under the one-at-a-time gate: the hash file read again
+/// (`refresh_hash`, which ends every session when `pfarm passwd` changed it), the session
+/// checked again (it may have ended while this request waited for the gate), the current
+/// password against the hash in force, the new hash, the hash file replaced, and only when the
+/// write succeeded the new hash put in force, every session ended, and the changing one given
+/// a new id, cookie and CSRF token. A failure leaves the hash in force, the file and the
+/// sessions as they were.
 async fn settings_password(
     State(s): State<AppState>,
     client: Option<Extension<ClientIp>>,
@@ -809,7 +849,21 @@ async fn settings_password(
     let Ok(_permit) = s.0.check_gate.acquire().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let hash_in_force = s.current_hash();
+    // The new session's secrets, before anything changes: a failure here changes nothing.
+    let (Some(new_id), Some(new_csrf)) = (new_session_id(), new_session_id()) else {
+        s.limiter().release(ip);
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let state = s.clone();
+    let hash_in_force = match tokio::task::spawn_blocking(move || state.refresh_hash()).await {
+        Ok(hash) => hash,
+        Err(_) => s.current_hash(),
+    };
+    if !s.sessions().is_valid(&id, Instant::now()) {
+        // Ended while this request waited (a logout, a change, a reload): no check was made.
+        s.limiter().release(ip);
+        return Redirect::to("/login").into_response();
+    }
     let hash_file = s.0.hash_file.clone();
     let PasswordForm { current, new, .. } = form;
     let outcome = tokio::task::spawn_blocking(move || {
@@ -826,21 +880,39 @@ async fn settings_password(
         }
         Change::Done(phc) => {
             s.limiter().release(ip);
-            {
-                // Both under the sessions lock: no request sees the new hash with the old
-                // sessions still open.
+            let kept = {
+                // All under the sessions lock: no request sees the new hash with the old
+                // sessions still open. The old id ends with the others.
                 let mut sessions = s.sessions();
+                let now = Instant::now();
+                // A logout during the Argon2 work (logout does not wait for the gate) is kept.
+                let kept = sessions.is_valid(&id, now);
                 *s.hash() = phc;
-                sessions.end_others(&id);
-            }
+                sessions.end_all();
+                if kept {
+                    sessions.create(new_id.clone(), new_csrf.clone(), now);
+                }
+                kept
+            };
             eprintln!("{LOG_CHANGED}");
-            reply(
+            if !kept {
+                return Redirect::to("/login").into_response();
+            }
+            let mut res = render_session_status(
                 StatusCode::OK,
+                Csrf(new_csrf),
                 SettingsPage {
                     done: Some(MSG_CHANGED),
                     ..SettingsPage::default()
                 },
-            )
+            );
+            match HeaderValue::from_str(&session_cookie(&new_id)) {
+                Ok(v) => {
+                    res.headers_mut().insert(SET_COOKIE, v);
+                    res
+                }
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
         }
     }
 }
@@ -907,7 +979,11 @@ mod tests {
     }
 
     async fn logged_in(app: &Router) -> String {
-        let res = send(app, login_req(SECRET_FORM, None)).await;
+        logged_in_with(app, SECRET_FORM).await
+    }
+
+    async fn logged_in_with(app: &Router, entry: &str) -> String {
+        let res = send(app, login_req(entry, None)).await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         cookie_of(&res)
     }
@@ -941,12 +1017,17 @@ mod tests {
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert_eq!(res.headers()[LOCATION], "/health");
         let raw = res.headers()[SET_COOKIE].to_str().unwrap().to_string();
-        assert!(raw.starts_with("pfarm_session="));
+        assert!(raw.starts_with("__Host-pfarm_session="));
         for part in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
             assert!(raw.contains(part), "missing {part}");
         }
+        // What the __Host- prefix requires (R040-S6): Secure, Path=/ and no Domain.
+        let attrs: Vec<&str> = raw.split(';').map(str::trim).collect();
+        assert!(attrs.contains(&"Secure") && attrs.contains(&"Path=/"));
+        assert!(!raw.to_ascii_lowercase().contains("domain"));
+        assert_eq!(SESSION_COOKIE, "__Host-pfarm_session");
         let first = cookie_of(&res);
-        let id = first.strip_prefix("pfarm_session=").unwrap();
+        let id = first.strip_prefix("__Host-pfarm_session=").unwrap();
         assert_eq!(id.len(), 64);
         assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
         let second = cookie_of(&send(&app, login_req(SECRET_FORM, None)).await);
@@ -1260,7 +1341,7 @@ mod tests {
         }
         assert_ne!(ta, tb);
         // Not the session id, and stable for the session.
-        assert_ne!(Some(ta.as_str()), a.strip_prefix("pfarm_session="));
+        assert_ne!(Some(ta.as_str()), a.strip_prefix("__Host-pfarm_session="));
         assert_eq!(token_of(&app, &a).await, ta);
     }
 
@@ -1304,7 +1385,7 @@ mod tests {
         let app = app();
         let a = logged_in(&app).await;
         let ta = token_of(&app, &a).await;
-        for cookie in [None, Some("pfarm_session=bogus")] {
+        for cookie in [None, Some("__Host-pfarm_session=bogus")] {
             for body in [None, Some(format!("csrf={ta}"))] {
                 let res = send(&app, post_logout(cookie, body, &[])).await;
                 assert_eq!(res.status(), StatusCode::SEE_OTHER);
@@ -1493,7 +1574,7 @@ mod tests {
             let res = send(&app, get_with(path, None)).await;
             assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
             assert_eq!(res.headers()[LOCATION], "/login");
-            let res = send(&app, get_with(path, Some("pfarm_session=bogus"))).await;
+            let res = send(&app, get_with(path, Some("__Host-pfarm_session=bogus"))).await;
             assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
         }
         let cookie = logged_in(&app).await;
@@ -1735,7 +1816,7 @@ mod tests {
         let tb = token_of(&app, &b).await;
         let fields = (SECRET_FORM, NEW_FORM, NEW_FORM);
         // No session: to the login page.
-        for cookie in [None, Some("pfarm_session=bogus")] {
+        for cookie in [None, Some("__Host-pfarm_session=bogus")] {
             let res = send(&app, change_req(cookie, &ta, fields, None)).await;
             assert_eq!(res.status(), StatusCode::SEE_OTHER);
             assert_eq!(res.headers()[LOCATION], "/login");
@@ -1864,14 +1945,39 @@ mod tests {
         )
         .await;
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(res.headers().get(SET_COOKIE).is_none());
+        // The changing session goes on under a new id, cookie and token (R040-S5); the old id
+        // and every other session are gone.
+        let raw = res.headers()[SET_COOKIE].to_str().unwrap().to_string();
+        assert!(raw.starts_with("__Host-pfarm_session="));
+        for part in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
+            assert!(raw.contains(part), "missing {part}");
+        }
+        let renewed = cookie_of(&res);
+        assert_ne!(renewed, mine);
         let text = text_of(res).await;
         assert!(text.contains(MSG_CHANGED));
-        // The session that made the change stays, with its token; the others are gone.
-        assert!(still_logged_in(&app, &mine).await);
-        assert_eq!(token_of(&app, &mine).await, token);
+        let new_token = token_of(&app, &renewed).await;
+        assert_ne!(new_token, token);
+        assert!(text.contains(&format!("{HIDDEN_PREFIX}{new_token}\">")));
+        assert!(!text.contains(&token));
+        assert!(still_logged_in(&app, &renewed).await);
+        assert!(!still_logged_in(&app, &mine).await);
         assert!(!still_logged_in(&app, &other).await);
         assert!(!still_logged_in(&app, &third).await);
+        // The old cookie and token are refused for a further change.
+        let res = send(
+            &app,
+            change_req(
+                Some(&mine),
+                &token,
+                (NEW_FORM, SECRET_FORM, SECRET_FORM),
+                Some(ip4(44)),
+            ),
+        )
+        .await;
+        assert_eq!(res.headers()[LOCATION], "/login");
+        let mine = renewed;
+        let token = new_token;
         // In force without a restart: the old password fails, the new one works.
         assert_eq!(
             login_status(&app, SECRET_FORM, ip4(45)).await,
@@ -1967,7 +2073,6 @@ mod tests {
             (WRONG_FORM, NEW_FORM, NEW_FORM),
             (SECRET_FORM, NEW_FORM, "another%20test%20secret"),
             (SECRET_FORM, "short", "short"),
-            (SECRET_FORM, NEW_FORM, NEW_FORM),
         ];
         let mut responses = Vec::new();
         for fields in cases {
@@ -1984,9 +2089,22 @@ mod tests {
                 .await,
             );
         }
+        // Last, as it renews the session: the change that works.
+        responses.push(
+            send(
+                &app,
+                change_req(
+                    Some(&cookie),
+                    &token,
+                    (SECRET_FORM, NEW_FORM, NEW_FORM),
+                    Some(ip4(49)),
+                ),
+            )
+            .await,
+        );
         let statuses: Vec<_> = responses.iter().map(|r| r.status().as_u16()).collect();
-        assert_eq!(&statuses[..4], [401, 400, 400, 200]);
-        assert_eq!(statuses.last(), Some(&429));
+        assert_eq!(&statuses[..3], [401, 400, 400]);
+        assert_eq!(&statuses[statuses.len() - 2..], [429, 200]);
         for res in responses {
             for (name, value) in res.headers() {
                 let value = value.to_str().unwrap_or_default();
@@ -2003,8 +2121,8 @@ mod tests {
             }
         }
         // The journal lines are fixed text.
-        for line in [LOG_CHANGED, LOG_FAILED] {
-            assert!(line.starts_with("pfarm: password change"));
+        for line in [LOG_CHANGED, LOG_FAILED, LOG_RELOADED] {
+            assert!(line.starts_with("pfarm: "));
             for pw in [SECRET, NEW, WRONG] {
                 assert!(!line.contains(pw));
             }
@@ -2040,7 +2158,6 @@ mod tests {
                     ),
                 )
                 .await
-                .status()
             })
         };
         for n in 6..12u8 {
@@ -2049,7 +2166,9 @@ mod tests {
                 send(&app, login_req(SECRET_FORM, Some(ip4(60 + n)))).await
             }));
         }
-        assert_eq!(change.await.unwrap(), StatusCode::OK);
+        let changed = change.await.unwrap();
+        assert_eq!(changed.status(), StatusCode::OK);
+        let renewed = cookie_of(&changed);
         for login in logins {
             let res = login.await.unwrap();
             match res.status() {
@@ -2064,22 +2183,152 @@ mod tests {
                 other => panic!("unexpected {other}"),
             }
         }
-        assert!(still_logged_in(&app, &mine).await);
+        assert!(!still_logged_in(&app, &mine).await);
+        assert!(still_logged_in(&app, &renewed).await);
         assert!(crate::cred::verify(NEW, &file_hash(&file)));
     }
 
     #[test]
-    fn end_others_keeps_one_session() {
+    fn end_all_ends_every_session() {
         let t0 = Instant::now();
         let mut s = Sessions::default();
         for id in ["a", "b", "c"] {
             s.create(id.into(), format!("tok-{id}"), t0);
         }
-        s.end_others("b");
-        assert!(s.is_valid("b", t0));
-        assert_eq!(s.check_token("b", Some("tok-b"), t0), TokenCheck::Ok);
-        assert!(!s.is_valid("a", t0) && !s.is_valid("c", t0));
-        assert_eq!(s.entries.len(), 1);
+        s.end_all();
+        for id in ["a", "b", "c"] {
+            assert!(!s.is_valid(id, t0));
+            assert_eq!(
+                s.check_token(id, Some(&format!("tok-{id}")), t0),
+                TokenCheck::NoSession
+            );
+        }
+        assert!(s.entries.is_empty());
+    }
+
+    /// R040-S4: a `pfarm passwd` while the console runs is in force at the next check, on the
+    /// login and on the Settings page, without a restart; every session ends; the old password
+    /// cannot undo it through the page. A file that cannot be read keeps the hash in force.
+    #[tokio::test]
+    async fn hash_file_written_by_passwd_is_in_force_at_the_next_check() {
+        let (app, _dir, file) = app_with_file();
+        let a = logged_in(&app).await;
+        let b = logged_in(&app).await;
+        let ta = token_of(&app, &a).await;
+        // `pfarm passwd` writes the file in place.
+        crate::cred::write_hash_file(&file, &crate::cred::hash(NEW).unwrap()).unwrap();
+        // Pages without a password check do not read the file: the sessions go on until then.
+        assert!(still_logged_in(&app, &b).await);
+        // The page with the old current password: the file is read first, every session ends,
+        // and this request (its session gone) goes to the login, with nothing changed.
+        let res = send(
+            &app,
+            change_req(
+                Some(&a),
+                &ta,
+                (SECRET_FORM, "a third test secret", "a third test secret"),
+                Some(ip4(50)),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers()[LOCATION], "/login");
+        assert!(!still_logged_in(&app, &a).await);
+        assert!(!still_logged_in(&app, &b).await);
+        assert!(crate::cred::verify(NEW, &file_hash(&file)));
+        // The waiting request was not a failed attempt.
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(
+                login_status(&app, "nope", ip4(50)).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(
+            login_status(&app, SECRET_FORM, ip4(51)).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            login_status(&app, NEW_FORM, ip4(51)).await,
+            StatusCode::SEE_OTHER
+        );
+        // A login reads the file too: a second passwd ends the session made above.
+        let c = logged_in_with(&app, NEW_FORM).await;
+        crate::cred::write_hash_file(&file, &secret_hash()).unwrap();
+        assert_eq!(
+            login_status(&app, NEW_FORM, ip4(52)).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(!still_logged_in(&app, &c).await);
+        // The page, from a session made with the reloaded password, checks against it.
+        let d = logged_in(&app).await;
+        let td = token_of(&app, &d).await;
+        let res = send(
+            &app,
+            change_req(Some(&d), &td, (NEW_FORM, NEW_FORM, NEW_FORM), Some(ip4(53))),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        // A file that is not a valid hash, or is gone: the hash in force stays, no session ends.
+        std::fs::write(&file, "not a hash\n").unwrap();
+        assert_eq!(
+            login_status(&app, SECRET_FORM, ip4(54)).await,
+            StatusCode::SEE_OTHER
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            login_status(&app, SECRET_FORM, ip4(54)).await,
+            StatusCode::SEE_OTHER
+        );
+        assert!(still_logged_in(&app, &d).await);
+    }
+
+    /// R040-S5: a change whose session ended while it waited for the gate does nothing.
+    #[tokio::test]
+    async fn change_from_a_session_ended_while_waiting_does_nothing() {
+        let (app, _dir, file) = app_with_file();
+        let a = logged_in(&app).await;
+        let ta = token_of(&app, &a).await;
+        let b = logged_in(&app).await;
+        let tb = token_of(&app, &b).await;
+        // Two changes at the same time: the first through the gate wins and ends every other
+        // session, so the second finds its session ended once it has the gate, and goes to the
+        // login without checking anything.
+        let (ra, rb) = tokio::join!(
+            send(
+                &app,
+                change_req(
+                    Some(&a),
+                    &ta,
+                    (SECRET_FORM, NEW_FORM, NEW_FORM),
+                    Some(ip4(55))
+                )
+            ),
+            send(
+                &app,
+                change_req(
+                    Some(&b),
+                    &tb,
+                    (SECRET_FORM, "a third test secret", "a third test secret"),
+                    Some(ip4(56))
+                )
+            ),
+        );
+        let ok: Vec<_> = [&ra, &rb]
+            .iter()
+            .map(|r| r.status() == StatusCode::OK)
+            .collect();
+        assert_eq!(ok.iter().filter(|o| **o).count(), 1, "exactly one change");
+        let (winner, loser, pw) = if ok[0] {
+            (&ra, &rb, NEW)
+        } else {
+            (&rb, &ra, "a third test secret")
+        };
+        assert_eq!(loser.status(), StatusCode::SEE_OTHER);
+        assert_eq!(loser.headers()[LOCATION], "/login");
+        assert!(loser.headers().get(SET_COOKIE).is_none());
+        assert!(crate::cred::verify(pw, &file_hash(&file)));
+        assert!(still_logged_in(&app, &cookie_of(winner)).await);
+        assert!(!still_logged_in(&app, &a).await && !still_logged_in(&app, &b).await);
     }
 
     #[test]

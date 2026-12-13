@@ -33,11 +33,49 @@ pub fn verify(pw: &str, phc: &str) -> bool {
         .is_ok()
 }
 
+/// Opens `path` for `write_hash_file`: created when absent (mode 0600), never truncated here.
+/// On unix the open does not follow a symbolic link at the last name (O_NOFOLLOW, so a link
+/// fails with ELOOP) and does not wait on a FIFO (O_NONBLOCK); after it the open file must be
+/// a regular file with one link (a hard link to another file is refused). Nothing is written
+/// before these checks.
+fn open_hash_file(path: &Path) -> Result<std::fs::File, String> {
+    let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(err)?;
+    let opened = file.metadata().map_err(err)?;
+    if !opened.is_file() {
+        return Err(format!(
+            "cannot write {}: it is not a regular file (remove it first)",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.nlink() != 1 {
+            return Err(format!(
+                "cannot write {}: it has {} names (hard links); remove it first",
+                path.display(),
+                opened.nlink()
+            ));
+        }
+    }
+    Ok(file)
+}
+
 /// Writes the hash (and nothing else) to `path`, mode 0600 on unix. `pfarm passwd` uses it:
 /// an existing file is written in place, so its owner stays (root running `pfarm passwd` on
 /// the `pfarm` user's file leaves it to `pfarm`). The file sits in a directory the console's
-/// user may write, so a name that is not a regular file (a symbolic link, a FIFO) is refused,
-/// and after the open the file is checked to be the one at `path` before it is truncated.
+/// user may write, so a name that is not a regular file (a symbolic link, a FIFO) or a file
+/// with another name too is refused (`open_hash_file`), and after the open the file is checked
+/// to be the one at `path` before it is truncated.
 pub fn write_hash_file(path: &Path, phc: &str) -> Result<(), String> {
     let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     let not_regular = || {
@@ -57,23 +95,15 @@ pub fn write_hash_file(path: &Path, phc: &str) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(err(e)),
     }
-    // No truncate at open: nothing is changed before the opened file has been checked.
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path).map_err(err)?;
-    let opened = file.metadata().map_err(err)?;
+    let mut file = open_hash_file(path)?;
     let named = std::fs::symlink_metadata(path).map_err(err)?;
-    if !opened.is_file() || !named.file_type().is_file() {
+    if !named.file_type().is_file() {
         return Err(not_regular());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().map_err(err)?;
         if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
             return Err(format!(
                 "cannot write {}: the file changed while it was opened",
@@ -324,6 +354,48 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
         // So is a directory.
         assert!(write_hash_file(dir.path(), "$argon2id$new").is_err());
+    }
+
+    /// The open itself (R040-S3), past the name check a race could get around: a link is not
+    /// followed, a FIFO does not block, a file with a second name is refused, and nothing is
+    /// truncated or written in any of these cases.
+    #[cfg(unix)]
+    #[test]
+    fn hash_file_open_refuses_link_fifo_and_hard_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "keep\n").unwrap();
+        let link = dir.path().join("link.hash");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let e = open_hash_file(&link).unwrap_err();
+        assert!(e.starts_with("cannot write "), "{e}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        // A dangling link is not followed to create its target either.
+        let dangling = dir.path().join("dangling.hash");
+        std::os::unix::fs::symlink(dir.path().join("made"), &dangling).unwrap();
+        assert!(open_hash_file(&dangling).is_err());
+        assert!(!dir.path().join("made").exists());
+        // A FIFO with no reader: refused at once, not waited on.
+        let fifo = dir.path().join("fifo.hash");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(open_hash_file(&fifo).is_err());
+        assert!(write_hash_file(&fifo, "$argon2id$new").is_err());
+        // A hard link: both names keep the old content.
+        let first = dir.path().join("first.hash");
+        let second = dir.path().join("second.hash");
+        std::fs::write(&first, "old\n").unwrap();
+        std::fs::hard_link(&first, &second).unwrap();
+        let e = write_hash_file(&second, "$argon2id$new").unwrap_err();
+        assert!(e.contains("hard links"), "{e}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "old\n");
+        // One name again: written.
+        std::fs::remove_file(&first).unwrap();
+        write_hash_file(&second, "$argon2id$new").unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "$argon2id$new\n");
     }
 
     #[test]

@@ -28,6 +28,10 @@ time = "0.3.55"
 toml = "1.2.3"
 x509-parser = "0.18.1"
 
+# O_NOFOLLOW and O_NONBLOCK for `pfarm passwd` (cred.rs); already in Cargo.lock (pfarm-helper).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [dev-dependencies]
 pfarm-classify = { path = "../pfarm-classify", features = ["fixtures"] }
 tempfile = "3.27.0"
