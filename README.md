@@ -1,6 +1,6 @@
 # pfArm
 
-[![ci](https://github.com/kartikgajjar/pfArm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kartikgajjar/pfArm/actions/workflows/ci.yml)
+[![ci](https://github.com/kartikgajjar/pfARM/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kartikgajjar/pfARM/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 pfArm is an open-source, pfSense-type firewall and router system for ARM boards, written in Rust.
@@ -24,20 +24,20 @@ before you install or change it.
 
 ## Get it
 
-Releases are on the [releases page](https://github.com/kartikgajjar/pfArm/releases). From the release after
+Releases are on the [releases page](https://github.com/kartikgajjar/pfARM/releases). From the release after
 v0.2.0 on, each one carries a static `aarch64-unknown-linux-musl` build of `pfarm` and `pfarm-helper`, SHA-256
 sums, an SBOM and a build provenance attestation:
 
 ```sh
 sha256sum -c SHA256SUMS
-gh attestation verify pfarm-<version>-aarch64-unknown-linux-musl.tar.gz -R kartikgajjar/pfArm
+gh attestation verify pfarm-<version>-aarch64-unknown-linux-musl.tar.gz -R kartikgajjar/pfARM
 ```
 
 ### Install or update on a Debian arm64 router
 
 ```sh
-curl -LO https://github.com/kartikgajjar/pfArm/releases/download/v<version>/pfarm_<version>_arm64.deb
-curl -LO https://github.com/kartikgajjar/pfArm/releases/download/v<version>/SHA256SUMS
+curl -LO https://github.com/kartikgajjar/pfARM/releases/download/v<version>/pfarm_<version>_arm64.deb
+curl -LO https://github.com/kartikgajjar/pfARM/releases/download/v<version>/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 sudo apt install ./pfarm_<version>_arm64.deb
 ```
@@ -93,7 +93,7 @@ python packaging/cross-build.py    # static arm64 binaries; needs cargo-zigbuild
 
 Use cases, test reports from your board, bug reports, ideas and pull requests are all welcome, with or without
 code: start with [CONTRIBUTING](.github/CONTRIBUTING.md) and the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
-The [issues](https://github.com/kartikgajjar/pfArm/issues) are the backlog; the ones labelled `accepted` are the
+The [issues](https://github.com/kartikgajjar/pfARM/issues) are the backlog; the ones labelled `accepted` are the
 plan. Report vulnerabilities privately: [SECURITY](.github/SECURITY.md).
 
 ## How this repo is built

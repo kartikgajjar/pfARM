@@ -36,7 +36,7 @@ it before proposing something large.
 You need Rust (the version in [`.github/rust-version`](rust-version)) and Python 3.11 or newer for the tools.
 
 ```sh
-git clone https://github.com/kartikgajjar/pfArm
+git clone https://github.com/kartikgajjar/pfARM
 python tools/githooks/setup.py     # once per clone: the privacy and secret scan before each commit
 python tools/dev.py check          # format, clippy, tests: the same commands the ci check runs
 ```

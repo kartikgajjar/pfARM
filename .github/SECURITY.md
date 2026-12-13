@@ -6,7 +6,7 @@ pfArm is pre-alpha and comes with ABSOLUTELY NO WARRANTY.
 ## Reporting a vulnerability
 
 Report privately through GitHub: **Security** tab, then **Report a vulnerability**
-(<https://github.com/kartikgajjar/pfArm/security/advisories/new>). Do not open a public issue, and do not include
+(<https://github.com/kartikgajjar/pfARM/security/advisories/new>). Do not open a public issue, and do not include
 details of your own network (use placeholder addresses).
 
 Please include the version (`pfarm --version`), what an attacker can do, and the steps or a proof of concept.
@@ -32,7 +32,7 @@ Release assets carry SHA-256 sums, an SBOM and a build provenance attestation:
 
 ```sh
 sha256sum -c SHA256SUMS
-gh attestation verify pfarm-<version>-aarch64-unknown-linux-musl.tar.gz -R kartikgajjar/pfArm
+gh attestation verify pfarm-<version>-aarch64-unknown-linux-musl.tar.gz -R kartikgajjar/pfARM
 ```
 
 The threat model is in [docs/security/THREAT-MODEL.md](../docs/security/THREAT-MODEL.md).
