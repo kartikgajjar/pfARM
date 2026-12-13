@@ -732,7 +732,7 @@
     {
       "id": "R030-1",
       "title": "Packaging: systemd units, install and uninstall scripts, default config (#5)",
-      "status": "built",
+      "status": "in work",
       "created": "2026-12-12",
       "rows": [
         {
@@ -750,6 +750,19 @@
           ],
           "human_look": false,
           "brief": "docs/briefs/R030-1-R1.md"
+        },
+        {
+          "id": "R2",
+          "title": "Version 0.4.0",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "The workspace version in Cargo.toml is 0.4.0 and Cargo.lock names 0.4.0 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper); no dependency version changes in Cargo.lock.",
+            "No other file changes: the diff of the packet is Cargo.toml and Cargo.lock only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all), including the existing test that the footer and --version carry the crate version."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R030-1-R2.md"
         }
       ]
     }
