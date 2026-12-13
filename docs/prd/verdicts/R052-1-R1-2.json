@@ -1,0 +1,92 @@
+{
+  "item": "R052-1",
+  "row": "R1",
+  "run": "2",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "b339c12b7acc4a87198cbee0655e43cad9201101633a1437d93db912ee1185d5",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "7af312b02077f6cabf630f5535ff5bbed2d36d5a",
+    "Cargo.toml": "9a5e38c6148dd020c345828a186f6805445fdd1f",
+    "crates/pfarm/src/daily.rs": "0f89f80cbc70d9ed9972da7ff489ff183a0c3f22",
+    "crates/pfarm/src/traffic.rs": "f835e3609dc5159bde4f39d4ffd8c82cdbf0f8bc",
+    "crates/pfarm/src/trends.rs": "c9fa8a274c51df9dfd7f7d30e0fcba8e85c0cd87",
+    "crates/pfarm/static/style.css": "1df19fdd3228968573655a73d905c141987349e7",
+    "crates/pfarm/templates/trends.html": "6bb32a11c6a0e5c647f47c2e6c7a2ec61573c567"
+  },
+  "head": "a91b12c14b4820a14ef5960e0277b4218ec913d7",
+  "checked": [
+    {
+      "bar": "Legend in every chart names Download and Upload as SVG <text> next to a style sample (solid/dashed line on 24-hour, left bar/right bar on 30-day); <title> stays",
+      "result": "met",
+      "evidence": "templates/trends.html chart macro: line.key-down + 'Download', line.key-up (dashed in style.css:24) + 'Upload'; days macro: rect.key-down + 'Download, left bar', rect.key-up + 'Upload, right bar'; <title> kept. Tests every_24_hour_chart_has_a_legend_and_axis_labels and every_30_day_chart_has_a_legend_and_axis_labels run both the overview and the ?device= view."
+    },
+    {
+      "bar": "Vertical (0 and top value with unit) and horizontal (first/middle/last HH:MM UTC or date) axis labels as <text> in viewBox margins, no label covering data",
+      "result": "not met",
+      "evidence": "The last horizontal label does not fit inside the viewBox. VIEW_W = LEFT+WIDTH+RIGHT = 842 with RIGHT = 10 (trends.rs consts). The last 24-hour label is centred (text.xl text-anchor: middle, style.css:29) at x = LEFT+WIDTH = 832. The last 30-day label is centred at LEFT+29.5*DAY_SLOT = 820 (trends.rs:576, DAY_SLOT = 24). At 14 units, '10:51 UTC' is about 67 units wide and '2026-12-11' about 71, so they end near 866 and 856. At 20 units on the small charts they end near 880 and 873. Inline SVG clips overflow by default, so the end of the last time or date is cut off on every drawn chart. labels_sit_in_the_margins_and_small_ones_are_readable checks only the y of the x labels, not their x extent. The vertical labels (yl '0', max_text, caption with 'per 10 minutes'/'per day') are in the left and top margins."
+    },
+    {
+      "bar": "Small chart labels sized in viewBox units, at least 11 px at 30rem, with the arithmetic shown",
+      "result": "met",
+      "evidence": "trends.rs SMALL_LABEL = 20 with the comment 480/842 -> 11.4 px; const assert SMALL_LABEL*SMALL_MAX_PX/VIEW_W >= 11.0 in labels_sit_in_the_margins_and_small_ones_are_readable; style.css:30-31 'svg.chart.small text { font-size: 20px; }' with a comment; the test now uses include_str! (the run-1 blocker is fixed)."
+    },
+    {
+      "bar": "'Solid line... Scale...' and 'Left bar... Scale...' sentences gone; totals and peak line stays",
+      "result": "met",
+      "evidence": "Both <p class=\"note\"> lines are removed from trends.html; the scale field is removed; tests assert !contains 'Solid line', 'Dashed line', 'Scale:', 'Left bar of each day' and keep the 'Peak 10-minute bucket', '24-hour total:', '30-day total:' and 'Busiest day:' assertions."
+    },
+    {
+      "bar": "Top 3 under each chart, with amounts, ordered by total with a fixed tie-break, four kinds",
+      "result": "met",
+      "evidence": "ranked_devices (total desc, then IP), month top sort trends.rs:697-701 (total desc, then IP), busiest_days (earlier day on a tie), website_top via domain_totals (made pub(crate), not duplicated). WAN entries link to /trends?device=. Tests: the_24_hour_wan_top_3_lists_the_three_busiest_devices, the_24_hour_device_top_3_lists_the_three_busiest_websites (overview and one-device view), the_30_day_wan_top_3_lists_devices_and_the_other_line, the_30_day_device_top_3_lists_the_busiest_days_with_ties_by_date."
+    },
+    {
+      "bar": "'other' never takes a place; one line when it would rank in the top 3; no padding; with none it says there is no traffic yet",
+      "result": "met",
+      "evidence": "device_top takes entries from real devices only (history.rs:182 totals_by puts other under key None, split off in ranked_devices; Day.other is kept apart from Day.devices in daily.rs add_line). other_line appears when fewer than 3 devices have total >= other. Tests other_never_takes_a_place_but_gets_a_line_when_it_would_rank (both cases), fewer_than_three_entries_are_not_padded_and_none_says_so, a_30_day_top_3_without_devices_says_there_is_no_traffic_yet."
+    },
+    {
+      "bar": "Computed on request from held data; no new timer, file I/O, store, crate or JS; assert_plain_svg_page passes",
+      "result": "met",
+      "evidence": "Uses only stats.devices.totals, domain_totals and the already-read Daily days; Day.other is filled in the existing parse. Cargo.lock changes only the three workspace versions. New tests call assert_plain_svg_page on the 24-hour and 30-day pages in both views. There is no style=, script or href inside an svg in the template."
+    },
+    {
+      "bar": "Tests cover legend and axis labels per chart kind, the four top 3 lists, fewer and none, the other line, an escaped < > name",
+      "result": "met",
+      "evidence": "Tests named above plus a_device_name_with_markup_is_escaped_in_a_top_3_entry (&#60;i&#62;a&#60;/i&#62;... and !contains('<i>'))."
+    },
+    {
+      "bar": "Version 0.6.0 in Cargo.toml; Cargo.lock 0.6.0 for the three workspace crates only; diff limited to crates/, Cargo.toml, Cargo.lock",
+      "result": "met",
+      "evidence": "The diff changes the Cargo.toml [workspace.package] version to 0.6.0 and only the pfarm, pfarm-classify and pfarm-helper versions in Cargo.lock. The other product files are under crates/pfarm. docs/prd/verdicts/R052-1-R1-1.json is the run-1 verdict record written by the launcher, not author work."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, cargo test --all)",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0, cargo clippy --all-targets -- -D warnings exit 0, cargo test --all exit 0; linux_proof.py exit 0 (239 passed, 4 Linux test binaries, 0 failed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The last x-axis label of every chart runs past the right edge of the viewBox and is clipped. RIGHT is only 10 units (VIEW_W 842), and the last label is text-anchor middle at x 832 (24 hours) or 820 (30 days). '10:51 UTC' or '2026-12-11' needs about 34-36 units of half-width at 14 units and about 48-54 at 20 units (small charts). Fix: give the first and last labels text-anchor start and end (e.g. a class xl-first and xl-last), or widen RIGHT to fit half the widest label at SMALL_LABEL. Add a test like a_large_top_value_does_not_run_into_the_legend that checks label x plus half width (CHAR_EM) against VIEW_W."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "When only 'other' traffic exists, an empty device top 3 says 'No single device has traffic yet.' rather than the Bar's 'there is no traffic yet'. This is defensible because the other line follows, but it differs from the Bar wording."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The 24-hour device charts are now ordered by total, then IP (ranked_devices), instead of the unstable order of totals_by for ties. This is a small, deliberate change of order for tied devices."
+    }
+  ],
+  "evidence": ".factory/evidence/R052-1-R1-2",
+  "time": "2026-12-13T14:12:04-08:00",
+  "cause": "brief-gap"
+}
