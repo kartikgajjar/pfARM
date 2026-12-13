@@ -5,10 +5,16 @@
 # package: "install" (a first install), "install OLD" (an install after a remove without
 # purge), "upgrade OLD", "abort-upgrade NEW". Anything else does nothing and succeeds.
 #
-# An install (with or without OLD) is refused, before anything is changed, while files of a
-# hand-made install (packaging/install.sh) are present: units in /etc/systemd/system win over
-# the packaged ones, so a mixed install would keep running the old binaries. An upgrade of the
+# An install (with or without OLD) is refused, before anything is changed, while a hand-made
+# install (packaging/install.sh) is present: a binary in /usr/local/bin, or a pfarm unit or a
+# file in a pfarm drop-in folder in /etc/systemd/system that names /usr/local/bin/pfarm. Units
+# there win over the packaged ones, so a mixed install would keep running the old binaries. A
+# drop-in or a mask that does not name the old binaries is not counted. An upgrade of the
 # package is never refused.
+#
+# An install that goes on leaves the marker /var/lib/pfarm-enable: postinst configure then
+# enables both units (also after a remove without purge, where it is given an OLD version) and
+# removes the marker; postrm abort-install and purge remove it too.
 set -eu
 unset CDPATH
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -19,17 +25,28 @@ umask 022
 # Always empty here, never read from the environment. The tests set it in a copy of this file
 # to run it in a staging folder.
 ROOT=
+MARK=$ROOT/var/lib/pfarm-enable
 
-# hand_made: prints the first file of a hand-made install found and succeeds; fails when
+# hand_made: prints the first trace of a hand-made install found and succeeds; fails when
 # there is none.
 hand_made() {
-    for f in "$ROOT/etc/systemd/system/pfarm.service" \
-        "$ROOT/etc/systemd/system/pfarm-helper.service" \
-        "$ROOT/etc/systemd/system/pfarm.service.d" \
-        "$ROOT/etc/systemd/system/pfarm-helper.service.d" \
-        "$ROOT/usr/local/bin/pfarm" \
-        "$ROOT/usr/local/bin/pfarm-helper"; do
+    for f in "$ROOT/usr/local/bin/pfarm" "$ROOT/usr/local/bin/pfarm-helper"; do
         if [ -e "$f" ] || [ -L "$f" ]; then
+            printf '%s\n' "${f#"$ROOT"}"
+            return 0
+        fi
+    done
+    # A regular file (a mask is a link to /dev/null) that names the old binaries.
+    for f in "$ROOT/etc/systemd/system/pfarm.service" \
+        "$ROOT/etc/systemd/system/pfarm-helper.service"; do
+        if [ -f "$f" ] && [ ! -L "$f" ] && grep -qsF /usr/local/bin/pfarm -- "$f"; then
+            printf '%s\n' "${f#"$ROOT"}"
+            return 0
+        fi
+    done
+    for f in "$ROOT/etc/systemd/system/pfarm.service.d" \
+        "$ROOT/etc/systemd/system/pfarm-helper.service.d"; do
+        if [ -d "$f" ] && grep -rqsF /usr/local/bin/pfarm -- "$f"; then
             printf '%s\n' "${f#"$ROOT"}"
             return 0
         fi
@@ -43,6 +60,13 @@ case ${1-} in
             printf 'pfarm preinst: a hand-made install of pfArm is present (%s). Remove it first with uninstall.sh from the packaging folder of the version you installed (without --purge, so /etc/pfarm and /var/lib/pfarm stay), then install the package again.\n' "$TRACE" >&2
             exit 1
         fi
+        # A plain new file: whatever is at the name (a link too) is removed first, and
+        # set -C refuses anything that appears there in between.
+        rm -f -- "$MARK"
+        (
+            set -C
+            : >"$MARK"
+        )
         ;;
     *) ;;
 esac

@@ -1,5 +1,7 @@
 # pfArm console: the read-only web console, user and group pfarm, no capability.
-# Installed by packaging/install.sh as /etc/systemd/system/pfarm.service.
+# Installed by packaging/install.sh in /etc/systemd/system, with the binaries in /usr/local/bin,
+# or by the Debian package in /usr/lib/systemd/system, with the binaries in /usr/bin (the
+# package's copy differs from this file only in the ExecStart path).
 # pfArm comes with ABSOLUTELY NO WARRANTY.
 
 [Unit]

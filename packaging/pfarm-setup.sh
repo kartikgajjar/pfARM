@@ -7,7 +7,10 @@
 # It defines functions only. The caller runs with set -eu, PATH=/usr/sbin:/usr/bin:/sbin:/bin,
 # LC_ALL=C and umask 022, and sets these before it calls a function:
 #   PROG     the name in messages (install.sh, pfarm postinst)
-#   AGAIN    what to do again once a problem is fixed ("run install.sh again")
+#   AGAIN    what to do once a problem that stopped the setup is fixed ("run install.sh again";
+#            the package: "run sudo dpkg --configure pfarm")
+#   RERUN    what runs the setup again after it succeeded (install.sh: the same as AGAIN; the
+#            package: a reinstall)
 #   ROOT     empty on the real system. Otherwise a staging folder (install.sh --root, the
 #            tests): everything is written under it, no user, group or systemctl command runs
 #            (each is printed as "skip: ..."), and every owner is printed as
@@ -40,12 +43,12 @@ run() {
 # own USER:GROUP MODE PATH [FINAL]: sets the mode, and the owner (printed with ROOT). FINAL
 # is the path a staged file is then renamed to; the printed line names it.
 own() {
-    chmod "$2" "$3"
+    chmod -- "$2" "$3"
     if [ -n "$ROOT" ]; then
         OWN_SHOWN=${4:-$3}
         printf 'owner %s %s %s\n' "$1" "$2" "${OWN_SHOWN#"$ROOT"}"
     else
-        chown "$1" "$3"
+        chown -- "$1" "$3"
     fi
 }
 
@@ -55,7 +58,7 @@ own() {
 put() {
     rm -f -- "$2.pfarm-new"
     cp -- "$1" "$2.pfarm-new"
-    chmod "$4" "$2.pfarm-new"
+    chmod -- "$4" "$2.pfarm-new"
     mv -f -- "$2.pfarm-new" "$2"
     own "$3" "$4" "$2"
 }
@@ -188,7 +191,7 @@ pfarm_hash() {
     fi
     rmdir -- "$STAGE"
     if [ "$OLD_IN_CONFIG" = yes ]; then
-        printf 'note: /etc/pfarm/pfarm.toml sets hash_file to /etc/pfarm/admin.hash, the old place, so pfarm.service is left stopped: remove that line, then %s (it moves the hash file to /var/lib/pfarm/admin.hash)\n' "$AGAIN"
+        printf 'note: /etc/pfarm/pfarm.toml sets hash_file to /etc/pfarm/admin.hash, the old place, so pfarm.service is left stopped: remove that line, then %s (it moves the hash file to /var/lib/pfarm/admin.hash)\n' "$RERUN"
     elif [ -e "$OLD_HASH" ]; then
         printf 'note: /etc/pfarm/admin.hash is not used any more (the hash is in /var/lib/pfarm/admin.hash); remove it\n'
     fi

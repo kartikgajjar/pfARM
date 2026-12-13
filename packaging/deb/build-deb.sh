@@ -87,7 +87,8 @@ cp -- "$BIN_DIR/pfarm-helper" "$PKG/usr/bin/pfarm-helper"
 for u in pfarm.service pfarm-helper.service; do
     sed -e 's#/usr/local/bin/pfarm#/usr/bin/pfarm#g' "$PACKAGING/systemd/$u" \
         >"$PKG/usr/lib/systemd/system/$u"
-    if grep -q /usr/local/bin "$PKG/usr/lib/systemd/system/$u"; then
+    # The comments name both routes; no directive may name /usr/local/bin.
+    if grep -v '^ *#' "$PKG/usr/lib/systemd/system/$u" | grep -q /usr/local/bin; then
         die "$u still names /usr/local/bin"
     fi
 done

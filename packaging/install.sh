@@ -40,6 +40,19 @@ valid_if_name() {
     [ "${#1}" -le 15 ]
 }
 
+# package_installed PREFIX: true when the Debian package pfarm is installed under PREFIX (empty:
+# the real system): its unit in /usr/lib/systemd/system is there, or dpkg-query (when present)
+# reports the package in any state but not-installed and config-files.
+package_installed() {
+    [ ! -e "$1/usr/lib/systemd/system/pfarm.service" ] || return 0
+    command -v dpkg-query >/dev/null 2>&1 || return 1
+    PKG_STATUS=$(dpkg-query -W -f='${Status}' pfarm 2>/dev/null) || return 1
+    case $PKG_STATUS in
+        '' | *' not-installed' | *' config-files') return 1 ;;
+    esac
+    return 0
+}
+
 # all_slashes PATH: true for /, //, ///...
 all_slashes() {
     case $1 in
@@ -58,6 +71,7 @@ if [ ! -f "$SETUP" ]; then
 fi
 PROG=install.sh
 AGAIN='run install.sh again'
+RERUN=$AGAIN
 SYSTEMD=yes
 . "$SETUP"
 BIN_DIR=$HERE
@@ -101,6 +115,9 @@ if [ "$ROOT_GIVEN" = yes ]; then
     ! all_slashes "$ROOT" || die "--root resolves to /, the real system: run without --root, as root"
 elif [ "$(id -u)" -ne 0 ]; then
     die "run as root (or with --root DIR to stage the files)"
+elif package_installed ''; then
+    # Two installs of the same units would fight: the package's is updated with apt.
+    die "the Debian package pfarm is installed: update it with apt (packaging/README.md), or remove it (sudo apt remove pfarm) before you use install.sh"
 fi
 
 for f in "$BIN_DIR/pfarm" "$BIN_DIR/pfarm-helper" "$HERE/systemd/pfarm.service" \

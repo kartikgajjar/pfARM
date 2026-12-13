@@ -7,8 +7,9 @@
 # essential) are skipped when missing.
 # remove: /etc/pfarm (config) and /var/lib/pfarm (password hash, certificate, key, history)
 # stay. purge: they are removed, with the staging directory an interrupted setup may have
-# left and the user and group pfarm when they are system accounts (the check uninstall.sh
-# has). Anything else does nothing and succeeds.
+# left, the enable marker preinst leaves, and the user and group pfarm when they are system
+# accounts (the check uninstall.sh has); rm does not cross into another filesystem.
+# abort-install: the enable marker is removed. Anything else does nothing and succeeds.
 set -eu
 unset CDPATH
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -19,6 +20,7 @@ umask 022
 # Always empty here, never read from the environment. The tests set it in a copy of this file
 # to run it in a staging folder.
 ROOT=
+MARK=$ROOT/var/lib/pfarm-enable
 
 # sysd ARGS...: systemctl ARGS when systemd runs; with ROOT it is printed instead.
 sysd() {
@@ -83,9 +85,14 @@ case ${1-} in
         sysd daemon-reload || true
         ;;
     purge)
-        rm -rf -- "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm" "$ROOT/var/lib/pfarm-install"
+        # --one-file-system: a mount inside these folders is not followed.
+        rm -rf --one-file-system -- "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm" \
+            "$ROOT/var/lib/pfarm-install"
+        rm -f -- "$MARK"
         remove_accounts
         ;;
+    # The install did not finish: the enable marker preinst left goes.
+    abort-install) rm -f -- "$MARK" ;;
     *) ;;
 esac
 exit 0

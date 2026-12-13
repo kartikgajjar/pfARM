@@ -593,6 +593,21 @@ fn both_routes_use_the_one_shared_setup() {
             assert!(!code(text).contains(word), "{name} has its own {word}");
         }
     }
+    // chmod and chown end their options with --, so no path is taken for an option.
+    let own = shell_function(&setup, "own");
+    assert!(own.contains("    chmod -- \"$2\" \"$3\"\n"), "{own}");
+    assert!(own.contains("        chown -- \"$1\" \"$3\"\n"), "{own}");
+    for word in ["chmod", "chown"] {
+        for (at, _) in code(&setup).match_indices(&format!("{word} ")) {
+            assert!(
+                code(&setup)[at..].starts_with(&format!("{word} -- ")),
+                "pfarm-setup.sh: {word} without --"
+            );
+        }
+    }
+    // A failure in the package's setup names the command that runs it again.
+    assert!(postinst.contains("\nAGAIN='run sudo dpkg --configure pfarm'\n"));
+    assert!(install.contains("\nRERUN=$AGAIN\n"));
     // Sourced, never run: no #! line, and no command outside a function.
     assert!(!setup.starts_with("#!"));
     let mut depth = 0;
@@ -724,9 +739,64 @@ fn readme_gives_the_package_route_first() {
         assert!(p.contains(text), "packaging/README.md: {text}");
     }
     let not_tested = &p[p.find("## Not tested").unwrap()..];
-    for text in ["real dpkg", "as root", "arm64", "systemd"] {
+    for text in [
+        "real dpkg",
+        "as root",
+        "arm64",
+        "systemd",
+        "PFARM_REQUIRE_DPKG_DEB=1",
+        "GITHUB_ACTIONS=true",
+    ] {
         assert!(not_tested.contains(text), "Not tested: {text}");
     }
+    // The advice to move the capture drop-in away before an install is gone: it no longer
+    // stops the install.
+    assert!(!p.contains("move the file and the folder away"));
+    assert!(p.contains("sudo dpkg --configure pfarm"));
+    // Only the Rust tests read the variables that make the dpkg-deb tests required.
+    for name in [
+        "install.sh",
+        "uninstall.sh",
+        "pfarm-setup.sh",
+        "deb/build-deb.sh",
+        "deb/preinst",
+        "deb/postinst",
+        "deb/prerm",
+        "deb/postrm",
+    ] {
+        let text = read(name);
+        assert!(
+            !text.contains("PFARM_REQUIRE_DPKG_DEB") && !text.contains("GITHUB_ACTIONS"),
+            "{name}"
+        );
+    }
+}
+
+/// The unit comments are true for both routes, and name no old binary path the package's
+/// sed would change.
+#[test]
+fn unit_comments_name_both_routes() {
+    for u in ["pfarm.service", "pfarm-helper.service"] {
+        let text = read(&format!("systemd/{u}"));
+        let comments: String = text
+            .lines()
+            .filter(|l| l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        for want in [
+            "/etc/systemd/system",
+            "/usr/lib/systemd/system",
+            "/usr/bin",
+            "Debian package",
+            "install.sh",
+        ] {
+            assert!(comments.contains(want), "{u}: {want}");
+        }
+        assert!(!comments.contains("/usr/local/bin/pfarm"), "{u}");
+    }
+    let helper = read("systemd/pfarm-helper.service");
+    assert!(helper.contains("install.sh --capture-if"));
+    assert!(helper.contains("by hand (packaging/README.md)"));
 }
 
 #[cfg(unix)]
@@ -1477,6 +1547,96 @@ mod unix {
         );
     }
 
+    /// install.sh on the real system stops while the Debian package is installed: its unit is
+    /// there, or dpkg-query (when present) reports the package. With --root it goes on.
+    #[test]
+    fn install_sh_refuses_while_the_package_is_installed() {
+        let script = read("install.sh");
+        let f = shell_function(&script, "package_installed");
+        // Runs package_installed PREFIX with a PATH that holds only FAKE (a dpkg-query that
+        // prints STATUS and exits with CODE) or nothing at all.
+        let check = |prefix: &Path, fake: Option<(&str, i32)>| -> bool {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            if let Some((status, code)) = fake {
+                let q = bin.join("dpkg-query");
+                std::fs::write(
+                    &q,
+                    format!(
+                        "#!/bin/sh\n[ \"$1 $2 $3\" = '-W -f=${{Status}} pfarm' ] || exit 9\nprintf '%s' '{status}'\nexit {code}\n"
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&q, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{f}package_installed \"$1\""))
+                .arg("sh")
+                .arg(prefix)
+                .env("PATH", &bin)
+                .output()
+                .unwrap();
+            assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+            match out.status.code() {
+                Some(0) => true,
+                Some(1) => false,
+                c => panic!("package_installed: exit {c:?}"),
+            }
+        };
+        let empty = tempfile::tempdir().unwrap();
+        let with_unit = tempfile::tempdir().unwrap();
+        let unit = with_unit
+            .path()
+            .join("usr/lib/systemd/system/pfarm.service");
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        std::fs::write(&unit, "[Unit]\n").unwrap();
+        // The unit file alone is enough, with or without dpkg-query.
+        assert!(check(with_unit.path(), None));
+        assert!(check(
+            with_unit.path(),
+            Some(("unknown ok not-installed", 1))
+        ));
+        // No unit and no dpkg-query: not installed.
+        assert!(!check(empty.path(), None));
+        // dpkg-query's view of the package.
+        for (status, code, installed) in [
+            ("install ok installed", 0, true),
+            ("install ok unpacked", 0, true),
+            ("install ok half-configured", 0, true),
+            ("deinstall ok config-files", 0, false),
+            ("unknown ok not-installed", 0, false),
+            ("", 1, false),
+            ("install ok installed", 1, false),
+        ] {
+            assert_eq!(
+                check(empty.path(), Some((status, code))),
+                installed,
+                "{status:?} {code}"
+            );
+        }
+        // The check runs on the real system only, after the root check and before the setup.
+        in_order(
+            &code(&script),
+            &[
+                "elif [ \"$(id -u)\" -ne 0 ]; then\n",
+                "elif package_installed ''; then\n",
+                "    die \"the Debian package pfarm is installed: update it with apt",
+                "\nfi\n",
+                "\npfarm_account\n",
+            ],
+        );
+        assert_eq!(script.matches("package_installed ").count(), 2);
+        // With --root a staged package unit changes nothing.
+        let s = stage();
+        let staged = s.root.join("usr/lib/systemd/system/pfarm.service");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, "[Unit]\n").unwrap();
+        let out = install(&s, &[]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+
     #[test]
     fn stale_temporary_names_are_replaced_not_written_through() {
         let s = stage();
@@ -1955,23 +2115,138 @@ mod unix {
         assert!(!o.contains("install.sh"), "{o}");
         assert_eq!(std::fs::read_to_string(p.root.join(OLD)).unwrap(), PHC);
 
-        // No systemd (a chroot or a container): the same setup, no systemctl at all.
+        // No systemd (a chroot or a container): the same setup; the units are enabled
+        // (systemctl enable works offline), nothing is reloaded, started or stopped.
         let p = pkg_root(false);
         let o = maint_ok("postinst", &p.root, &["configure", ""]);
-        assert!(!o.contains("skip: systemctl"), "{o}");
-        assert!(
-            o.contains("systemd is not running: the units are not reloaded, enabled or started\n")
+        let systemctl: Vec<&str> = o
+            .lines()
+            .filter(|l| l.starts_with("skip: systemctl"))
+            .collect();
+        assert_eq!(
+            systemctl,
+            ["skip: systemctl enable pfarm-helper.service pfarm.service"],
+            "{o}"
         );
+        assert!(o.contains("systemd is not running: the units are not reloaded or started\n"));
         assert!(o.contains("owner pfarm:pfarm 0600 /var/lib/pfarm/admin.hash\n"));
         assert_eq!(mode(&p.root.join(NEW)), 0o600);
+        // An update without systemd: no enable either.
+        let o = maint_ok("postinst", &p.root, &["configure", "0.4.0"]);
+        assert!(!o.contains("skip: systemctl"), "{o}");
 
-        // abort-remove: prerm remove had stopped and disabled the units; they are set up,
-        // enabled and started again.
+        // abort-remove (prerm remove failed): set up and restarted as on an update, never
+        // enabled, so a unit the administrator disabled stays disabled.
         let p = pkg_root(true);
         maint_ok("postinst", &p.root, &["configure", ""]);
         let o = maint_ok("postinst", &p.root, &["abort-remove"]);
-        assert!(o.contains("skip: systemctl enable pfarm-helper.service pfarm.service\n"));
+        assert!(!o.contains("systemctl enable"), "{o}");
         assert!(o.contains("skip: systemctl restart pfarm-helper.service\n"));
+    }
+
+    /// preinst install leaves the enable marker; postinst configure enables the units when the
+    /// marker is there (an install after a remove without purge) and removes it.
+    const MARK: &str = "var/lib/pfarm-enable";
+
+    #[test]
+    fn units_are_enabled_again_on_an_install_after_a_remove() {
+        let p = pkg_root(true);
+        let mark = p.root.join(MARK);
+        // A first install: the marker is made, used and removed.
+        assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
+        let m = std::fs::symlink_metadata(&mark).unwrap();
+        assert!(m.file_type().is_file() && m.len() == 0);
+        assert_eq!(m.permissions().mode() & 0o7777, 0o644);
+        let o = maint_ok("postinst", &p.root, &["configure", ""]);
+        assert!(o.contains("skip: systemctl enable pfarm-helper.service pfarm.service\n"));
+        assert!(!mark.exists() && std::fs::symlink_metadata(&mark).is_err());
+
+        // An upgrade makes no marker and enables nothing.
+        assert_eq!(maint_ok("preinst", &p.root, &["upgrade", "0.4.0"]), "");
+        assert!(std::fs::symlink_metadata(&mark).is_err());
+        let o = maint_ok("postinst", &p.root, &["configure", "0.4.0"]);
+        assert!(!o.contains("systemctl enable"), "{o}");
+
+        // Remove (without purge), then install again: dpkg passes the old version, and the
+        // marker makes postinst enable the units prerm remove had disabled.
+        maint_ok("prerm", &p.root, &["remove"]);
+        maint_ok("postrm", &p.root, &["remove"]);
+        assert_eq!(maint_ok("preinst", &p.root, &["install", "0.4.0"]), "");
+        assert!(mark.is_file());
+        let o = maint_ok("postinst", &p.root, &["configure", "0.4.0"]);
+        assert!(o.contains("skip: systemctl enable pfarm-helper.service pfarm.service\n"));
+        assert!(std::fs::symlink_metadata(&mark).is_err());
+
+        // The same without systemd: still enabled.
+        let q = pkg_root(false);
+        maint_ok("preinst", &q.root, &["install", "0.4.0"]);
+        let o = maint_ok("postinst", &q.root, &["configure", "0.4.0"]);
+        assert!(o.contains("skip: systemctl enable pfarm-helper.service pfarm.service\n"));
+        assert!(std::fs::symlink_metadata(q.root.join(MARK)).is_err());
+    }
+
+    #[test]
+    fn the_enable_marker_is_a_new_plain_file_and_goes_on_abort_or_purge() {
+        // A link at the marker's name is replaced, never written through.
+        let p = pkg_root(true);
+        let mark = p.root.join(MARK);
+        let target = p._dir.path().join("target");
+        std::fs::write(&target, "untouched\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &mark).unwrap();
+        assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
+        let m = std::fs::symlink_metadata(&mark).unwrap();
+        assert!(m.file_type().is_file() && m.len() == 0);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+        assert_eq!(mode(&target), 0o600);
+
+        // postrm abort-install (the install failed) removes it, also when it is a link.
+        assert_eq!(maint_ok("postrm", &p.root, &["abort-install"]), "");
+        assert!(std::fs::symlink_metadata(&mark).is_err());
+        std::os::unix::fs::symlink(&target, &mark).unwrap();
+        assert_eq!(maint_ok("postrm", &p.root, &["abort-install", "0.4.0"]), "");
+        assert!(std::fs::symlink_metadata(&mark).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+
+        // postrm purge removes it too.
+        std::fs::write(&mark, "").unwrap();
+        maint_ok("postrm", &p.root, &["purge"]);
+        assert!(std::fs::symlink_metadata(&mark).is_err());
+
+        // A refused install makes no marker.
+        let q = pkg_root(true);
+        std::fs::create_dir_all(q.root.join("usr/local/bin")).unwrap();
+        std::fs::write(q.root.join("usr/local/bin/pfarm"), "hand-made\n").unwrap();
+        assert!(!maint("preinst", &q.root, &["install"]).status.success());
+        assert!(std::fs::symlink_metadata(q.root.join(MARK)).is_err());
+
+        // The marker is made with set -C after rm -f, and postinst removes it with rm -f.
+        let preinst = deb("preinst");
+        in_order(
+            &preinst,
+            &[
+                "MARK=$ROOT/var/lib/pfarm-enable\n",
+                "        rm -f -- \"$MARK\"\n",
+                "            set -C\n",
+                "            : >\"$MARK\"\n",
+            ],
+        );
+        assert!(deb("postinst").contains("    rm -f -- \"$MARK\"\n"));
+    }
+
+    /// A failure in postinst names the command that runs it again.
+    #[test]
+    fn a_postinst_failure_names_dpkg_configure() {
+        let p = pkg_root(true);
+        std::fs::create_dir_all(p.root.join("var/lib/pfarm")).unwrap();
+        let target = p._dir.path().join("target");
+        std::fs::write(&target, "untouched\n").unwrap();
+        std::os::unix::fs::symlink(&target, p.root.join(NEW)).unwrap();
+        let out = maint("postinst", &p.root, &["configure", ""]);
+        assert!(!out.status.success());
+        let e = text(&out.stderr);
+        assert!(e.contains("sudo dpkg --configure pfarm"), "{e}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
     }
 
     /// The setup's run: systemctl runs only when SYSTEMD is yes (postinst sets it from
@@ -2011,30 +2286,70 @@ mod unix {
     #[test]
     fn preinst_refuses_an_install_over_each_hand_made_trace() {
         enum Kind {
-            File,
-            Dir,
-            Link,
+            /// A file with this content.
+            File(&'static str),
+            /// A link to this target.
+            Link(&'static str),
         }
+        const OLD_UNIT: &str = "[Service]\nExecStart=/usr/local/bin/pfarm serve\n";
+        const OLD_HELPER: &str = "[Service]\nExecStart=/usr/local/bin/pfarm-helper /run/x\n";
+        // (path written, path named in the message, kind)
         let traces = [
-            ("etc/systemd/system/pfarm.service", Kind::File),
-            ("etc/systemd/system/pfarm-helper.service", Kind::File),
-            ("etc/systemd/system/pfarm.service.d", Kind::Dir),
-            ("etc/systemd/system/pfarm-helper.service.d", Kind::Dir),
-            ("usr/local/bin/pfarm", Kind::File),
-            ("usr/local/bin/pfarm-helper", Kind::File),
-            ("usr/local/bin/pfarm", Kind::Link),
+            (
+                "usr/local/bin/pfarm",
+                "usr/local/bin/pfarm",
+                Kind::File("x\n"),
+            ),
+            (
+                "usr/local/bin/pfarm-helper",
+                "usr/local/bin/pfarm-helper",
+                Kind::File("x\n"),
+            ),
+            (
+                "usr/local/bin/pfarm",
+                "usr/local/bin/pfarm",
+                Kind::Link("/nonexistent/pfarm"),
+            ),
+            (
+                "usr/local/bin/pfarm-helper",
+                "usr/local/bin/pfarm-helper",
+                Kind::Link("/dev/null"),
+            ),
+            (
+                "etc/systemd/system/pfarm.service",
+                "etc/systemd/system/pfarm.service",
+                Kind::File(OLD_UNIT),
+            ),
+            (
+                "etc/systemd/system/pfarm-helper.service",
+                "etc/systemd/system/pfarm-helper.service",
+                Kind::File(OLD_HELPER),
+            ),
+            (
+                "etc/systemd/system/pfarm.service.d/override.conf",
+                "etc/systemd/system/pfarm.service.d",
+                Kind::File(OLD_UNIT),
+            ),
+            (
+                "etc/systemd/system/pfarm-helper.service.d/capture.conf",
+                "etc/systemd/system/pfarm-helper.service.d",
+                Kind::File(OLD_HELPER),
+            ),
+            (
+                "etc/systemd/system/pfarm-helper.service.d/sub/deep.conf",
+                "etc/systemd/system/pfarm-helper.service.d",
+                Kind::File(OLD_HELPER),
+            ),
         ];
-        for (trace, kind) in traces {
+        for (trace, named, kind) in traces {
             let p = pkg_root(true);
             let path = p.root.join(trace);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             match kind {
-                Kind::File => std::fs::write(&path, "hand-made\n").unwrap(),
-                Kind::Dir => std::fs::create_dir(&path).unwrap(),
-                Kind::Link => {
-                    std::os::unix::fs::symlink("/nonexistent/pfarm", &path).unwrap();
-                }
+                Kind::File(content) => std::fs::write(&path, content).unwrap(),
+                Kind::Link(target) => std::os::unix::fs::symlink(target, &path).unwrap(),
             }
+            let trace = named;
             let before = snapshot(&p.root);
             for args in [&["install"][..], &["install", "0.4.0"]] {
                 let out = maint("preinst", &p.root, args);
@@ -2055,6 +2370,40 @@ mod unix {
         let p = pkg_root(true);
         assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
         assert_eq!(maint_ok("preinst", &p.root, &["install", "0.4.0"]), "");
+        // What does not name the old binaries is not a trace: empty drop-in folders, a
+        // drop-in that names /usr/bin, an override.conf from systemctl edit, a mask, a unit
+        // file of the administrator's own.
+        let p = pkg_root(true);
+        let sys = p.root.join("etc/systemd/system");
+        std::fs::create_dir_all(sys.join("pfarm.service.d")).unwrap();
+        std::fs::create_dir_all(sys.join("pfarm-helper.service.d")).unwrap();
+        assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
+        std::fs::write(
+            sys.join("pfarm-helper.service.d/capture.conf"),
+            "[Service]\nExecStart=\nExecStart=/usr/bin/pfarm-helper --capture-if lan0 /run/pfarm/helper.sock\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("pfarm.service.d/override.conf"),
+            "[Service]\nNice=5\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("/dev/null", sys.join("pfarm.service")).unwrap();
+        std::fs::write(
+            sys.join("pfarm-helper.service"),
+            "[Service]\nExecStart=/usr/bin/pfarm-helper /run/pfarm/helper.sock\n",
+        )
+        .unwrap();
+        assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
+        assert_eq!(maint_ok("preinst", &p.root, &["install", "0.4.0"]), "");
+        // A link at a unit name that points at a file naming the old binary is not followed.
+        let p = pkg_root(true);
+        let sys = p.root.join("etc/systemd/system");
+        std::fs::create_dir_all(&sys).unwrap();
+        let elsewhere = p._dir.path().join("elsewhere.service");
+        std::fs::write(&elsewhere, OLD_UNIT).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, sys.join("pfarm.service")).unwrap();
+        assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
         // What install.sh leaves is refused; after uninstall.sh (without --purge) it is not.
         let s = stage();
         install(&s, &["--capture-if", "lan0"]);
@@ -2157,6 +2506,12 @@ mod unix {
         }
         // The package's own files are dpkg's to remove, not postrm's.
         assert!(p.root.join("usr/share/pfarm/pfarm-setup.sh").exists());
+        // purge does not cross into another filesystem (a mount under /var/lib/pfarm).
+        let postrm = code(&deb("postrm"));
+        assert!(postrm.contains(
+            "        rm -rf --one-file-system -- \"$ROOT/etc/pfarm\" \"$ROOT/var/lib/pfarm\" \\\n            \"$ROOT/var/lib/pfarm-install\"\n"
+        ));
+        assert_eq!(postrm.matches("rm -rf").count(), 1, "{postrm}");
         // A second purge (nothing left) succeeds.
         assert_eq!(
             maint_ok("postrm", &p.root, &["purge"]),
@@ -2174,11 +2529,23 @@ mod unix {
     const VERSION: &str = "0.5.0";
     const EPOCH: &str = "1765584000";
 
-    /// True when dpkg-deb runs here; otherwise prints that TEST is skipped.
+    /// True when the dpkg-deb tests must run: PFARM_REQUIRE_DPKG_DEB=1, or GITHUB_ACTIONS=true
+    /// (GitHub's runners have dpkg-deb).
+    fn dpkg_deb_required() -> bool {
+        std::env::var("PFARM_REQUIRE_DPKG_DEB").is_ok_and(|v| v == "1")
+            || std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true")
+    }
+
+    /// True when dpkg-deb runs here. Otherwise prints that TEST is skipped, or fails when
+    /// dpkg_deb_required.
     fn have_dpkg_deb(test: &str) -> bool {
         match Command::new("dpkg-deb").arg("--version").output() {
             Ok(o) if o.status.success() => true,
             _ => {
+                assert!(
+                    !dpkg_deb_required(),
+                    "{test}: dpkg-deb is not on PATH, and PFARM_REQUIRE_DPKG_DEB=1 or GITHUB_ACTIONS=true requires it"
+                );
                 eprintln!("{test}: skipped (dpkg-deb is not on PATH)");
                 false
             }
@@ -2449,6 +2816,17 @@ mod unix {
             std::fs::read_to_string(root.join(NEW)).unwrap(),
             "$argon2id$placeholder\n"
         );
+        // Installed again after the remove: dpkg passes the old version; the units are
+        // enabled again and the kept hash file starts the console.
+        maint_ok("preinst", &root, &["install", VERSION]);
+        dpkg_deb(&["-x"], &pkg, &[&root]);
+        let o = maint_ok("postinst", &root, &["configure", VERSION]);
+        assert!(o.contains("skip: systemctl enable pfarm-helper.service pfarm.service\n"));
+        assert!(o.contains("skip: systemctl restart pfarm.service\n"));
+        assert!(!root.join(MARK).exists());
+        maint_ok("prerm", &root, &["remove"]);
+        std::fs::remove_dir_all(root.join("usr")).unwrap();
+        maint_ok("postrm", &root, &["remove"]);
         maint_ok("postrm", &root, &["purge"]);
         assert!(!root.join("etc/pfarm").exists() && !root.join("var/lib/pfarm").exists());
         assert!(!root.join("var/lib/pfarm-install").exists());
