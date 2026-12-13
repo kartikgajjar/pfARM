@@ -4,8 +4,20 @@
 <h3>{% if c.link.is_empty() %}{{ c.heading }}{% else %}<a href="{{ c.link }}">{{ c.heading }}</a>{% endif %}</h3>
 {% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="0 0 720 120" role="img"><title>{{ c.title }}</title><line class="axis" x1="0" y1="120" x2="720" y2="120"/><polyline class="down" points="{{ c.down }}"/><polyline class="up" points="{{ c.up }}"/></svg>
 <p class="note">Solid line: download. Dashed line: upload. {{ c.scale }}</p>
+{% else if c.folded %}<p class="note">This device has no 24-hour history of its own: the console keeps one for at most 64 devices and counts the others together as "other".</p>
 {% else if c.filled == 0 && one %}<p class="note">No traffic recorded for this device in the last 24 hours.</p>
 {% else %}<p class="note">Still collecting: a chart shows once two 10-minute buckets hold data.</p>
+{% endif %}
+<p>{{ c.summary }}</p>
+</section>
+{% endmacro %}
+{% macro days(c, one) %}
+<section>
+<h3>{% if c.link.is_empty() %}{{ c.heading }}{% else %}<a href="{{ c.link }}">{{ c.heading }}</a>{% endif %}</h3>
+{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="0 0 720 120" role="img"><title>{{ c.title }}</title><line class="axis" x1="0" y1="120" x2="720" y2="120"/>{% for b in c.bars %}<rect class="{{ b.class_down }}" x="{{ b.x_down }}" y="{{ b.y_down }}" width="9" height="{{ b.h_down }}"/><rect class="{{ b.class_up }}" x="{{ b.x_up }}" y="{{ b.y_up }}" width="9" height="{{ b.h_up }}"/>{% endfor %}</svg>
+<p class="note">Left bar of each day: download. Right bar: upload. {{ c.scale }}</p>
+{% else if one %}<p class="note">No traffic recorded for this device in the history files of the last 30 days.</p>
+{% else %}<p class="note">No traffic in the history files of the last 30 days.</p>
 {% endif %}
 <p>{{ c.summary }}</p>
 </section>
@@ -26,6 +38,20 @@
 <h2>Busiest devices</h2>
 {% if devices.is_empty() %}<p class="note">No device traffic in the last 24 hours yet.</p>
 {% else %}{% for c in devices %}{% call chart(c, false) %}{% endcall %}
+{% endfor %}{% endif %}
+{% endif %}
+<h2>Last 30 days</h2>
+{% for note in month.notes %}<p class="error">{{ note }}</p>
+{% endfor %}
+<p class="note">{{ month.intro }}</p>
+{% if month.no_files %}<p class="note">No history file yet: the console writes one line per hour to its history files, so the 30-day charts show once the first hour has been written.</p>
+{% else if one_device %}{% for c in month.devices %}{% call days(c, true) %}{% endcall %}
+{% endfor %}
+{% else %}
+{% if let Some(w) = month.wan %}{% call days(w, false) %}{% endcall %}{% endif %}
+<h2>Busiest devices, last 30 days</h2>
+{% if month.devices.is_empty() %}<p class="note">No device traffic in the history files of the last 30 days.</p>
+{% else %}{% for c in month.devices %}{% call days(c, false) %}{% endcall %}
 {% endfor %}{% endif %}
 {% endif %}
 {% endblock %}

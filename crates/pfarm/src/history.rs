@@ -159,7 +159,7 @@ impl<K: Eq + Hash + Clone> Series<K> {
         self.map.contains_key(key)
     }
 
-    #[cfg(test)]
+    /// True when some keys are folded into "other".
     pub fn has_other(&self) -> bool {
         self.other.is_some()
     }

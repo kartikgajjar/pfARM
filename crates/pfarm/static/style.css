@@ -17,3 +17,6 @@ svg.chart line.axis { stroke: #9ca3af; stroke-width: 1; }
 svg.chart polyline { fill: none; stroke-width: 2; stroke-linejoin: round; }
 svg.chart polyline.down { stroke: #1d4ed8; }
 svg.chart polyline.up { stroke: #b45309; stroke-dasharray: 6 4; }
+svg.chart rect.down { fill: #1d4ed8; }
+svg.chart rect.up { fill: #b45309; }
+svg.chart rect.partial { fill-opacity: 0.4; }

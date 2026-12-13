@@ -463,6 +463,8 @@ struct Inner {
     cfg: TrafficConfig,
     core: Mutex<Core>,
     speed: Mutex<Speed>,
+    /// Daily totals of the history files for the Trends page, read at most once an hour.
+    daily: Mutex<crate::daily::Cache>,
 }
 
 fn now_secs() -> u64 {
@@ -488,6 +490,7 @@ impl Traffic {
             cfg,
             core: Mutex::new(core),
             speed: Mutex::new(Speed::default()),
+            daily: Mutex::new(crate::daily::Cache::default()),
         }))
     }
 
@@ -546,15 +549,34 @@ impl Traffic {
         self.core().finish(pending, answers);
     }
 
-    /// The Trends page (last 24 hours) for now, from the rings under one lock.
+    /// The Trends page for now (blocking: may read the history files; the handler runs it in
+    /// `spawn_blocking`).
     pub fn trends(&self, device: Option<IpAddr>) -> crate::trends::TrendsPage {
         self.trends_at(now_secs(), device)
     }
 
-    /// The Trends page for a given time.
+    /// The Trends page for a given time: the last 24 hours from the rings, the last 30 days
+    /// from the daily totals. Lock order: the daily cache, then the core; the files are read
+    /// (at most once an hour) before the core is locked, so the sampler is never held up by
+    /// the disk.
     pub fn trends_at(&self, now: u64, device: Option<IpAddr>) -> crate::trends::TrendsPage {
         let wan = self.0.cfg.wan_if.is_some();
-        crate::trends::page(&self.core().stats, now, wan, device)
+        let mut cache = self.0.daily.lock().unwrap_or_else(PoisonError::into_inner);
+        let daily = cache.get(&self.0.cfg.history_dir, now);
+        let core = self.core();
+        let mut page = crate::trends::page(&core.stats, now, wan, device);
+        page.month = crate::trends::month(daily, &core.stats, wan, device);
+        page
+    }
+
+    /// Reads of the history directory since start.
+    #[cfg(test)]
+    pub fn daily_reads(&self) -> u64 {
+        self.0
+            .daily
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reads()
     }
 
     /// The page (blocking: reads /proc/net/dev for the speed).
