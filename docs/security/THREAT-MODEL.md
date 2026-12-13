@@ -52,7 +52,21 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Denial of service: charts are computed on request from bounded data; the 30-day read is capped and cached for
   the hour; the password check stays behind the limiter and the one-at-a-time gate.
 - Elevation: none intended; a compromised console could already read the hash, and with R4 can replace it
-  (accepted with the hash location decision, to confirm).
+  (accepted with the hash location decision, U44).
+
+## R040-2: Debian package (arm64)
+- Spoofing: a package that is not ours -> the package is in `SHA256SUMS` and in the build attestation of the
+  release; there is no apt repository and no signing key yet, so the user checks the file before installing it.
+- Tampering: maintainer scripts run as root -> thin scripts, fixed PATH, nothing read from the environment, the
+  hash file staged and renamed as in `install.sh` (R040-S1); no firewall, DHCP or DNS command; no capture
+  drop-in; a hand-made install is refused, not migrated.
+- Repudiation: dpkg and apt keep their own logs of install, update and removal.
+- Information disclosure: the package holds no secret; config and hash file are made on the router with the
+  owners and modes of `install.sh`.
+- Denial of service: an update restarts the two units; a failed script leaves the previous data in place, and
+  the rollback is installing the earlier package.
+- Elevation: purge deletes the account `pfarm` only when it is a system account; the units' sandbox directives
+  are the reviewed ones, with only the binary paths changed.
 
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
