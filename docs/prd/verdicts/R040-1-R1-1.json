@@ -1,0 +1,72 @@
+{
+  "item": "R040-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "2a770d3bcd58a3262eb042b9091d999297025700e08483cb4f6fbd0d669ea25e",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/devices.rs": "b856ff9940ccc5c036db326c67efa75e2d8d9798",
+    "crates/pfarm/src/history.rs": "ca1df1a112be7d413969c40e1ce78d60a387d8f3",
+    "crates/pfarm/src/main.rs": "0869e1e16785a10ec7bfe6096a22a9fce6ed13e1",
+    "crates/pfarm/src/traffic.rs": "7904199299c1f450a9ff49e03cab5e2430217843",
+    "crates/pfarm/src/trends.rs": "05c592a9814111513763cac9e1bec79ff1a9be65",
+    "crates/pfarm/src/web.rs": "2e078522c81f3b8b8d71ac5c6b9bf801e6adefef",
+    "crates/pfarm/static/style.css": "53d0cdb42004cf8f0b33b63f5e59f50b23bfb024",
+    "crates/pfarm/templates/base.html": "af90951cbac14a16750f4cce4d10d4e8fbf64e48",
+    "crates/pfarm/templates/trends.html": "9601cbc016f3edf781ba7a2f20c4d98c86e147f9"
+  },
+  "head": "f787ce11282203c8dc4f8f8056902adca8d3d69d",
+  "checked": [
+    {
+      "bar": "GET /trends needs a session like /traffic, linked in nav of every logged-in page; 144 ten-minute buckets from the rings; WAN chart plus top-5 device charts; ?device= via device_param; device without data gives an empty state",
+      "result": "met",
+      "evidence": "web.rs trends handler: same has_session -> Redirect::to(\"/login\") as traffic, device_param(uri.query()); web::tests::pages_need_a_session covers /trends and /trends?device=; base.html:18 nav link, only login.html overrides the nav block; trends.rs BUCKETS=DAY/600, test two_filled_buckets_draw_both_lines_and_the_numbers checks 144 points; the_five_busiest_devices_get_a_chart; one_device_view_and_an_empty_state (192.0.2.99 -> 'No traffic recorded', no svg); trends_page_takes_a_device_and_does_not_refresh (junk device -> 200)"
+    },
+    {
+      "bar": "Inline SVG from Askama: no script, no style attribute, no external reference, CSP unchanged, tested on the rendered page; colours and strokes from style.css classes; download and upload differ by more than colour",
+      "result": "met",
+      "evidence": "trends.rs assert_plain_svg_page (no <script, style=, url(, xlink, http(s)://, href inside svg) runs on every rendered page in the tests; web.rs:28 CSP not in diff, and the web test asserts the header equals CSP; style.css: polyline.up has stroke-dasharray 6 4, polyline.down is solid; test style_sheet_has_the_chart_classes_and_dashed_upload"
+    },
+    {
+      "bar": "SVG title, scale (max bucket with bytes() unit, first and last UTC time), text line with 24h total and peak; fewer than 2 filled buckets says still collecting",
+      "result": "met",
+      "evidence": "trends.html <title>{{ c.title }}</title> and the scale note; trends.rs chart() builds scale and summary with traffic::bytes and devices::format_utc; test asserts 'the top of the chart is 4.0 MB', 'First bucket 2026-12-10 11:01 UTC, last bucket 2026-12-11 10:51 UTC', the total and the peak lines; fewer_than_two_buckets_say_still_collecting"
+    },
+    {
+      "bar": "A device name with markup is escaped everywhere, including inside the SVG; tested",
+      "result": "met",
+      "evidence": "trends.rs a_name_with_markup_is_escaped_everywhere renders the list view and the one-device view with <script>\"x\"</script>, checks there is no raw <script or \"x\", checks the &#60;script&#62; form, and checks the escaped name inside the svg <title>; all text comes from the template, and Rust code only formats numbers into points"
+    },
+    {
+      "bar": "No new timer, file I/O, auto refresh or kept state; 64 devices with full rings render within the existing many-devices Traffic bound",
+      "result": "met",
+      "evidence": "trends::page reads only &Stats under one Mutex guard (Traffic::trends_at uses self.core()); no meta refresh in trends.html (only traffic.html:13 has one); page_with_64_devices_and_full_rings_renders_quickly uses a 500 ms debug / 50 ms release bound, the same as traffic.rs:2181-2184 (page_with_64_devices_and_64_apps_renders_quickly); proof line 'trends::tests::page_with_64_devices_and_full_rings_renders_quickly ... ok'"
+    },
+    {
+      "bar": "python tools/dev.py check passes; no new crate in Cargo.lock",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof 160 passed with 0 failed; Cargo.lock is not in the changed files, and tempfile and askama were already dependencies"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The one-device view uses stats.devices.ring(ip). A device that was folded into 'other' (over MAX_DEVICES) has no ring of its own, so the page says 'No traffic recorded for this device' even though its traffic was counted under 'other'. It is not an error, but the wording can mislead. Consider a separate message for folded devices in a later row."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Traffic::trends_at takes the lock with self.core() and does not call with_core. This is the same single lock the brief asks for, so it is acceptable."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, security and privacy checks found nothing. The changes stay inside the row (devices::format_utc changed to pub(crate), a read-only Series::ring with its own test, the new module, the route, nav, CSS and template). The route needs a session, no shell or nft call was added, and nothing is written. Tests use only documentation IPs (192.0.2.0/24) and generic interface names. No live router was touched."
+    }
+  ],
+  "evidence": ".factory/evidence/R040-1-R1-1",
+  "time": "2026-12-12T22:47:25-08:00"
+}

@@ -149,6 +149,11 @@ impl<K: Eq + Hash + Clone> Series<K> {
         self.map.len()
     }
 
+    /// The ring of `key`, if it has its own (read-only).
+    pub fn ring(&self, key: &K) -> Option<&Ring> {
+        self.map.get(key)
+    }
+
     /// True when `key` has its own ring (not folded into "other").
     pub fn contains(&self, key: &K) -> bool {
         self.map.contains_key(key)
@@ -568,6 +573,17 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn series_ring_is_read_only_access_to_one_key() {
+        let mut s: Series<IpAddr> = Series::new(1);
+        s.add(&ip("192.0.2.10"), T0, 5, 7);
+        s.add(&ip("192.0.2.11"), T0, 1, 1);
+        let r = s.ring(&ip("192.0.2.10")).unwrap();
+        assert_eq!(r.sum_range(T0, T0 + MINUTE), [5, 7]);
+        // Folded into "other": no ring of its own.
+        assert!(s.ring(&ip("192.0.2.11")).is_none());
     }
 
     #[test]

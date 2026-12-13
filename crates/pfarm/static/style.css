@@ -11,3 +11,9 @@ label { display: block; margin-bottom: 0.75rem; }
 table.bars td:last-child { width: 30%; }
 meter { width: 100%; }
 .note { color: #555; }
+svg.chart { width: 100%; height: auto; background: #fff; border: 1px solid #d1d5db; }
+svg.chart.small { max-width: 30rem; }
+svg.chart line.axis { stroke: #9ca3af; stroke-width: 1; }
+svg.chart polyline { fill: none; stroke-width: 2; stroke-linejoin: round; }
+svg.chart polyline.down { stroke: #1d4ed8; }
+svg.chart polyline.up { stroke: #b45309; stroke-dasharray: 6 4; }

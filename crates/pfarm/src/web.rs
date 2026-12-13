@@ -229,6 +229,7 @@ pub fn router(state: AppState) -> Router {
         .route("/rules", get(rules))
         .route("/devices", get(devices))
         .route("/traffic", get(traffic))
+        .route("/trends", get(trends))
         .route("/static/style.css", get(style))
         .layer(DefaultBodyLimit::max(4096))
         .layer(map_response(security_headers))
@@ -313,6 +314,18 @@ async fn traffic(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) 
     let device = crate::traffic::device_param(uri.query());
     let traffic = s.0.traffic.clone();
     match tokio::task::spawn_blocking(move || traffic.page(device)).await {
+        Ok(page) => render(StatusCode::OK, &page),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn trends(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) -> Response {
+    if !s.has_session(&h) {
+        return Redirect::to("/login").into_response();
+    }
+    let device = crate::traffic::device_param(uri.query());
+    let traffic = s.0.traffic.clone();
+    match tokio::task::spawn_blocking(move || traffic.trends(device)).await {
         Ok(page) => render(StatusCode::OK, &page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -591,7 +604,14 @@ mod tests {
     #[tokio::test]
     async fn pages_need_a_session() {
         let app = app();
-        for path in ["/health", "/rules", "/devices", "/traffic"] {
+        for path in [
+            "/health",
+            "/rules",
+            "/devices",
+            "/traffic",
+            "/trends",
+            "/trends?device=192.0.2.10",
+        ] {
             let res = send(&app, get_with(path, None)).await;
             assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
             assert_eq!(res.headers()[LOCATION], "/login");
@@ -604,13 +624,14 @@ mod tests {
             ("/rules", "Rules"),
             ("/devices", "Devices"),
             ("/traffic", "Traffic"),
+            ("/trends", "Trends"),
         ] {
             let res = send(&app, get_with(path, Some(&cookie))).await;
             assert_eq!(res.status(), StatusCode::OK, "{path}");
             let text = text_of(res).await;
             assert!(text.contains(&format!("<h1>{title}</h1>")));
             // base.html: nav and footer.
-            for link in ["/health", "/rules", "/devices", "/traffic"] {
+            for link in ["/health", "/rules", "/devices", "/traffic", "/trends"] {
                 assert!(text.contains(&format!("href=\"{link}\"")));
             }
             assert!(text.contains("pfArm comes with ABSOLUTELY NO WARRANTY"));
@@ -648,6 +669,25 @@ mod tests {
         }
         let res = send(&app, get_with("/traffic?device=192.0.2.10", None)).await;
         assert_eq!(res.headers()[LOCATION], "/login");
+    }
+
+    #[tokio::test]
+    async fn trends_page_takes_a_device_and_does_not_refresh() {
+        let app = app();
+        let cookie = logged_in(&app).await;
+        for path in [
+            "/trends",
+            "/trends?device=192.0.2.10",
+            "/trends?device=junk",
+        ] {
+            let res = send(&app, get_with(path, Some(&cookie))).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert_eq!(res.headers()[CONTENT_SECURITY_POLICY], CSP);
+            let text = text_of(res).await.to_lowercase();
+            assert!(text.contains("<h1>trends</h1>"));
+            assert!(!text.contains("http-equiv"), "{path}");
+            assert!(!text.contains("<script"));
+        }
     }
 
     #[test]

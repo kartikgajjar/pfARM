@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% macro chart(c, one) %}
+<section>
+<h3>{% if c.link.is_empty() %}{{ c.heading }}{% else %}<a href="{{ c.link }}">{{ c.heading }}</a>{% endif %}</h3>
+{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="0 0 720 120" role="img"><title>{{ c.title }}</title><line class="axis" x1="0" y1="120" x2="720" y2="120"/><polyline class="down" points="{{ c.down }}"/><polyline class="up" points="{{ c.up }}"/></svg>
+<p class="note">Solid line: download. Dashed line: upload. {{ c.scale }}</p>
+{% else if c.filled == 0 && one %}<p class="note">No traffic recorded for this device in the last 24 hours.</p>
+{% else %}<p class="note">Still collecting: a chart shows once two 10-minute buckets hold data.</p>
+{% endif %}
+<p>{{ c.summary }}</p>
+</section>
+{% endmacro %}
+{% block title %}Trends{% endblock %}
+{% block content %}
+<h1>Trends</h1>
+{% for note in notes %}<p class="error">{{ note }}</p>
+{% endfor %}
+<p class="note">Last 24 hours in 10-minute buckets, times in UTC. Computed when the page is opened; it does not refresh by itself.</p>
+{% if one_device %}
+<p><a href="/trends">All trends</a> | <a href="/traffic">Traffic</a></p>
+{% for c in devices %}{% call chart(c, true) %}{% endcall %}
+{% endfor %}
+{% else %}
+<h2>WAN</h2>
+{% if let Some(w) = wan %}{% call chart(w, false) %}{% endcall %}{% endif %}
+<h2>Busiest devices</h2>
+{% if devices.is_empty() %}<p class="note">No device traffic in the last 24 hours yet.</p>
+{% else %}{% for c in devices %}{% call chart(c, false) %}{% endcall %}
+{% endfor %}{% endif %}
+{% endif %}
+{% endblock %}

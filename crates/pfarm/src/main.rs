@@ -16,6 +16,7 @@ mod rules;
 mod server;
 mod tls;
 mod traffic;
+mod trends;
 mod version;
 mod web;
 

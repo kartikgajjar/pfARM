@@ -546,6 +546,17 @@ impl Traffic {
         self.core().finish(pending, answers);
     }
 
+    /// The Trends page (last 24 hours) for now, from the rings under one lock.
+    pub fn trends(&self, device: Option<IpAddr>) -> crate::trends::TrendsPage {
+        self.trends_at(now_secs(), device)
+    }
+
+    /// The Trends page for a given time.
+    pub fn trends_at(&self, now: u64, device: Option<IpAddr>) -> crate::trends::TrendsPage {
+        let wan = self.0.cfg.wan_if.is_some();
+        crate::trends::page(&self.core().stats, now, wan, device)
+    }
+
     /// The page (blocking: reads /proc/net/dev for the speed).
     pub fn page(&self, device: Option<IpAddr>) -> TrafficPage {
         let reading = read_proc("/proc/net/dev").map(|t| netdev::parse(&t));
