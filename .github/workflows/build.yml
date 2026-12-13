@@ -146,7 +146,7 @@ jobs:
           out="$(./pfarm --version)"
           echo "$out"
           case "$out" in
-            "pfARM $VERSION ("*|"pfArm $VERSION ("*) ;;
+            "pfARM $VERSION ("*) ;;
             *) echo "::error::pfarm --version does not report $VERSION"; exit 1 ;;
           esac
           # A missing config file must be a clean refusal (an error exit), not a crash.
@@ -185,7 +185,7 @@ jobs:
           sudo apt-get install -y "$deb"
           is "package state" "$(dpkg-query -W -f='${Status} ${Version}' pfarm)" "install ok installed $VERSION"
           case "$(/usr/bin/pfarm --version)" in
-            "pfARM $VERSION ("*|"pfArm $VERSION ("*) ;;
+            "pfARM $VERSION ("*) ;;
             *) fail "/usr/bin/pfarm --version does not report $VERSION" ;;
           esac
           is "/etc/pfarm" "$(sudo stat -c '%U:%G %a' /etc/pfarm)" "root:pfarm 750"
