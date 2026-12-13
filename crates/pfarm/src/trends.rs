@@ -46,6 +46,20 @@ const SMALL_MAX_PX: f64 = 30.0 * 16.0;
 pub struct Label {
     pub x: String,
     pub text: String,
+    /// `xl` (centred), `xl xl-first` (starts at x) or `xl xl-last` (ends at x): the outer labels
+    /// stay inside the viewBox.
+    pub class: &'static str,
+}
+
+/// The class of label `k` of `n`.
+fn x_class(k: usize, n: usize) -> &'static str {
+    if k == 0 {
+        "xl xl-first"
+    } else if k + 1 == n {
+        "xl xl-last"
+    } else {
+        "xl"
+    }
 }
 
 /// The frame of a chart: the viewBox, the axis, the label and legend positions (numbers as text).
@@ -170,7 +184,7 @@ fn device_top(heading: &str, all: &[(String, String, [u64; 2])], other: [u64; 2]
     let empty = if other_line.is_empty() {
         "There is no traffic yet.".to_string()
     } else {
-        "No single device has traffic yet.".to_string()
+        "There is no traffic yet from a single device.".to_string()
     };
     Top {
         heading: heading.to_string(),
@@ -374,9 +388,11 @@ fn chart(
         max_text: bytes(max),
         x_labels: [0, BUCKETS / 4, BUCKETS / 2, BUCKETS * 3 / 4, BUCKETS - 1]
             .into_iter()
-            .map(|i| Label {
+            .enumerate()
+            .map(|(k, i)| Label {
                 x: format!("{:.1}", LEFT + i as f64 * WIDTH / (BUCKETS - 1) as f64),
                 text: hhmm(start + i as u64 * BUCKET),
+                class: x_class(k, 5),
             })
             .collect(),
         summary,
@@ -572,9 +588,11 @@ fn day_chart(
         max_text: bytes(max),
         x_labels: [0, last / 4, last / 2, last * 3 / 4, last]
             .into_iter()
-            .map(|i| Label {
+            .enumerate()
+            .map(|(k, i)| Label {
                 x: format!("{:.1}", LEFT + (i as f64 + 0.5) * DAY_SLOT),
                 text: date(i),
+                class: x_class(k, 5),
             })
             .collect(),
         summary,
@@ -1234,7 +1252,9 @@ mod tests {
         assert!(svg.contains(&format!(">{up}</text>")), "{svg}");
         assert!(svg.contains(">0</text>"), "{svg}");
         assert!(svg.contains(&format!("{unit}</text>")), "{svg}");
-        assert!(svg.matches("class=\"xl\"").count() >= 3, "{svg}");
+        assert!(svg.matches("class=\"xl").count() >= 3, "{svg}");
+        assert_eq!(svg.matches("class=\"xl xl-first\"").count(), 1, "{svg}");
+        assert_eq!(svg.matches("class=\"xl xl-last\"").count(), 1, "{svg}");
         assert!(svg.matches("class=\"yl\"").count() >= 2, "{svg}");
     }
 
@@ -1543,6 +1563,62 @@ mod tests {
             "svg.chart.small text {{ font-size: {}px; }}",
             SMALL_LABEL as u32
         )));
+    }
+
+    #[test]
+    fn every_x_label_lies_inside_the_viewbox_at_both_sizes() {
+        let (d, t) = traffic();
+        write_month(&d);
+        let now = T0 + 3600;
+        let (_d2, t2) = traffic();
+        let p24 = t2.with_core(|core| {
+            fill_24h(&mut core.stats, now);
+            page(&core.stats, now, true, None)
+        });
+        let p30 = t.trends_at(T0, None);
+        let mut sets: Vec<(&str, &Vec<Label>)> = vec![
+            ("24h wan", &p24.wan.as_ref().unwrap().x_labels),
+            ("24h device", &p24.devices[0].x_labels),
+            ("30d wan", &p30.month.wan.as_ref().unwrap().x_labels),
+            ("30d device", &p30.month.devices[0].x_labels),
+        ];
+        sets.dedup_by_key(|s| s.0);
+        for (name, labels) in sets {
+            assert_eq!(labels.len(), 5, "{name}");
+            for size in [14.0, SMALL_LABEL] {
+                for l in labels {
+                    let x: f64 = l.x.parse().unwrap();
+                    let w = l.text.chars().count() as f64 * size * CHAR_EM;
+                    let (a, b) = if l.class.contains("xl-first") {
+                        (x, x + w)
+                    } else if l.class.contains("xl-last") {
+                        (x - w, x)
+                    } else {
+                        (x - w / 2.0, x + w / 2.0)
+                    };
+                    assert!(
+                        a >= 0.0 && b <= VIEW_W,
+                        "{name} {} at {size}: {a}..{b}",
+                        l.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_other_traffic_still_says_there_is_no_traffic_yet() {
+        let (d, t) = traffic();
+        write_day(&d, 0, &[hour_line([1000, 0], &[("other", None, 4000, 0)])]);
+        let html = t.trends_at(T0, None).render().unwrap();
+        let list = list_after(
+            month_part(&html),
+            "<h3>WAN</h3>",
+            "Top 3 devices, last 30 days</h4>",
+        );
+        assert!(list.contains("no traffic yet"));
+        assert!(list.contains("Other devices, counted together: 4.0 kB down, 0 B up."));
+        assert_eq!(list.matches("<li>").count(), 0);
     }
 
     /// The text of the caption (at x = 0, small label size) ends before the legend starts, and
