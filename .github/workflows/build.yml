@@ -108,7 +108,9 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends lintian
           lintian --version
-          lintian --fail-on error --info "dist/pfarm_${VERSION}_arm64.deb"
+          # The binaries are static musl builds by design (one file runs on any arm64 Linux), so that one tag is
+          # left out. Every other lintian error fails the build; warnings are printed.
+          lintian --fail-on error --suppress-tags statically-linked-binary --info "dist/pfarm_${VERSION}_arm64.deb"
       - name: SBOM (SPDX, from Cargo.lock)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
