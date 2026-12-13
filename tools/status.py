@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory status: the one writer of backlog rows, row state and the event log.
+"""pfARM factory status: the one writer of backlog rows, row state and the event log.
 
 Usage:
   status.py show [--json] [--tasks]                items and rows: verdicts, look, merged, behind main, conflicts, next step;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory profile: tier, autonomy level and the generated Claude Code settings.
+"""pfARM factory profile: tier, autonomy level and the generated Claude Code settings.
 
   profile.py tier                 derived tier and the facts behind it
   profile.py level                ceiling, tier cap, earned level, working level

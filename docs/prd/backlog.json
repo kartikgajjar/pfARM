@@ -985,6 +985,30 @@
           }
         }
       ]
+    },
+    {
+      "id": "R051-1",
+      "title": "Product name: write it pfARM (#9)",
+      "status": "in work",
+      "created": "2026-12-13",
+      "rows": [
+        {
+          "id": "R1",
+          "title": "The name in crates and packaging; version 0.5.2",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "git grep pfArm -- crates packaging Cargo.toml finds nothing; every former occurrence reads pfARM.",
+            "The text of pfarm --version starts with \"pfARM \" followed by the crate version, and the test in crates/pfarm/src/version.rs asserts that.",
+            "Every changed line outside Cargo.toml and Cargo.lock differs from the old line only by pfArm becoming pfARM; no lower-case name (pfarm, pfarm-helper), path, unit name or logic changes.",
+            "The workspace version in Cargo.toml is 0.5.2 and Cargo.lock names 0.5.2 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper); no dependency version changes in Cargo.lock.",
+            "The diff of the packet is files under crates/ and packaging/, Cargo.toml and Cargo.lock only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R051-1-R1.md"
+        }
+      ]
     }
   ]
 }

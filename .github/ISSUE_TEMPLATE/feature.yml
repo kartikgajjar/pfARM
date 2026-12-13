@@ -1,5 +1,5 @@
 name: Feature request
-description: Something pfArm cannot do yet
+description: Something pfARM cannot do yet
 labels: ["enhancement", "needs-triage"]
 body:
   - type: markdown

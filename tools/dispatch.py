@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory dispatch: packets from start to merge.
+"""pfARM factory dispatch: packets from start to merge.
 
   dispatch.py fingerprint ITEM ROW      product and support fingerprints of the packet branch
   dispatch.py start ITEM ROW            branch pf/ITEM-ROW from the default branch, in a side worktree

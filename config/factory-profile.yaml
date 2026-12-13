@@ -1,7 +1,7 @@
-# pfArm factory profile. JSON-style YAML: full-line # comments, the rest is JSON.
+# pfARM factory profile. JSON-style YAML: full-line # comments, the rest is JSON.
 # Edited only by the lead in the main tree; packets may not change it (guard).
 {
-  "project": "pfArm",
+  "project": "pfARM",
   "prefix": "pf",
   "default_branch": "main",
   "factory_branch": "factory-install",

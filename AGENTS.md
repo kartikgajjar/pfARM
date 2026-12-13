@@ -1,6 +1,6 @@
-# pfArm: instructions for agents
+# pfARM: instructions for agents
 
-pfArm is an open-source (Apache-2.0), pfSense-type firewall and router system for ARM boards, written in Rust.
+pfARM is an open-source (Apache-2.0), pfSense-type firewall and router system for ARM boards, written in Rust.
 Vision (U18): a full router system that owns the firewall (nftables), DHCP and DNS configuration of an ARM router.
 First milestone (backlog PF-1): a read-only console showing Rules, Devices, Traffic and Health, behind a login,
 reachable from the LAN only.
@@ -20,7 +20,7 @@ Precedence: the user's words in this session > `docs/DECISIONS.md` > this file >
    a deploy and waits for the user.
 3. **No secrets** in the repo, logs or chat. The user types passwords themselves.
 4. **Installing Rust** (or other toolchains) on the laptop or on a router needs the user's confirmation.
-5. **No warranty.** pfArm comes with ABSOLUTELY NO WARRANTY (README, NOTICE). The product shows this in its banner.
+5. **No warranty.** pfARM comes with ABSOLUTELY NO WARRANTY (README, NOTICE). The product shows this in its banner.
 6. **Shell.** Never start a command with `cd`; use absolute paths and `git -C`. Scripts are written with the file
    tools, not heredocs. UTF-8, LF. No sleep loops. No `--no-verify`. No force-push.
 7. **Commits.** No AI co-author trailer or attribution line, ever. Commits and pushes are pre-approved (U19);

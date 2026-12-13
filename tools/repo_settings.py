@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm repository settings as code: labels, repository options, security features and rulesets.
+"""pfARM repository settings as code: labels, repository options, security features and rulesets.
 
   repo_settings.py                      compare the live settings with the ones below (read-only)
   repo_settings.py --apply SECTION...   apply sections: labels, repo, security, rulesets (or: all)

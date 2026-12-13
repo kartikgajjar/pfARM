@@ -137,7 +137,7 @@ jobs:
             echo "sudo apt install ./pfarm_${TAG#v}_arm64.deb"
             echo '```'
             echo
-            echo "pfArm comes with ABSOLUTELY NO WARRANTY."
+            echo "pfARM comes with ABSOLUTELY NO WARRANTY."
           } >> notes.md
           cat notes.md
       - name: Publish
@@ -146,7 +146,7 @@ jobs:
             gh release upload "$TAG" dist/*
           else
             # GitHub appends its generated notes (merged pull requests, new contributors) to the changelog section.
-            gh release create "$TAG" dist/* --verify-tag --title "pfArm $TAG" --notes-file notes.md --generate-notes
+            gh release create "$TAG" dist/* --verify-tag --title "pfARM $TAG" --notes-file notes.md --generate-notes
           fi
 
   # What a user would do: download the published assets, check the sums and the provenance.

@@ -1,9 +1,9 @@
-# pfArm
+# pfARM
 
 [![ci](https://github.com/kartikgajjar/pfARM/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kartikgajjar/pfARM/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-pfArm is an open-source, pfSense-type firewall and router system for ARM boards, written in Rust.
+pfARM is an open-source, pfSense-type firewall and router system for ARM boards, written in Rust.
 
 **Vision (U18):** a full router system that owns the firewall (nftables), DHCP and DNS configuration of an ARM
 router, with a web console to see and later change it.
@@ -16,10 +16,10 @@ Status: pre-alpha. Nothing here is ready to run on a network you depend on.
 
 ## No warranty
 
-pfArm comes with ABSOLUTELY NO WARRANTY, to the extent permitted by applicable law. It is provided "AS IS",
+pfARM comes with ABSOLUTELY NO WARRANTY, to the extent permitted by applicable law. It is provided "AS IS",
 without warranties or conditions of any kind, under the Apache License 2.0 (sections 7 and 8 of the
 [LICENSE](LICENSE)). A firewall and router sits between your network and the internet: you are responsible for
-the security and availability of any network you run pfArm on. Keep a tested way to bypass or restore your router
+the security and availability of any network you run pfARM on. Keep a tested way to bypass or restore your router
 before you install or change it.
 
 ## Get it
@@ -63,7 +63,7 @@ sudo apt install --allow-downgrades ./pfarm_<earlier version>_arm64.deb
 
 `sudo apt remove pfarm` removes the programs and keeps config and data; `sudo apt purge pfarm` removes those too.
 
-pfArm is pre-alpha. The package does not touch nftables, DHCP or DNS and opens no port. Moving from an install made
+pfARM is pre-alpha. The package does not touch nftables, DHCP or DNS and opens no port. Moving from an install made
 with the scripts, capture for the Traffic page and every other detail: [packaging/README.md](packaging/README.md).
 
 `pfarm --version` prints the version, commit and build date; `pfarm passwd` sets the admin password;
@@ -82,9 +82,9 @@ python packaging/cross-build.py    # static arm64 binaries; needs cargo-zigbuild
 
 | Read | For |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | what pfArm is and is not, the processes, crates and data flow |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | what pfARM is and is not, the processes, crates and data flow |
 | [docs/features/](docs/features) | what each console page shows |
-| [docs/security/THREAT-MODEL.md](docs/security/THREAT-MODEL.md) | what pfArm defends against |
+| [docs/security/THREAT-MODEL.md](docs/security/THREAT-MODEL.md) | what pfARM defends against |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | decisions and their reasons |
 | [CHANGELOG.md](CHANGELOG.md) | what each release changed |
 | [docs/SDLC.md](docs/SDLC.md), [docs/MAINTAINING.md](docs/MAINTAINING.md) | how the project is run, released and repaired |

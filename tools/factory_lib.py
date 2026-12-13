@@ -1,4 +1,4 @@
-"""Shared helpers for the pfArm factory scripts (bootstrap v2.8). Standard library only.
+"""Shared helpers for the pfARM factory scripts (bootstrap v2.8). Standard library only.
 
 Config files under config/ and docs/path-map.yaml are YAML written in JSON flow style: full-line '#' comments
 are allowed, the rest is JSON (valid YAML 1.2). load_yaml() strips the comments and parses the JSON.

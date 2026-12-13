@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm developer commands: the same checks on a laptop and in CI (.github/workflows/ci.yml calls this file).
+"""pfARM developer commands: the same checks on a laptop and in CI (.github/workflows/ci.yml calls this file).
 
   dev.py fmt        cargo fmt --all --check
   dev.py lint       cargo clippy --all-targets --locked -- -D warnings

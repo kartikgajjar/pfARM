@@ -1,4 +1,4 @@
-## Rules every pfArm agent follows
+## Rules every pfARM agent follows
 
 - The repo is public. Never write home-network details into a tracked file: MACs, internal IPs, IPv6 prefixes,
   leases, hostnames, serials, account or key names. Use placeholders (`<LAN_CIDR>`, `<ROUTER_HOST>`,

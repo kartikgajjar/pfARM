@@ -3,7 +3,7 @@
 Things that must stay true. A change that breaks one is a FAIL, whatever its Bar says.
 
 1. No home-network value appears in any tracked file (U4).
-2. pfArm never changes a router it was not explicitly installed on, and the factory never targets the real router.
+2. pfARM never changes a router it was not explicitly installed on, and the factory never targets the real router.
 3. The console is reachable from the LAN side only unless the user decides otherwise.
 4. Every HTTP route except the login page needs an authenticated session.
 5. Read-only features never change firewall, DHCP or DNS state.

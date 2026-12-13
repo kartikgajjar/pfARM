@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm proof step for Linux-only code (U24: the product runs on aarch64 Linux, the proof runs on the laptop).
+"""pfARM proof step for Linux-only code (U24: the product runs on aarch64 Linux, the proof runs on the laptop).
 
 On Linux the ordinary proof commands already compile and test cfg(unix) code, so this step only builds for the
 router target. On Windows it:

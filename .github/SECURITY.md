@@ -1,7 +1,7 @@
 # Security policy
 
-pfArm is a firewall and router system; security reports are welcome and handled first.
-pfArm is pre-alpha and comes with ABSOLUTELY NO WARRANTY.
+pfARM is a firewall and router system; security reports are welcome and handled first.
+pfARM is pre-alpha and comes with ABSOLUTELY NO WARRANTY.
 
 ## Reporting a vulnerability
 
@@ -23,7 +23,7 @@ Only the latest release and `main` receive fixes.
 
 In scope: the `pfarm` console (login, sessions, TLS, pages), `pfarm-helper` (the privileged process and its
 socket), the packet parsers in `pfarm-classify`, the build and release workflows of this repository.
-Out of scope: the operating system, nftables, Pi-hole and other software pfArm reads from; a network where the
+Out of scope: the operating system, nftables, Pi-hole and other software pfARM reads from; a network where the
 attacker already has root on the router.
 
 ## How releases can be verified

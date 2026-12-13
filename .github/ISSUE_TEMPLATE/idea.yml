@@ -6,12 +6,12 @@ body:
     attributes:
       value: |
         Remove private network details before you submit: MAC addresses, internal IP addresses and IPv6 prefixes, hostnames, serial numbers, account names. Use placeholders such as `<LAN_CIDR>`, `192.0.2.10` or `00:00:5e:00:53:01`. Issues are public.
-        Reports from real use shape pfArm as much as code does: a board it ran on, a page that was unclear, a step that was missing from the docs.
+        Reports from real use shape pfARM as much as code does: a board it ran on, a page that was unclear, a step that was missing from the docs.
   - type: dropdown
     id: kind
     attributes:
       label: What is this
-      options: [A use case, Feedback from trying pfArm, A test report from my board, A question, Something else]
+      options: [A use case, Feedback from trying pfARM, A test report from my board, A question, Something else]
     validations:
       required: true
   - type: textarea

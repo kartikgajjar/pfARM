@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory generator: agent and skill files from their sources.
+"""pfARM factory generator: agent and skill files from their sources.
 
   gen.py            write .claude/agents/*.md, .claude/skills/*/SKILL.md, .claude/hooks/guard.py
   gen.py --check    exit 1 on drift, on AGENTS.md over its byte budget, or on a passed 'until' rule

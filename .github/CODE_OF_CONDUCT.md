@@ -1,6 +1,6 @@
 # Code of Conduct
 
-pfArm follows the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
+pfARM follows the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
 Its text applies to every project space: issues, pull requests, reviews and any other channel of this repository.
 
 In short: be respectful and patient, criticise ideas and code and not people, accept that others have different

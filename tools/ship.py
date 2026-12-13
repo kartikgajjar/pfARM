@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory ship: release a built item.  (On the ask list: the user confirms every ship.)
+"""pfARM factory ship: release a built item.  (On the ask list: the user confirms every ship.)
 
   ship.py ITEM [ITEM ...] --version X.Y.Z [--dry-run]
 
@@ -198,7 +198,7 @@ def main():
         st.event(it["id"], "item-status", **{"from": "built", "to": "shipped"}, note=f"v{a.version}")
     fl.git("add", "--", "VERSION", "CHANGELOG.md", "docs/prd/backlog.json", cwd=root)
     fl.git("commit", "-q", "-m", f"Release v{a.version}: " + (f"{items[0]['id']} {items[0]['title']}" if len(items) == 1 else names), cwd=root, env=ENV)
-    fl.git("tag", "-a", f"v{a.version}", "-m", f"pfArm v{a.version}", cwd=root)
+    fl.git("tag", "-a", f"v{a.version}", "-m", f"pfARM v{a.version}", cwd=root)
     if fl.has_remote(root):
         fl.git("push", "-q", "origin", ctx.default, f"v{a.version}", cwd=root)
     print(f"shipped {names} as v{a.version}")

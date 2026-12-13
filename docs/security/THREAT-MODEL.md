@@ -33,7 +33,7 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 
 ## R030-1: packaging (units and install scripts)
 - Spoofing: a fake helper socket -> the socket directory is root-owned and not group-writable (unit).
-- Tampering: the install script runs as root -> it writes only pfArm's own files, user and units; no firewall,
+- Tampering: the install script runs as root -> it writes only pfARM's own files, user and units; no firewall,
   DHCP or DNS change; an existing config or hash file is never overwritten.
 - Repudiation: none (the journal records unit starts and stops).
 - Information disclosure: history and key files -> state directory 0750, UMask 0027, hash file 0600.
@@ -76,6 +76,11 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Information disclosure: `same-origin` sends the full referrer on requests inside the console and none to another
   site. The console's URLs carry no secret (the session is a cookie, the CSRF token a form field), and the pages
   link to no other site.
+
+## R051-1: the product name is written pfARM
+- All six categories: no change. Text only; no handler, header, check, path, permission or dependency changes.
+- The common name of a newly made self-signed certificate becomes "pfARM"; a certificate that exists is kept and
+  its name is not compared with anything.
 
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).

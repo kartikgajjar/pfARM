@@ -13,7 +13,7 @@
 <!-- One line each; "none" is a fine answer.
 Compatibility: does a config key, a page, the command line or a release asset change for existing users?
 Security: does this touch login, sessions, the privileged helper, parsing of untrusted bytes, or a workflow?
-Migration: what must someone who runs pfArm today do after this change? -->
+Migration: what must someone who runs pfARM today do after this change? -->
 
 ## Checklist
 

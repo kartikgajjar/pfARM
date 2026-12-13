@@ -22,7 +22,7 @@ office, and can use a command line to install it. Not (today) an appliance for p
 - a translation of someone else's classifier: protocol parsers are written from public specifications (U28);
 - something that changes a router it was not installed on, or changes anything while a feature is read-only.
 
-**Compatibility.** pfArm is pre-alpha and promises none yet. What already holds: a released version is never
+**Compatibility.** pfARM is pre-alpha and promises none yet. What already holds: a released version is never
 republished (tags and assets are fixed); the config file refuses unknown keys, so a renamed key fails loudly
 instead of being ignored; a change to config keys, pages or the command line is labelled `breaking` and named in
 the changelog. Versions follow semantic versioning; before 1.0 a breaking change raises the minor number.
@@ -37,7 +37,7 @@ the changelog. Versions follow semantic versioning; before 1.0 a breaking change
 | Console pages, parsers, configuration, packaging (`crates/`, Cargo files, `packaging/`) | governed | it runs on someone's router: verified by a second party against written acceptance lines |
 | Login and sessions, the privileged helper's requests, firewall code, workflows, the gate and its config, dependency policy (`deny.toml`) | restricted | a mistake here is a security hole or a broken release: the maintainer approves each change on record |
 
-Natural places to extend pfArm: a protocol in `crates/pfarm-classify` (a parser with hostile-input tests), a
+Natural places to extend pfARM: a protocol in `crates/pfarm-classify` (a parser with hostile-input tests), a
 console page fed by an existing data source, a board or OS test report. A new privileged helper request, a new
 listening socket, a new dependency or anything that writes to the firewall is a design question first: open an
 issue. The rules that must always hold are in [INVARIANTS.md](INVARIANTS.md); what each class must carry is in
@@ -45,7 +45,7 @@ issue. The rules that must always hold are in [INVARIANTS.md](INVARIANTS.md); wh
 
 ## Shape
 
-pfArm runs on the router as two small static processes (U20, U25):
+pfARM runs on the router as two small static processes (U20, U25):
 
 ```
  browser on the LAN ──HTTPS──> pfarm (user pfarm, no capabilities)

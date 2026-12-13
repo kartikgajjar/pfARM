@@ -1,6 +1,6 @@
 ---
 name: pf-lead
-description: Run the pfArm factory as the lead - plan an item into rows, start packets, have them verified and integrated into main. Use when the user asks to work on a backlog item or to "run the factory".
+description: Run the pfARM factory as the lead - plan an item into rows, start packets, have them verified and integrated into main. Use when the user asks to work on a backlog item or to "run the factory".
 disable-model-invocation: true
 ---
 # pf-lead: the lead loop

@@ -1,5 +1,5 @@
 name: Bug report
-description: Something pfArm does wrong
+description: Something pfARM does wrong
 labels: ["bug", "needs-triage"]
 body:
   - type: markdown
@@ -12,7 +12,7 @@ body:
     attributes:
       label: Version
       description: The output of `pfarm --version`
-      placeholder: pfArm 0.2.0 (abcdef12, built 2026-12-12)
+      placeholder: pfARM 0.2.0 (abcdef12, built 2026-12-12)
     validations:
       required: true
   - type: input

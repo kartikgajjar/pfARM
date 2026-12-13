@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm reconciliation: do the issues, the backlog, the branches and the releases still agree? Read-only.
+"""pfARM reconciliation: do the issues, the backlog, the branches and the releases still agree? Read-only.
 
   reconcile.py [--offline] [--json]
 

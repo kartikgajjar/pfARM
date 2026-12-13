@@ -1,6 +1,6 @@
 ---
 name: pf-lead
-description: Run the pfArm factory as the lead - plan an item into rows, start packets, have them verified and integrated into main. Use when the user asks to work on a backlog item or to "run the factory".
+description: Run the pfARM factory as the lead - plan an item into rows, start packets, have them verified and integrated into main. Use when the user asks to work on a backlog item or to "run the factory".
 disable-model-invocation: true
 ---
 # pf-lead: the lead loop
@@ -75,7 +75,7 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 Never: write product code in the main tree, edit verdicts or state by hand, change a live router, push --force.
 
 ```
-pfArm factory status: the one writer of backlog rows, row state and the event log.
+pfARM factory status: the one writer of backlog rows, row state and the event log.
 
 Usage:
   status.py show [--json] [--tasks]                items and rows: verdicts, look, merged, behind main, conflicts, next step;

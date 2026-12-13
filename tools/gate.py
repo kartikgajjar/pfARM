@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory gate: may this change reach the default branch?
+"""pfARM factory gate: may this change reach the default branch?
 
   gate.py [--base REF] [--head REF] [--config DIR] [--no-proof] [--report]
 

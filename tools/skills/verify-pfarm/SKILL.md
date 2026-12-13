@@ -1,6 +1,6 @@
 ---
 name: verify-pfarm
-description: Verify a pfArm change on the Docker lab (wan, pfarm, lan containers) and collect evidence. Use when a row's Bar needs the running product checked, not only unit tests.
+description: Verify a pfARM change on the Docker lab (wan, pfarm, lan containers) and collect evidence. Use when a row's Bar needs the running product checked, not only unit tests.
 ---
 # verify-pfarm: the Docker lab
 
@@ -10,7 +10,7 @@ The verification surface is the Docker lab (U14): three containers on two bridge
   stand-in with fake leases and query logs, all in documentation ranges). `lan`: a client.
 - Start: `docker compose -p pfarm-<item>-<row>-<run> -f lab/compose.yaml up -d --build` (asks the user). The
   project name keeps runs apart. Stop with `down -v` when evidence is saved.
-- Drive only through pfArm's CLI and HTTP API. Collect into `.factory/evidence/<item>-<row>-<run>/lab/`: API
+- Drive only through pfARM's CLI and HTTP API. Collect into `.factory/evidence/<item>-<row>-<run>/lab/`: API
   responses, `nft list ruleset`, traffic test output (from `lan` through `pfarm` to `wan`), container logs.
 - Web console pages are a human look: take a screenshot for the user and record their answer with
   `dispatch.py look`.

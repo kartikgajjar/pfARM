@@ -1,0 +1,15 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-13",
+  "decision": "U49: the product name is written pfARM. In these files only the spelling of the name changes (comments, the release title and warranty line); the version check of the build workflow accepts both spellings until the product change is merged. No logic changes.",
+  "user_words": "change the product name to pfARM too",
+  "paths": [
+    ".github/workflows/build.yml",
+    ".github/workflows/release.yml",
+    "config/factory-profile.yaml",
+    "tools/dev.py",
+    "tools/gate.py",
+    "tools/hooks/guard.py",
+    ".claude/hooks/guard.py"
+  ]
+}

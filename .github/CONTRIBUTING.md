@@ -1,7 +1,7 @@
-# Contributing to pfArm
+# Contributing to pfARM
 
-Thank you for helping. pfArm is pre-alpha and has one maintainer, so this guide is short and the process is light.
-pfArm comes with ABSOLUTELY NO WARRANTY.
+Thank you for helping. pfARM is pre-alpha and has one maintainer, so this guide is short and the process is light.
+pfARM comes with ABSOLUTELY NO WARRANTY.
 
 ## Ground rules
 
@@ -27,7 +27,7 @@ You do not need to write code to help. A report from a real router is worth as m
 
 The issues are the project's backlog. The maintainer triages new ones (label `needs-triage`); an accepted issue
 gets the label `accepted` and is closed when its change is on `main`; the release that carries it leaves a
-comment. A declined issue is closed with the reason. Issues are not closed for being old. What pfArm is meant to
+comment. A declined issue is closed with the reason. Issues are not closed for being old. What pfARM is meant to
 be, and what it will not become, is in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#product-boundaries): read
 it before proposing something large.
 
@@ -74,7 +74,7 @@ the pull request show it. A pull request in two classes needs both.
 | **Governed** (label `area: product`) | `crates/`, Cargo files, `packaging/` | the above, plus tests for the behaviour, plus an independent verifier's verdict against written acceptance lines | never merged directly: the maintainer takes your commits through the verification step, keeping you as the author. `factory-gate` stays red on your pull request until then; that is expected |
 | **Restricted** (label `restricted`) | `.github/workflows/`, `config/`, `tools/gate.py`, `tools/dev.py`, hooks, anything under an `auth` or `firewall` directory, `deny.toml` | the above, plus the reason in the pull request, plus the maintainer's recorded approval | the maintainer adds the approval record, then merges or verifies as the files require |
 
-pfArm is a firewall, which is why product changes are checked by a second party before they land
+pfARM is a firewall, which is why product changes are checked by a second party before they land
 ([docs/ENGINEERING.md](../docs/ENGINEERING.md)). The rules a pull request is judged by are taken from `main`, not
 from the pull request, so a change cannot relax its own checks. Your branch is not changed without asking you.
 Review apps may comment on your pull request; their comments are advice, and the maintainer decides.

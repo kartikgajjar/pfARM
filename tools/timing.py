@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory timings: where does the time go between a row's brief and main?
+"""pfARM factory timings: where does the time go between a row's brief and main?
 
   timing.py mark STEP [--item ITEM] [--row ROW] [--note N]   record a lead milestone now (brief written, agent
                                                               started, agent done, user asked, user answered...)

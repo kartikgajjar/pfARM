@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pfArm factory guard (bootstrap v2.8). Standard library only.
+"""pfARM factory guard (bootstrap v2.8). Standard library only.
 
 Modes:
   pretool            Claude Code PreToolUse hook (stdin JSON). Prints a deny/ask decision or nothing.

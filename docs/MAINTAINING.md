@@ -1,4 +1,4 @@
-# Maintaining pfArm
+# Maintaining pfARM
 
 Operations and recovery for the maintainer. The why is in [SDLC.md](SDLC.md); the factory is in
 [ENGINEERING.md](ENGINEERING.md) and [AGENTS.md](../AGENTS.md).

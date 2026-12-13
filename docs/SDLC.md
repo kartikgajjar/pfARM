@@ -1,8 +1,8 @@
 # Software development lifecycle
 
-How pfArm takes a change from an idea to a verified release, what is automated, and what a person decides.
+How pfARM takes a change from an idea to a verified release, what is automated, and what a person decides.
 Decisions U36 and U38. Day-to-day steps are in [MAINTAINING.md](MAINTAINING.md); contributor steps in
-[CONTRIBUTING](../.github/CONTRIBUTING.md); what pfArm is and is not in
+[CONTRIBUTING](../.github/CONTRIBUTING.md); what pfARM is and is not in
 [ARCHITECTURE.md](ARCHITECTURE.md#product-boundaries).
 
 ## Assessment against the engineering standard (2026-12-12, U38)
@@ -35,7 +35,7 @@ labeler's restricted list is tested against the gate's list instead of being a s
 
 ## Starting point (assessed 2026-12-12)
 
-pfArm already had a strict internal process and almost no public one.
+pfARM already had a strict internal process and almost no public one.
 
 | Capability | State before | Now |
 |---|---|---|
@@ -330,7 +330,7 @@ A report (from a person or an agent) names the level it reached and does not cal
 | Discussions | issues are enough at this volume | questions crowd out the issue list |
 | Binaries for the v0.2.0 release | that tag predates the build files the workflow needs | not planned; the next release carries assets |
 | `rust-toolchain.toml` at the root | a product path: needs a packet | the next packet that touches the build |
-| crates.io, containers, package repositories | `publish = false`; no install procedure yet | pfArm has a supported install |
+| crates.io, containers, package repositories | `publish = false`; no install procedure yet | pfARM has a supported install |
 | Coverage, fuzzing in CI | no decision today depends on them; parser tests already feed hostile input | a parser bug escapes the tests |
 | Merge queue, auto-merge | one maintainer, low volume; product and restricted changes must never merge on their own | pull requests queue up |
 | Stale-issue bot | unwanted: issues are not closed for age | never, unless the maintainer asks |
