@@ -68,6 +68,15 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Elevation: purge deletes the account `pfarm` only when it is a system account; the units' sandbox directives
   are the reviewed ones, with only the binary paths changed.
 
+## R050-1: login from a browser (Referrer-Policy)
+- Spoofing: a forged cross-site POST -> unchanged: the Origin check (`null` refused), the per-session CSRF token
+  and SameSite=Strict of R040-1. Under `same-origin` a browser sends the real origin only to the console itself
+  and `null` to any other site.
+- Tampering, Repudiation, Denial of service, Elevation: no change; one header value.
+- Information disclosure: `same-origin` sends the full referrer on requests inside the console and none to another
+  site. The console's URLs carry no secret (the session is a cookie, the CSRF token a form field), and the pages
+  link to no other site.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
