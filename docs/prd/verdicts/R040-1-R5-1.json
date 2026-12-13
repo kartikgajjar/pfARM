@@ -1,0 +1,67 @@
+{
+  "item": "R040-1",
+  "row": "R5",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "c16c6d3bbe8d4828bfd0026752891cfb33a23b40f3516c824892c6dc29bd1c90",
+  "support_fingerprint": "75ca59226695bc2e2372aaf90a419b0de63f7942702891f2e60034893154d373",
+  "product_files": {
+    "crates/pfarm/src/cred.rs": "8499b909bbe52f24488a4b0341cca03d9ddbcd8b",
+    "crates/pfarm/src/daily.rs": "635ae9ceb9ed937e795a6618cfd640c53e0c44c7",
+    "crates/pfarm/src/history.rs": "21763d449e3f23e3c873bdfaa9232b9064975c05",
+    "crates/pfarm/src/main.rs": "cc2f1845692ef4d4b5b2c5fd08b7b0810d97953d",
+    "crates/pfarm/src/traffic.rs": "80c22bfd8a8ec1b908382fb79a4688e89d63eb0d",
+    "crates/pfarm/src/web.rs": "7653fe4ea98a91f83a8944711d8661672d1e1b96",
+    "crates/pfarm/templates/settings.html": "c4c064d025f4572c8c9861c158192da4f13899bf",
+    "crates/pfarm/tests/packaging.rs": "8117b4b427e75275d952345ba3b50364204756b1",
+    "packaging/install.sh": "198986ffd35c07dd6f5dbaecae4c706d51d4aebc"
+  },
+  "head": "7c89913e5157ff6f77ed0a9ea66d795b6091ef23",
+  "checked": [
+    {
+      "bar": "Settings page has a second form, Reset all data, saying what is deleted and kept, asking for the current password; POST /settings/reset needs session and CSRF; password checked through limiter and one-at-a-time gate as in login; wrong password changes nothing (test).",
+      "result": "met",
+      "evidence": "templates/settings.html adds the Reset all data section with Deleted:/Kept: paragraphs and a current-password field; web.rs router adds .route(\"/settings/reset\", post(settings_reset)); settings_reset uses the shared settings_post (check_post) and settings_check (limiter reserve, check_gate acquire, refresh_hash, session re-check), the same helpers settings_password now uses (code shared, not copied). Tests: settings_page_has_the_reset_form; reset_needs_session_token_and_password_and_a_wrong_one_changes_nothing (no cookie or bogus cookie -> /login; empty, wrong or other-session token, cross-site, empty body -> 403; wrong password -> 401 and counted; limiter then 429 even for the right password and for login; tree() of all files unchanged, data in memory, sessions and /traffic unchanged)."
+    },
+    {
+      "bar": "On success the statistics, learned names and 30-day cache are empty; every regular YYYY-MM-DD.jsonl in the history dir is deleted; nothing else is deleted or changed (other files, symlinks, cert/key, config, hash, DHCP and Pi-hole files); a test puts each kind in place.",
+      "result": "met",
+      "evidence": "traffic.rs Core::reset resets stats, names (handshake names), dns, rdns and tracker; Traffic::reset takes the daily lock, then core (the same order as trends_at at traffic.rs:620-622), calls history::delete_day_files and cache.clear(). delete_day_files refuses a symlinked or non-directory dir, takes only names from the listing that the stricter day_of_file accepts, checks each with symlink_metadata().is_file() and is not recursive. Tests: web reset_deletes_only_day_files_and_keeps_the_session (reset_fixture with config, cert, key, hash, dhcp.leases, pihole.log, README, notes.jsonl, .bak, +026 name, a directory named like a day file, symlinks to an outside file, to the key and to a dir; tree diff = exactly the 3 day files); reset_refuses_a_linked_history_directory; history delete_day_files_takes_only_regular_day_files, delete_day_files_leaves_links_and_refuses_a_linked_dir, day_file_names_are_strict; traffic reset_then_first_sample_has_no_spike_and_next_hour_is_written checks that stats, names, dns and rdns are empty."
+    },
+    {
+      "bar": "After reset the sampler keeps running from current counters: no since-boot spike in the first sample, next hourly record written normally, the asking session stays valid; tests cover the first sample and the next hour.",
+      "result": "met",
+      "evidence": "tracker emptied and primed=false, so the first sample only sets the flow starting points; last_netdev is kept, so WAN/LAN is the growth since the last sample; HistoryFile.hour is kept, so the reset hour is written at its end from the emptied stats. A pre-reset Pending is voided through the resets counter (finish). Tests: reset_then_first_sample_has_no_spike_and_next_hour_is_written (flow counters x100 -> devices empty; WAN 500_000; the next sample counts one step; one line for hour 10:00Z with wan in 600_000 and host-a down 915_000); a_sample_prepared_before_a_reset_is_not_counted; the session stays: still_logged_in for both sessions and no Set-Cookie in reset_deletes_only_day_files_and_keeps_the_session."
+    },
+    {
+      "bar": "Result page says how many files were deleted and whether any could not be; one line without secrets logged; /trends and /traffic render right after a reset and say they are collecting.",
+      "result": "met",
+      "evidence": "reset_lines builds a page text with deleted and failed counts (and a note when the dir is refused) and one fixed eprintln line with counts only. Tests: reset_log_line_is_one_fixed_line_with_counts; reset_deletes_only_day_files_and_keeps_the_session asserts the 'History files deleted: 3 ... could not be deleted: 0.' text, no secret in the response, /traffic and /trends 200 with 'Still collecting' and 'No history file yet'; traffic pages_say_collecting_after_a_reset."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, cargo test --all); no new crate in Cargo.lock.",
+      "result": "met",
+      "evidence": "Proof results: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof exit 0 (226 passed, including the unix-only symlink tests). Cargo.lock is not in the diff."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Keeping last_netdev means the first WAN/LAN figure after a reset is the growth since the last sample before the reset, so up to one sample interval of pre-reset interface traffic lands in the post-reset hour. This is documented in Core::reset and bounded, not a since-boot spike."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "The shared settings_check now gives the limiter reservation back when check_gate.acquire fails. The old settings_password did not. This is harmless (the semaphore is never closed) but is a small behaviour change in the password path."
+    },
+    {
+      "severity": "note",
+      "text": "Scope: the cred.rs, main.rs, install.sh, packaging README and packaging test changes are review items N1, N2, N3 and N5, which the brief puts in scope; N1, N3 and N5 each have a test. Test data uses documentation IP ranges and the 00:00:5e:00:53 MAC range; no home-network values or secrets found. Nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R040-1-R5-1",
+  "time": "2026-12-13T01:05:38-08:00"
+}
