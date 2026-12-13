@@ -52,6 +52,12 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
      has not answered for a while, do not queue more prompting commands; finish the non-prompting work, then
      ask once. (PF-2: an scp prompt waited 2 h, an ssh check 38 min.)
 9. **Built.** When every row is done: `status.py item-status <item> built`. Shipping is `ship.py` (asks).
+   **Browser run before ship.** When the item changed a console page or `web.rs`/`server.rs`, start the build on
+   this machine (`pfarm serve --config <scratch config on 127.0.0.1>`, never a router) and run
+   `python tools/browser_check.py --url https://127.0.0.1:<port> --password-env <NAME> --version X.Y.Z`: a real
+   browser logs in, submits the password form and logs out, and the record goes to `docs/prd/browser/vX.Y.Z.md`.
+   `ship.py` refuses without a passing record. Tests that set `Origin` or `Sec-Fetch-*` by hand do not replace it
+   (v0.5.0 shipped a login every browser was refused, #8). A new form gets a step in `browser_check.py`.
 10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`; without lead marks a row's
     author time is taken from `dispatch.py start` to its first verify. Mark the lead's own steps as
     they happen: `python tools/timing.py mark lead.<step> --item <item> --row <row> [--note ...]` (brief_ready,

@@ -689,6 +689,29 @@ class LifecycleTest(unittest.TestCase):
             self.assertIn("is 0.2.0, not 0.3.0", ship.version_gap(d, "0.3.0"))
             self.assertIsNone(ship.version_gap(d, "0.2.0"))
 
+    def test_ship_browser_gap(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import ship
+        import browser_check as bc
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(ship.browser_gap(d, ["crates/pfarm/src/store.rs", "Cargo.toml"], "0.5.1"))
+            for f in ("crates/pfarm/src/web.rs", "crates/pfarm/templates/login.html"):
+                self.assertIn("no browser run", ship.browser_gap(d, [f], "0.5.1"))
+            rec = Path(d) / "docs/prd/browser/v0.5.1.md"
+            rec.parent.mkdir(parents=True)
+            good = {"login_page": "/login | Password", "after_login": "/health | Health", "password_form": "/settings | wrong",
+                    "after_logout": "/login | Password"}
+            refused = good | {"after_login": "/login | Request refused."}
+            self.assertEqual(bc.judge(good), [])
+            self.assertTrue(bc.judge(refused), "the v0.5.0 failure must be a fail")
+            self.assertTrue(bc.judge(good | {"password_form": "/settings/password | Request refused."}))
+            self.assertTrue(bc.judge({}))
+            rec.write_text(bc.record(refused, bc.judge(refused), "0.5.1"), encoding="utf-8")
+            self.assertIn("not a pass", ship.browser_gap(d, ["crates/pfarm/src/web.rs"], "0.5.1"))
+            rec.write_text(bc.record(good, [], "0.5.1"), encoding="utf-8")
+            self.assertIsNone(ship.browser_gap(d, ["crates/pfarm/src/web.rs"], "0.5.1"))
+            self.assertIn("no browser run", ship.browser_gap(d, ["crates/pfarm/src/web.rs"], "0.5.2"))
+
     def test_repo_settings_shape(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         import repo_settings as rs

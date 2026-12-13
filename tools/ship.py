@@ -59,6 +59,26 @@ def release_gaps(ctx, iid: str, run_tools: bool = True) -> list[str]:
     return P
 
 
+CONSOLE_PATHS = ("crates/pfarm/templates/", "crates/pfarm/static/", "crates/pfarm/src/web.rs", "crates/pfarm/src/web/",
+                 "crates/pfarm/src/server.rs")
+
+
+def browser_gap(root, files, version: str) -> str | None:
+    """A release that changes a console page, or the file that sets the response headers, needs a run of the forms
+    in a real browser (tools/browser_check.py writes the record). v0.5.0 shipped a login no browser could pass:
+    the tests set the request headers by hand (issue #8)."""
+    hit = sorted(f for f in files if f.startswith(CONSOLE_PATHS))
+    if not hit:
+        return None
+    rec = Path(root) / f"docs/prd/browser/v{version}.md"
+    why = f"(console files changed: {', '.join(hit[:3])}{' ...' if len(hit) > 3 else ''}); run tools/browser_check.py --version {version}"
+    if not rec.exists():
+        return f"no browser run docs/prd/browser/v{version}.md {why}"
+    if "Result: pass" not in fl.read_text(rec):
+        return f"the browser run docs/prd/browser/v{version}.md is not a pass {why}"
+    return None
+
+
 def version_gap(root, version: str) -> str | None:
     """pfarm --version reports the Cargo workspace version, so it must already be the version being shipped."""
     cargo = Path(root) / "Cargo.toml"
@@ -120,6 +140,9 @@ def problems(ctx, st, it, version) -> list[str]:
         cur = now_blobs[f]
         if cur != "deleted" and cur not in blobs and cur not in elsewhere.get(f, ()):
             P.append(f"{it['id']}: {f} changed after its last verdict (re-verify)")
+    gap = browser_gap(root, covered, version)
+    if gap:
+        P.append(gap)
     fb = root / "docs/prd/feedback"
     for p in sorted(fb.glob("*.json")) if fb.exists() else []:
         if not fl.read_json(p).get("triaged"):
