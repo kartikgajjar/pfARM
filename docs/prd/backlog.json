@@ -1173,6 +1173,34 @@
           }
         }
       ]
+    },
+    {
+      "id": "R052-1",
+      "title": "Trends: legend and axis labels in every chart, and a top 3 with each chart (#10)",
+      "status": "in work",
+      "created": "2026-12-13",
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Legend and axis labels in every Trends chart, a top 3 with each chart; version 0.6.0",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Every chart on /trends (24-hour WAN and device, 30-day WAN and device; overview and ?device= view) carries inside its <svg> a legend that names Download and Upload as SVG <text> next to a sample of their style: solid and dashed line on the 24-hour charts, and the words left bar and right bar on the 30-day charts, so the legend does not depend on colour. The SVG <title> stays.",
+            "Every drawn chart has vertical axis labels (0 and the top value with its unit: per 10 minutes, per day) and horizontal axis labels (at least first, middle and last bucket time as HH:MM UTC on 24-hour charts; at least first, middle and last date on 30-day charts), as <text> elements in margins of the viewBox so no label covers the plotted data.",
+            "Labels on the small device charts are sized in viewBox units so that, at the small chart's widest CSS width (30rem), they render at least 11 px high; a test or a comment beside the constant shows the arithmetic.",
+            "Under each chart the sentence 'Solid line... Dashed line... Scale...' and 'Left bar... Right bar... Scale...' is gone; the totals and peak (busiest day) line stays.",
+            "Each chart has a top 3 under it, each entry with its download and upload amounts, ordered by total (download plus upload) with a fixed tie-break: 24-hour WAN: the three devices with the largest 24-hour totals (name and IP, linked to /trends?device=); 24-hour device chart (overview and one-device view): that device's three websites with the largest 24-hour totals; 30-day WAN: the three devices with the largest 30-day totals in the history files; 30-day device chart: that device's three busiest days (date and amounts).",
+            "Devices counted together as 'other' never take a place in a device top 3; when the 'other' total would have ranked within the top 3, one line under the list gives its amount. A top 3 with fewer than three entries lists only those, with no padding; with none it says there is no traffic yet.",
+            "Everything is computed on request from data already held (rings, domain totals, the cached daily totals): no new timer, no new file read or write, no new store, no new crate, no JavaScript. The rendered page still passes assert_plain_svg_page (no script, no style= attribute, no url(, no xlink, no href inside an svg, no refresh).",
+            "Tests cover, on rendered pages: legend and axis labels in each chart kind, each of the four top 3 lists, the fewer-than-three and no-entry cases, the 'other' line, and a device name with < and > escaped in a top 3 entry.",
+            "The workspace version in Cargo.toml is 0.6.0 and Cargo.lock names 0.6.0 for the three workspace crates only; no dependency changes. The diff of the packet is files under crates/, Cargo.toml and Cargo.lock only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": true,
+          "brief": "docs/briefs/R052-1-R1.md"
+        }
+      ]
     }
   ]
 }
