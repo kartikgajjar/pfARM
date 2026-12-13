@@ -800,7 +800,8 @@
             "The 30-day charts follow the same rules as the 24-hour charts of R1: inline SVG with no script, style attribute or external reference, title, scale and text totals, escaped device names; with no history file yet the section says so instead of drawing.",
             "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R040-1-R2.md"
         }
       ]
     }
