@@ -95,3 +95,11 @@
 {"time": "2026-12-12T13:48:23-08:00", "item": "PF-1", "kind": "integrate-start", "pid": 45048, "note": "working level A0"}
 {"time": "2026-12-12T13:48:26-08:00", "item": "PF-1", "kind": "merged", "row": "R9"}
 {"time": "2026-12-12T13:49:38-08:00", "item": "PF-1", "kind": "merged", "row": "R10"}
+{"time": "2026-12-12T18:16:59-08:00", "item": "R030-1", "kind": "item-added", "note": "Packaging: systemd units, install and uninstall scripts, default config (#5)"}
+{"time": "2026-12-12T18:17:54-08:00", "item": "R030-1", "kind": "row-added", "row": "R1", "note": "Units, default config, install and uninstall scripts"}
+{"time": "2026-12-12T18:18:17-08:00", "item": "R030-1", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-12T19:24:36-08:00", "item": "R030-1", "kind": "verdict", "row": "R1", "verdict": "FAIL", "cause": "brief-gap", "run": "1"}
+{"time": "2026-12-12T19:57:27-08:00", "item": "R030-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-12T20:05:15-08:00", "item": "R030-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "3"}
+{"time": "2026-12-12T20:05:16-08:00", "item": "R030-1", "kind": "integrate-start", "pid": 82616, "note": "working level A0"}
+{"time": "2026-12-12T20:05:19-08:00", "item": "R030-1", "kind": "merged", "row": "R1"}
