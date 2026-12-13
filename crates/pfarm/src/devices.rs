@@ -414,7 +414,7 @@ pub struct DevicesPage {
 }
 
 /// `YYYY-MM-DD HH:MM UTC` from epoch seconds.
-fn format_utc(secs: u64) -> String {
+pub(crate) fn format_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     // Civil date from days since 1970-01-01 (proleptic Gregorian).
