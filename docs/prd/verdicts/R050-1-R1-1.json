@@ -1,0 +1,57 @@
+{
+  "item": "R050-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "281cf032da25508386a70e7aa6c15b64b971444e70a7c29f65b611ca5c7aa5d4",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "9d0c7b5407db167d73421a92377418893fdc2f76",
+    "Cargo.toml": "4f50af2153c8da6998e1f61245c434aa52a2e262",
+    "crates/pfarm/src/web.rs": "6c0c878b5fd6d83df4ae61d672f2a059d263861c"
+  },
+  "head": "181ff29a6e7c4ac67546947f30fd7953ad96b363",
+  "checked": [
+    {
+      "bar": "Every response carries Referrer-Policy same-origin and none carries no-referrer; the existing header test asserts same-origin for every page it visits.",
+      "result": "met",
+      "evidence": "crates/pfarm/src/web.rs:473 security_headers inserts same-origin; a search of web.rs finds no remaining 'no-referrer'; every_response_has_security_headers (web.rs:1886-1909) asserts same-origin for /login, /health (with and without session), /static/style.css, /missing and POST /login. The test passed in cargo test and in linux_proof."
+    },
+    {
+      "bar": "A new test posts /login with the right password and browser headers (Origin https://<Host>, Sec-Fetch-Site same-origin) and gets the redirect with a session cookie, not 403; the same POST with Origin: null gets 403. cross_site is unchanged.",
+      "result": "met",
+      "evidence": "web.rs:1649-1672 browser_login_under_same_origin_policy_gets_a_session: host 192.0.2.1, origin format!(\"https://{host}\"), sec-fetch-site same-origin -> SEE_OTHER plus Set-Cookie; origin null -> FORBIDDEN, no Set-Cookie. It uses the existing login_with/login_req helpers (login_req sets no Host, so the request has no duplicate Host). No diff hunk touches cross_site (web.rs:200). Both test runs passed (227 passed in linux_proof)."
+    },
+    {
+      "bar": "Workspace version in Cargo.toml is 0.5.1 and Cargo.lock names 0.5.1 for pfarm, pfarm-classify, pfarm-helper; no dependency version changes in Cargo.lock.",
+      "result": "met",
+      "evidence": "Diff: Cargo.toml [workspace.package] version 0.5.0 -> 0.5.1; Cargo.lock has exactly three hunks, the version lines of pfarm, pfarm-classify and pfarm-helper, and nothing else changes."
+    },
+    {
+      "bar": "The diff of the packet is crates/pfarm/src/web.rs, Cargo.toml and Cargo.lock only.",
+      "result": "met",
+      "evidence": "Changed product files: Cargo.lock, Cargo.toml, crates/pfarm/src/web.rs; support files: none. The diff matches."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, cargo test --all).",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof exit 0 with 4 Linux test binaries and 0 failed (web tests ran there: 227 passed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "Security: same-origin still sends no Referer to other sites, so nothing leaks across origins. cross_site, check_post and login_submit are unchanged, so the CSRF check is exactly as strict as before. The test uses only documentation addresses (192.0.2.0/24), so no private values appear."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "The test proves the server accepts a same-origin Origin. It cannot prove that a real browser sends that header under this policy. A browser login on the lab (verify-pfarm) before ship would confirm issue #8 is fixed end to end."
+    }
+  ],
+  "evidence": ".factory/evidence/R050-1-R1-1",
+  "time": "2026-12-13T10:48:54-08:00"
+}

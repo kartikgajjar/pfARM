@@ -470,7 +470,7 @@ async fn security_headers(mut res: Response) -> Response {
     let h = res.headers_mut();
     h.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }
@@ -1646,6 +1646,31 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn browser_login_under_same_origin_policy_gets_a_session() {
+        let app = app();
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 40));
+        let host = "192.0.2.1";
+        let origin = format!("https://{host}");
+        let browser = [
+            ("host", host),
+            ("origin", origin.as_str()),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let res = send(&app, login_with(SECRET_FORM, ip, &browser)).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert!(res.headers().get(SET_COOKIE).is_some());
+
+        let null_origin = [
+            ("host", host),
+            ("origin", "null"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let res = send(&app, login_with(SECRET_FORM, ip, &null_origin)).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(res.headers().get(SET_COOKIE).is_none());
+    }
+
     /// Every page behind the login, with the template it renders.
     const SESSION_PAGES: [(&str, &str); 6] = [
         ("/health", "health.html"),
@@ -1879,7 +1904,7 @@ mod tests {
             let h = res.headers();
             assert_eq!(h[CONTENT_SECURITY_POLICY], CSP, "{uri}");
             assert_eq!(h[X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
-            assert_eq!(h[REFERRER_POLICY], "no-referrer", "{uri}");
+            assert_eq!(h[REFERRER_POLICY], "same-origin", "{uri}");
             assert_eq!(h[CACHE_CONTROL], "no-store", "{uri}");
         }
     }
