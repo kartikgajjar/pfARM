@@ -145,3 +145,8 @@
 {"time": "2026-12-13T04:53:43-08:00", "item": "R040-2", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "3"}
 {"time": "2026-12-13T04:53:54-08:00", "item": "R040-2", "kind": "integrate-start", "pid": 80272, "note": "working level A0"}
 {"time": "2026-12-13T04:53:58-08:00", "item": "R040-2", "kind": "merged", "row": "R1"}
+{"time": "2026-12-13T09:20:18-08:00", "item": "R040-2", "kind": "row-added", "row": "R2", "note": "Version 0.5.0"}
+{"time": "2026-12-13T09:51:25-08:00", "item": "R040-2", "kind": "packet-start", "row": "R2", "note": "open"}
+{"time": "2026-12-13T09:56:26-08:00", "item": "R040-2", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-13T10:01:25-08:00", "item": "R040-2", "kind": "integrate-start", "pid": 73836, "note": "working level A0"}
+{"time": "2026-12-13T10:01:29-08:00", "item": "R040-2", "kind": "merged", "row": "R2"}
