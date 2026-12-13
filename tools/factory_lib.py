@@ -41,13 +41,19 @@ def refuse(msg: str):
     raise Refused(msg)
 
 
+def cli_ids(args: list[str]) -> tuple[str, str]:
+    """Item and row ids among CLI arguments (both id forms: PF-1 and R040-1), for the timing record."""
+    item = next((a for a in args if ID_RE.match(a)), "")
+    row = next((a for a in args if re.fullmatch(r"R\d+", a)), "")
+    return item, row
+
+
 def run_main(fn):
     """Run a CLI main; print REFUSED and exit 1 on Refused. Every run is timed into timings.jsonl."""
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     sub = args[0] if args and re.fullmatch(r"[a-z][a-z_-]*", args[0]) else "run"
     step = Path(sys.argv[0]).stem + "." + sub
-    item = next((a for a in args if re.fullmatch(r"[A-Z]+-\d+", a)), "")
-    row = next((a for a in args if re.fullmatch(r"R\d+", a)), "")
+    item, row = cli_ids(args)
     t0, code = time.perf_counter(), 1
     if step.startswith("timing."):
         t0 = None

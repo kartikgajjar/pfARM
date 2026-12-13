@@ -94,6 +94,19 @@ def _pairs(marks: list[dict], start: str, end: str) -> float:
     return round(total)
 
 
+def _author(rs: list[dict], marks: list[dict]) -> int:
+    """Author seconds: between the lead's dev_spawned and dev_done marks. Without those marks: from the packet's
+    start to the start of its first verify (first round only; it includes any time the author sat waiting)."""
+    if any(m["step"] == "lead.dev_spawned" for m in marks):
+        return _pairs(marks, "lead.dev_spawned", "lead.dev_done")
+    starts = [parse_time(r["time"]) for r in rs if r["step"] in ("dispatch.start", "start.worktree_add")]
+    verifies = [parse_time(r["time"]) - dt.timedelta(seconds=float(r.get("seconds", 0))) for r in rs
+                if r["step"] in ("dispatch.verify", "verify.proof")]
+    if not starts or not verifies:
+        return 0
+    return max(0, round((min(verifies) - min(starts)).total_seconds()))
+
+
 def item_summary(recs: list[dict], item: str) -> dict:
     """Per row of the item: author, verify, integrate, user-wait and wall seconds; then the item means."""
     rows: dict[str, list[dict]] = {}
@@ -105,8 +118,12 @@ def item_summary(recs: list[dict], item: str) -> dict:
         rs = sorted(rows[row], key=lambda r: parse_time(r["time"]))
         marks = [r for r in rs if r.get("kind") == "mark"]
         step = lambda s: round(sum(float(r.get("seconds", 0)) for r in rs if r["step"] == s and r.get("kind") != "mark"))
-        out.append({"row": row, "author_s": _pairs(marks, "lead.dev_spawned", "lead.dev_done"),
-                    "verify_s": step("dispatch.verify"), "integrate_s": step("dispatch.integrate"),
+        inner = lambda p: round(sum(float(r.get("seconds", 0)) for r in rs if r["step"].startswith(p)
+                                    and r["step"].count(".") == 1 and r.get("kind") != "mark"))
+        # the whole-command records are the measure; the inner steps stand in where the command record has no row
+        out.append({"row": row, "author_s": _author(rs, marks),
+                    "verify_s": step("dispatch.verify") or inner("verify."),
+                    "integrate_s": step("dispatch.integrate") or inner("integrate."),
                     "user_wait_s": _pairs(marks, "lead.user_asked", "lead.user_answered"),
                     "wall_s": round((parse_time(rs[-1]["time"]) - parse_time(rs[0]["time"])).total_seconds())})
     keys = ["author_s", "verify_s", "integrate_s", "user_wait_s", "wall_s"]

@@ -5,6 +5,8 @@
   dispatch.py start ITEM ROW            branch pf/ITEM-ROW from the default branch, in a side worktree
   dispatch.py worktree ITEM ROW         print the packet's worktree path
   dispatch.py verify ITEM ROW           run the verifier headless; write and commit the verdict on the packet branch
+  dispatch.py stalled [--minutes N]     running packets and the minutes since a file last changed in each worktree;
+                                        exit 1 when one is quiet for more than N minutes (default 10)
   dispatch.py look ITEM ROW --note N    record the user's human look (asks the user: on the ask list)
   dispatch.py deploy-check ITEM         refuse a deploy when privileged or risk paths changed without a current
                                         security review (docs/security/reviews/ITEM.md committed after the change)
@@ -16,6 +18,7 @@ Env: FACTORY_VERIFIER_CMD replaces the claude command in tests (reads the prompt
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import shlex
@@ -91,6 +94,49 @@ def cmd_start(a):
         print(f"release gate (warning, needed by ship): {w}", file=sys.stderr)
     print(str(path))
     return 0
+
+
+def last_change(path: Path) -> float:
+    """Newest modification time of a file in the worktree (build output and git data left out); 0 when none."""
+    newest = 0.0
+    for d, dirs, files in os.walk(path):
+        dirs[:] = [x for x in dirs if x not in (".git", "target", "__pycache__")]
+        for f in files:
+            try:
+                newest = max(newest, os.stat(os.path.join(d, f)).st_mtime)
+            except OSError:
+                pass
+    return newest
+
+
+def stall_state(started: float, newest: float, now: float, minutes: float) -> tuple[bool, str]:
+    """Is a running packet quiet for too long? Returns (stalled, one line for the lead)."""
+    age, touched = (now - started) / 60, newest > started + 5
+    quiet = (now - (newest if touched else started)) / 60
+    what = f"last file change {quiet:.0f} min ago" if touched else "no file changed since the start"
+    return quiet > minutes, f"running {age:.0f} min, {what}"
+
+
+def cmd_stalled(a):
+    """A packet whose author waits on a permission prompt changes no file. Two authors sat that way for 2 h and
+    1 h before anyone looked (learning 2026-12-13); this is the look, run a few minutes after each start."""
+    ctx = fl.Ctx()
+    need_main_tree(ctx)
+    rows, bad, now = stmod.Store(ctx).rows(), 0, dt.datetime.now().timestamp()
+    for key, v in sorted(rows.items()):
+        if v.get("state") != "doing" or not v.get("worktree"):
+            continue
+        wt = Path(v["worktree"])
+        if not wt.exists():
+            print(f"{key}: worktree {wt} is missing")
+            bad += 1
+            continue
+        stalled, line = stall_state(fl.parse_time(v["updated"]).timestamp(), last_change(wt), now, a.minutes)
+        print(f"{key}: {line}" + ("  <-- STALLED: read the author's last command; stop and restart it" if stalled else ""))
+        bad += stalled
+    if not any(v.get("state") == "doing" and v.get("worktree") for v in rows.values()):
+        print("no packet is running")
+    return 1 if bad else 0
 
 
 PRIVILEGED = ["crates/pfarm-helper/**", "**/*.service", "**/install.sh"]
@@ -388,11 +434,12 @@ def main():
         if n == "look":
             p.add_argument("--note", required=True)
     p = sp.add_parser("deploy-check"); p.add_argument("item")
+    p = sp.add_parser("stalled"); p.add_argument("--minutes", type=float, default=10)
     p = sp.add_parser("integrate"); p.add_argument("item")
     p.add_argument("--rows", default="", help="comma-separated rows to integrate, in this order (default: all)")
     a = ap.parse_args()
     return {"fingerprint": cmd_fingerprint, "start": cmd_start, "worktree": cmd_worktree, "verify": cmd_verify,
-            "look": cmd_look, "integrate": cmd_integrate, "deploy-check": cmd_deploy_check}[a.cmd](a)
+            "look": cmd_look, "integrate": cmd_integrate, "stalled": cmd_stalled, "deploy-check": cmd_deploy_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

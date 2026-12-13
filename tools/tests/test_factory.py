@@ -6,6 +6,7 @@ Run: python -m unittest discover -s tools/tests -v
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -576,6 +577,56 @@ class TimingSummaryTest(unittest.TestCase):
         c = timing.compare(recs, "PF-1", "PF-2")
         self.assertEqual(c["delta_mean_s"], {"author_s": -480, "verify_s": -40, "integrate_s": -30,
                                              "user_wait_s": -120, "wall_s": -720})
+
+
+class HarnessTimeTest(Base):
+    """Learning 2026-12-13: timings without an item id, no author time without lead marks, authors that sat unseen."""
+
+    def test_cli_ids_both_forms(self):
+        self.assertEqual(fl.cli_ids(["verify", "R040-1", "R2"]), ("R040-1", "R2"))
+        self.assertEqual(fl.cli_ids(["verify", "PF-1", "R12"]), ("PF-1", "R12"))
+        self.assertEqual(fl.cli_ids(["integrate", "R040-2"]), ("R040-2", ""))
+        self.assertEqual(fl.cli_ids(["stalled"]), ("", ""))
+
+    def test_summary_without_lead_marks(self):
+        import timing
+        recs = [
+            {"time": "2026-01-01T00:00:00Z", "step": "dispatch.start", "item": "R040-1", "row": "R1", "seconds": 1},
+            {"time": "2026-01-01T00:12:00Z", "step": "verify.proof", "item": "R040-1", "row": "R1", "seconds": 120},
+            {"time": "2026-01-01T00:13:00Z", "step": "verify.proof.test", "item": "R040-1", "row": "R1", "seconds": 50},
+            {"time": "2026-01-01T00:13:00Z", "step": "verify.verifier_call", "item": "R040-1", "row": "R1", "seconds": 60},
+            {"time": "2026-01-01T00:14:00Z", "step": "integrate.gate", "item": "R040-1", "row": "R1", "seconds": 2},
+        ]
+        row = timing.item_summary(recs, "R040-1")["rows"][0]
+        self.assertEqual((row["author_s"], row["verify_s"], row["integrate_s"]), (600, 180, 2))
+        marked = recs + [{"time": "2026-01-01T00:01:00Z", "kind": "mark", "step": "lead.dev_spawned", "item": "R040-1", "row": "R1"},
+                         {"time": "2026-01-01T00:05:00Z", "kind": "mark", "step": "lead.dev_done", "item": "R040-1", "row": "R1"}]
+        self.assertEqual(timing.item_summary(marked, "R040-1")["rows"][0]["author_s"], 240)
+
+    def test_stall_state(self):
+        sys.path.insert(0, str(SRC / "tools"))
+        import dispatch
+        self.assertEqual(dispatch.stall_state(0, 0, 300, 10), (False, "running 5 min, no file changed since the start"))
+        self.assertTrue(dispatch.stall_state(0, 2, 900, 10)[0])       # checkout times only: nothing written
+        self.assertEqual(dispatch.stall_state(0, 840, 900, 10), (False, "running 15 min, last file change 1 min ago"))
+        self.assertTrue(dispatch.stall_state(0, 60, 3600, 10)[0])     # wrote once, then quiet for an hour
+
+    def test_stalled_command(self):
+        r = self.r
+        self.assertIn("no packet is running", self.ok(r.tool("dispatch.py", "stalled")))
+        wt = self.start_row()
+        self.assertIn("PF-1/R1: running 0 min", self.ok(r.tool("dispatch.py", "stalled")))
+        old = dt.datetime.now().timestamp() - 3600
+        for d, dirs, files in os.walk(wt):
+            dirs[:] = [x for x in dirs if x != ".git"]
+            for f in files:
+                os.utime(os.path.join(d, f), (old, old))
+        st = r.root / ".factory/state/rows.json"
+        rows = json.loads(st.read_text(encoding="utf-8"))
+        rows["PF-1/R1"]["updated"] = dt.datetime.fromtimestamp(old).astimezone().isoformat(timespec="seconds")
+        st.write_text(json.dumps(rows), encoding="utf-8")
+        self.refused(r.tool("dispatch.py", "stalled"), "STALLED")
+        self.ok(r.tool("dispatch.py", "stalled", "--minutes", "90"))
 
 
 class LifecycleTest(unittest.TestCase):

@@ -26,7 +26,11 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 4. **Brief.** Write `docs/briefs/<item>-<row>.md` with `Fact: <path>[@sha]: <exact text>` lines, `Interface:`
    lines and `Bar:` lines; then `status.py ready <item> <row> --brief <file>`.
 5. **Start.** `python tools/dispatch.py start <item> <row>` (at most 3 at once), then spawn pf-dev with the worktree
-   path, the bar and the brief. Start prints `release gate (warning...)` lines for what ship will need (security
+   path, the bar and the brief. Three to five minutes after each spawn, and again whenever you wake while a
+   packet runs, run `python tools/dispatch.py stalled`: it lists each running packet with the minutes since a
+   file last changed and exits 1 when one is quiet for more than 10 minutes. A stalled author is most often
+   waiting on a permission prompt (R040-2: two authors sat 2 h and 1 h on a line that contained `wsl`): stop
+   it and start it again with the cause named. Start prints `release gate (warning...)` lines for what ship will need (security
    review, threat-model entry, rollback note, cargo audit and cargo deny). On an item's first row, turn each warning
    into a row or a lead task now, and run `ship.py <item> --version X.Y.Z --dry-run` once; do not leave them
    for ship time (PF-2 found them at ship and lost about 25 min).
@@ -44,7 +48,8 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
      has not answered for a while, do not queue more prompting commands; finish the non-prompting work, then
      ask once. (PF-2: an scp prompt waited 2 h, an ssh check 38 min.)
 9. **Built.** When every row is done: `status.py item-status <item> built`. Shipping is `ship.py` (asks).
-10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`. Mark the lead's own steps as
+10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`; without lead marks a row's
+    author time is taken from `dispatch.py start` to its first verify. Mark the lead's own steps as
     they happen: `python tools/timing.py mark lead.<step> --item <item> --row <row> [--note ...]` (brief_ready,
     dev_spawned, dev_done, dev_returned, user_asked, user_answered). After each row is verified or integrated, run
     `python tools/timing.py sync --item <item>` (writes each row's `timing` into backlog.json) and read
