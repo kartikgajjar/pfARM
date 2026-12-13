@@ -728,6 +728,30 @@
       "status": "decided",
       "created": "2026-12-12",
       "rows": []
+    },
+    {
+      "id": "R030-1",
+      "title": "Packaging: systemd units, install and uninstall scripts, default config (#5)",
+      "status": "in work",
+      "created": "2026-12-12",
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Units, default config, install and uninstall scripts",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "packaging/ holds systemd/pfarm.service, systemd/pfarm-helper.service, pfarm.toml, install.sh, uninstall.sh and README.md as docs/design/R030-1.md describes them (files, owners and modes, unit directives, script behaviour). Every deviation from the design record is listed with its reason in packaging/README.md.",
+            "The helper unit runs as root with group pfarm, a capability bounding set of CAP_NET_ADMIN only, and RuntimeDirectory=pfarm with mode 0750; CAP_NET_RAW, AF_PACKET and --capture-if appear only in the drop-in written by install.sh --capture-if IF (the interface name is checked against the same characters the helper accepts). The console unit runs as user and group pfarm with an empty bounding set, StateDirectory=pfarm and UMask=0027.",
+            "install.sh and uninstall.sh are POSIX sh (set -eu, no bash-only syntax), refuse to run without root unless --root DIR is given, never overwrite an existing config or hash file, and contain no nft, iptables, dnsmasq or pihole command and no write outside /usr/local/bin, /etc/systemd/system, /etc/pfarm, /var/lib/pfarm and the pfarm user and group.",
+            "Tests in cargo test --all (run on Linux, compiled everywhere): install into a staging root gives every path with the mode the design record names; a second install keeps a changed config and hash file; uninstall removes units and binaries and keeps /etc/pfarm and /var/lib/pfarm, and with --purge removes them; packaging/pfarm.toml parses with the real Config parser; the unit files carry the required directives; sh -n passes on both scripts; systemd-analyze verify passes on both units when the tool is on PATH.",
+            "README.md points to packaging/README.md and no longer says there is no install procedure; packaging/README.md gives install, upgrade, capture on and off, removal, and a plain list of what was not tested (the units under a real systemd with nft and conntrack, on arm64). No real address, interface, hostname or MAC of any network: placeholders only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R030-1-R1.md"
+        }
+      ]
     }
   ]
 }

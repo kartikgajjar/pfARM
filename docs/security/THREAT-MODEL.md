@@ -31,6 +31,16 @@ console); a malicious dependency (supply chain); a contributor (public repo).
   pfarm; no unsafe code in pfarm-classify.
 - Review: docs/security/reviews/PF-2.md. Rollback: docs/prd/rollback/PF-2.md.
 
+## R030-1: packaging (units and install scripts)
+- Spoofing: a fake helper socket -> the socket directory is root-owned and not group-writable (unit).
+- Tampering: the install script runs as root -> it writes only pfArm's own files, user and units; no firewall,
+  DHCP or DNS change; an existing config or hash file is never overwritten.
+- Repudiation: none (the journal records unit starts and stops).
+- Information disclosure: history and key files -> state directory 0750, UMask 0027, hash file 0600.
+- Denial of service: the console must not starve routing -> MemoryMax, CPU weight and Nice in both units.
+- Elevation: the helper keeps only CAP_NET_ADMIN (CAP_NET_RAW only with the capture drop-in); the console has no
+  capability; both units are sandboxed.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
