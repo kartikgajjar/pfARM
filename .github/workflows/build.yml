@@ -1,5 +1,6 @@
-# Reusable: cross-build the aarch64 musl binaries, package them with SHA-256 sums and an SBOM, then run the real
-# artifact on an arm64 runner. Used by ci.yml (every change) and release.yml (tags). Read-only token, no secrets.
+# Reusable: cross-build the aarch64 musl binaries, package them (tar.gz and the Debian arm64 package) with SHA-256
+# sums and an SBOM, then use the real artifacts on an arm64 runner: run the binaries, and take the package through
+# install, update, remove and purge under dpkg and systemd. Used by ci.yml (every change) and release.yml (tags). Read-only token, no secrets.
 name: build
 
 on:
@@ -87,6 +88,27 @@ jobs:
           tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -C dist -cf - "$name" \
             | gzip -n -9 > "dist/$name.tar.gz"
           rm -r "dist/$name"
+      # The Debian package (R040-2): the same binaries, laid out by packaging/deb/build-deb.sh and built with
+      # dpkg-deb alone. Built twice: the two files must be byte-identical.
+      - name: Debian package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          deb="pfarm_${VERSION}_arm64.deb"
+          sh packaging/deb/build-deb.sh "target/$TARGET/release" "$VERSION" dist
+          mkdir "$RUNNER_TEMP/again"
+          sh packaging/deb/build-deb.sh "target/$TARGET/release" "$VERSION" "$RUNNER_TEMP/again"
+          cmp "dist/$deb" "$RUNNER_TEMP/again/$deb"
+          dpkg-deb --info "dist/$deb"
+          dpkg-deb --contents "dist/$deb"
+      - name: Lint the package (lintian)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends lintian
+          lintian --version
+          lintian --fail-on error --info "dist/pfarm_${VERSION}_arm64.deb"
       - name: SBOM (SPDX, from Cargo.lock)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -98,7 +120,7 @@ jobs:
       - name: SHA-256 sums
         run: |
           cd dist
-          sha256sum -- *.tar.gz *.spdx.json > SHA256SUMS
+          sha256sum -- *.tar.gz *.deb *.spdx.json > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -111,7 +133,7 @@ jobs:
     name: run the artifact on arm64
     needs: build
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -144,3 +166,96 @@ jobs:
             echo "::error::pfarm serve with a missing config exited with $rc"
             exit 1
           fi
+      # The package under a real dpkg and systemd, as root, on arm64. The runner is thrown away afterwards.
+      - name: Package install, update, remove, purge
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          deb="$PWD/dist/pfarm_${VERSION}_arm64.deb"
+          fail() { echo "::error::$1"; exit 1; }
+          is() { [ "$2" = "$3" ] || fail "$1: got '$2', expected '$3'"; }
+          login() { curl -sk --retry 15 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/login; }
+          journal() { sudo journalctl --no-pager -n 40 -u pfarm.service -u pfarm-helper.service || true; }
+          trap journal EXIT
+
+          echo "::group::install"
+          sudo apt-get install -y "$deb"
+          is "package state" "$(dpkg-query -W -f='${Status} ${Version}' pfarm)" "install ok installed $VERSION"
+          case "$(/usr/bin/pfarm --version)" in
+            "pfArm $VERSION ("*) ;;
+            *) fail "/usr/bin/pfarm --version does not report $VERSION" ;;
+          esac
+          is "/etc/pfarm" "$(sudo stat -c '%U:%G %a' /etc/pfarm)" "root:pfarm 750"
+          is "config" "$(sudo stat -c '%U:%G %a' /etc/pfarm/pfarm.toml)" "root:pfarm 640"
+          is "state directory" "$(sudo stat -c '%U:%G %a' /var/lib/pfarm)" "pfarm:pfarm 750"
+          is "hash file" "$(sudo stat -c '%U:%G %a %s' /var/lib/pfarm/admin.hash)" "pfarm:pfarm 600 0"
+          is "user shell" "$(getent passwd pfarm | cut -d: -f7)" "/usr/sbin/nologin"
+          [ ! -e /var/lib/pfarm-enable ] || fail "the enable marker is left"
+          [ ! -e /var/lib/pfarm-install ] || fail "the staging directory is left"
+          [ ! -e /etc/systemd/system/pfarm-helper.service.d ] || fail "the package installed a drop-in"
+          systemd-analyze verify /usr/lib/systemd/system/pfarm.service /usr/lib/systemd/system/pfarm-helper.service
+          is "console enabled" "$(systemctl is-enabled pfarm.service)" "enabled"
+          is "helper enabled" "$(systemctl is-enabled pfarm-helper.service)" "enabled"
+          is "helper" "$(systemctl is-active pfarm-helper.service || true)" "active"
+          # No admin secret yet: the console must not run (ConditionFileNotEmpty).
+          is "console before the secret is set" "$(systemctl is-active pfarm.service || true)" "inactive"
+          echo "::endgroup::"
+
+          echo "::group::set the admin secret (a throwaway test value), start the console"
+          # pfarm passwd reads from a terminal only: script gives it one, and the value is typed twice.
+          t="ci-throwaway-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          { sleep 2; printf '%s\n' "$t"; sleep 2; printf '%s\n' "$t"; sleep 2; } \
+            | script -qec "sudo -u pfarm /usr/bin/pfarm passwd" /dev/null >/dev/null
+          [ "$(sudo stat -c %s /var/lib/pfarm/admin.hash)" -gt 0 ] || fail "pfarm passwd wrote no hash"
+          is "hash file after passwd" "$(sudo stat -c '%U:%G %a' /var/lib/pfarm/admin.hash)" "pfarm:pfarm 600"
+          sudo systemctl start pfarm.service
+          is "login page" "$(login)" "200"
+          is "console" "$(systemctl is-active pfarm.service)" "active"
+          is "console user" "$(ps -o user= -p "$(systemctl show -p MainPID --value pfarm.service)")" "pfarm"
+          echo "::endgroup::"
+
+          echo "::group::update (the same package again): config, hash and a disabled unit are kept"
+          echo "# kept by the update" | sudo tee -a /etc/pfarm/pfarm.toml >/dev/null
+          before="$(sudo sha256sum /var/lib/pfarm/admin.hash /etc/pfarm/pfarm.toml)"
+          sudo systemctl disable pfarm.service
+          sudo apt-get install -y --reinstall "$deb"
+          is "config and hash" "$(sudo sha256sum /var/lib/pfarm/admin.hash /etc/pfarm/pfarm.toml)" "$before"
+          is "a unit the administrator disabled" "$(systemctl is-enabled pfarm.service || true)" "disabled"
+          is "login page after the update" "$(login)" "200"
+          is "helper after the update" "$(systemctl is-active pfarm-helper.service || true)" "active"
+          echo "::endgroup::"
+
+          echo "::group::remove: config and data stay, nothing runs"
+          sudo apt-get remove -y pfarm
+          for p in /usr/bin/pfarm /usr/bin/pfarm-helper /usr/lib/systemd/system/pfarm.service \
+              /usr/lib/systemd/system/pfarm-helper.service; do
+            [ ! -e "$p" ] || fail "left after remove: $p"
+          done
+          is "config and hash after remove" "$(sudo sha256sum /var/lib/pfarm/admin.hash /etc/pfarm/pfarm.toml)" "$before"
+          ! pgrep -x pfarm >/dev/null || fail "the console still runs"
+          ! pgrep -x pfarm-helper >/dev/null || fail "the helper still runs"
+          echo "::endgroup::"
+
+          echo "::group::install again: enabled and running again, config and hash kept"
+          sudo apt-get install -y "$deb"
+          is "console enabled again" "$(systemctl is-enabled pfarm.service)" "enabled"
+          is "helper enabled again" "$(systemctl is-enabled pfarm-helper.service)" "enabled"
+          is "config and hash after the reinstall" "$(sudo sha256sum /var/lib/pfarm/admin.hash /etc/pfarm/pfarm.toml)" "$before"
+          is "login page after the reinstall" "$(login)" "200"
+          echo "::endgroup::"
+
+          echo "::group::purge: nothing is left"
+          sudo apt-get purge -y pfarm
+          for p in /etc/pfarm /var/lib/pfarm /var/lib/pfarm-enable /var/lib/pfarm-install /usr/share/pfarm \
+              /usr/bin/pfarm /usr/bin/pfarm-helper /usr/lib/systemd/system/pfarm.service \
+              /usr/lib/systemd/system/pfarm-helper.service \
+              /etc/systemd/system/multi-user.target.wants/pfarm.service \
+              /etc/systemd/system/multi-user.target.wants/pfarm-helper.service; do
+            if sudo test -e "$p" || sudo test -L "$p"; then fail "left after purge: $p"; fi
+          done
+          ! getent passwd pfarm >/dev/null || fail "user pfarm is left"
+          ! getent group pfarm >/dev/null || fail "group pfarm is left"
+          ! pgrep -x pfarm >/dev/null || fail "the console still runs"
+          ! pgrep -x pfarm-helper >/dev/null || fail "the helper still runs"
+          echo "::endgroup::"
+          trap - EXIT
