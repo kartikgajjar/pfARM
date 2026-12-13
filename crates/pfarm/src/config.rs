@@ -108,6 +108,23 @@ mod tests {
     }
 
     #[test]
+    fn packaged_default_config_parses() {
+        let text = include_str!("../../../packaging/pfarm.toml");
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c, Config::default());
+        assert!(c.listen.ip().is_loopback());
+        // The commented keys are real keys and show the defaults (placeholders left out).
+        let shown: String = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("# "))
+            .filter(|l| l.contains(" = \"") && !l.contains('<'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(shown.lines().count(), 5, "{shown}");
+        assert_eq!(Config::parse(&shown).unwrap(), Config::default());
+    }
+
+    #[test]
     fn unknown_key_and_bad_address_are_refused() {
         assert!(Config::parse("lisen = \"x\"").is_err());
         assert!(Config::parse("listen = \"not an address\"").is_err());

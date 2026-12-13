@@ -33,8 +33,10 @@ sha256sum -c SHA256SUMS
 gh attestation verify pfarm-<version>-aarch64-unknown-linux-musl.tar.gz -R kartikgajjar/pfArm
 ```
 
-There is no supported install procedure yet (pre-alpha). `pfarm --version` prints the version, commit and build
-date; `pfarm passwd` sets the admin password; `pfarm serve --config <file>` runs the console.
+To install on a Debian arm64 router (pre-alpha, not yet tested on a router), follow
+[packaging/README.md](packaging/README.md): systemd units, an install and an uninstall script and a default config.
+`pfarm --version` prints the version, commit and build date; `pfarm passwd` sets the admin password;
+`pfarm serve --config <file>` runs the console.
 
 ## Build and test from source
 

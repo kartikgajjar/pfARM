@@ -1,0 +1,76 @@
+{
+  "item": "R030-1",
+  "row": "R1",
+  "run": "3",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "bbdee6430e31f6e2d9ebfca30d5db7b65721a2156de9a747a579227bf4023c56",
+  "support_fingerprint": "ce0c33e4e576de73a4c1ad6f3ab778b8bdefbc6b6b62a46a024e2d99413c30be",
+  "product_files": {
+    "crates/pfarm/src/config.rs": "7b8d9d67016964c1a1186b6d516dd300888817a4",
+    "crates/pfarm/tests/packaging.rs": "e855d6b671e9ee21fd01bc2499ddce496ffff112",
+    "packaging/install.sh": "ae92541a7d6949d01c1de2219a81f15fe754d856",
+    "packaging/pfarm.toml": "1857f1948cff192c5ca65181fea7d53ed346b966",
+    "packaging/systemd/pfarm-helper.service": "8bf4230859a4baed84cefef1c5ed8a55c86898b0",
+    "packaging/systemd/pfarm.service": "8e4a53483bf914c8329870feb4c9b6813cf4174a",
+    "packaging/uninstall.sh": "e38ae9c58684162efbbc7906107d177ad10e14db"
+  },
+  "head": "e37d04946ea89dc3ffa32f0d40cf35f1af780b76",
+  "checked": [
+    {
+      "bar": "packaging/ holds the six files as docs/design/R030-1.md describes (files, owners and modes, unit directives, script behaviour); every deviation listed with its reason in packaging/README.md",
+      "result": "met",
+      "evidence": "All six files are in the diff. install.sh sets the owners and modes from R030-1.md:23 and :29-33 (/usr/local/bin 0755, units 0644, /etc/pfarm root:pfarm 0750, pfarm.toml root:pfarm 0640, admin.hash pfarm:pfarm 0600, /var/lib/pfarm pfarm:pfarm 0750). The units carry the R030-1.md:39-52 directives. Script behaviour matches R030-1.md:59-67. The 'Deviations from the design record' section of packaging/README.md lists StateDirectoryMode, ConditionFileNotEmpty, /var/lib/pfarm creation, --bin-dir, the owner manifest, the extra hardening directives, the drop-in restatement, keeping the drop-in on upgrade, the /run/pfarm check and the MemoryMax/CPUWeight/Nice values, each with its reason. Two additions are described elsewhere in the README but are not in that section (see the notes)."
+    },
+    {
+      "bar": "Helper root/group pfarm, CAP_NET_ADMIN-only bounding set, RuntimeDirectory=pfarm 0750; CAP_NET_RAW/AF_PACKET/--capture-if only in the install.sh drop-in with the interface name checked as the helper checks it; console pfarm:pfarm, empty bounding set, StateDirectory=pfarm, UMask=0027",
+      "result": "met",
+      "evidence": "pfarm-helper.service: User=root, Group=pfarm, CapabilityBoundingSet=CAP_NET_ADMIN, RuntimeDirectory=pfarm, RuntimeDirectoryMode=0750. pfarm.service: User/Group=pfarm, CapabilityBoundingSet= (empty), StateDirectory=pfarm, UMask=0027. install.sh valid_if_name ('' | *[!A-Za-z0-9._-]*, ${#1} <= 15, under LC_ALL=C) matches crates/pfarm-helper/src/capture.rs:185 and is called by parse_args at main.rs:105-106. The name is checked during argument parsing, before anything is written. Tests helper_unit_carries_the_required_directives, console_unit_carries_the_required_directives and capture_appears_only_in_the_install_script_drop_in cover the units; capture_drop_in_is_written_only_with_a_valid_interface covers the cases ;id, $(id) and an embedded newline. The helper takes the socket group from the directory's gid (main.rs:318, 345), so RuntimeDirectory plus Group=pfarm gives the socket the pfarm group."
+    },
+    {
+      "bar": "install.sh/uninstall.sh POSIX sh, set -eu, refuse without root unless --root, never overwrite config/hash, no nft/iptables/dnsmasq/pihole command, no write outside the allowed paths and the pfarm user/group",
+      "result": "met",
+      "evidence": "Both scripts start with #!/bin/sh and set -eu, and both do the id -u refusal (install.sh and uninstall.sh after argument parsing). install.sh uses '[ -e ] -> kept' for pfarm.toml and admin.hash. No firewall, DNS or DHCP command is run. Writes go only under usr/local/bin, etc/systemd/system, etc/pfarm and var/lib/pfarm, plus the account commands. Tests: scripts_are_posix_sh_and_run_no_firewall_dns_or_dhcp_command, scripts_refuse_without_root_or_root_dir (/, //, a symlink to /, a missing directory), second_install_keeps_a_changed_config_and_hash_file, and only_allowed_paths inside uninstall_keeps_data_and_purge_removes_it. uninstall.sh now gates userdel and groupdel with is_system_account, which fixes the run-2 note; the purge_deletes_the_pfarm_account_only_when_it_is_a_system_account test covers it."
+    },
+    {
+      "bar": "Tests in cargo test --all (run on Linux, compiled everywhere): staged install modes, second install keeps config/hash, uninstall and --purge, pfarm.toml parses with the real Config parser, unit directives, sh -n, systemd-analyze verify when on PATH",
+      "result": "met",
+      "evidence": "crates/pfarm/tests/packaging.rs has install_gives_every_path_its_owner_and_mode, second_install_keeps_a_changed_config_and_hash_file, uninstall_keeps_data_and_purge_removes_it, sh_n_passes_on_both_scripts and systemd_analyze_verify_passes_when_present. crates/pfarm/src/config.rs has packaged_default_config_parses, which uses Config::parse. repo() reads std::env::var(\"CARGO_MANIFEST_DIR\") at run time. Proof: cargo test --all exit 0 (Windows), and 'linux_proof: 4 Linux test binaries, 0 failed', exit 0."
+    },
+    {
+      "bar": "README.md points to packaging/README.md and drops 'no install procedure'; packaging/README.md gives install, upgrade, capture on/off, removal and a not-tested list (real systemd with nft and conntrack, arm64); placeholders only",
+      "result": "met",
+      "evidence": "The README.md diff adds the link and removes the old sentence. packaging/README.md has the sections Install, Upgrade, Capture on and off, Removal and Not tested; Not tested names real systemd with nft and conntrack, and arm64. The only addresses are 127.0.0.1 and 192.0.2.1, and the placeholders are <LAN_ADDR>, <LAN_IF>, <WAN_IF> and <LAN_CIDR>. The packaging_files_are_lf_and_hold_no_real_address and readmes_give_the_procedure tests check this. .gitattributes:2 already forces eol=lf."
+    },
+    {
+      "bar": "python tools/dev.py check passes; no new crate in Cargo.lock",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0. Cargo.lock is not among the changed files; tempfile is an existing dev-dependency."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "packaging/README.md",
+      "text": "Two additions to the design record are described elsewhere in packaging/README.md but are not in the 'Deviations from the design record' section. First, pfarm.service has Wants=/After=network-online.target; its reason is given in the Units section. Second, uninstall.sh --purge also removes the group pfarm, while R030-1.md:65 says 'the user'; the Removal section describes this. Both have a reason in the README, so the Bar line holds, but listing them in the Deviations section would keep it complete."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/install.sh",
+      "text": "usermod -a -G pihole pfarm changes the pihole group's member list in /etc/group. It is outside the literal 'pfarm user and group' wording of Bar 3, but R030-1.md:59-60 requires it, and the README says the console gets every file group pihole may read. The security review should accept this explicitly."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/systemd/pfarm-helper.service",
+      "text": "The unit comments (lines 6-8) contain the text '--capture-if'. No directive contains it, which is what the Bar means and what the test checks. The sandbox choices (PrivateDevices, MemoryDenyWriteExecute, RestrictAddressFamilies with nft, conntrack and systemctl is-active) are still unproven under a real systemd. They are listed under Not tested and need the security review or a device test before ship."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/tests/packaging.rs",
+      "text": "systemd_analyze_verify_passes_when_present skips quietly when the tool is missing, and the proof output does not show whether it ran under WSL. The Bar's 'when on PATH' wording allows that, but the evidence log should record which happened."
+    }
+  ],
+  "evidence": ".factory/evidence/R030-1-R1-3",
+  "time": "2026-12-12T20:05:14-08:00"
+}

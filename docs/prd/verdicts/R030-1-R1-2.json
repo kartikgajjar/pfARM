@@ -1,0 +1,71 @@
+{
+  "item": "R030-1",
+  "row": "R1",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "c99576451f251a100d61968aab21478d763cafe9de050073c62de93c5c196660",
+  "support_fingerprint": "a225c15e32ab96514469257063c667b324a6e3e5f2c4691f662ba19aad8832d9",
+  "product_files": {
+    "crates/pfarm/src/config.rs": "7b8d9d67016964c1a1186b6d516dd300888817a4",
+    "crates/pfarm/tests/packaging.rs": "f366d13bad2d9c64a8573d5c8ea5d00a8285bfa2",
+    "packaging/install.sh": "127e70311a208597e21eb0c1506063c59b195c47",
+    "packaging/pfarm.toml": "1857f1948cff192c5ca65181fea7d53ed346b966",
+    "packaging/systemd/pfarm-helper.service": "8bf4230859a4baed84cefef1c5ed8a55c86898b0",
+    "packaging/systemd/pfarm.service": "40dc104eb54dbdbe259355abd4f88f4bf968ff89",
+    "packaging/uninstall.sh": "92a625002481cdf52d343fbff3936b9b74ed919a"
+  },
+  "head": "da3b318503d5b9b179acd6529da6bc30f2d62705",
+  "checked": [
+    {
+      "bar": "packaging/ holds the six files as docs/design/R030-1.md describes; every deviation listed with its reason in packaging/README.md",
+      "result": "met",
+      "evidence": "All six files are in the diff. install.sh puts each path with the owner and mode in R030-1.md:23,27-33. The units carry the directives in R030-1.md:39-52. Script behaviour matches R030-1.md:59-67. The 'Deviations from the design record' section of packaging/README.md lists each extra with its reason: StateDirectoryMode, ConditionFileNotEmpty, the /var/lib/pfarm creation, --bin-dir, the owner manifest, the extra hardening directives, the drop-in restatement, keeping the drop-in on upgrade, /run/pfarm checked in the unit, and the MemoryMax/CPUWeight/Nice values."
+    },
+    {
+      "bar": "Helper root/group pfarm, CAP_NET_ADMIN-only bounding set, RuntimeDirectory=pfarm 0750; CAP_NET_RAW/AF_PACKET/--capture-if only in the install.sh drop-in with the interface name checked as the helper checks it; console pfarm:pfarm, empty bounding set, StateDirectory=pfarm, UMask=0027",
+      "result": "met",
+      "evidence": "pfarm-helper.service: User=root, Group=pfarm, CapabilityBoundingSet=CAP_NET_ADMIN, RuntimeDirectory=pfarm, RuntimeDirectoryMode=0750. pfarm.service: User/Group=pfarm, CapabilityBoundingSet= (empty), StateDirectory=pfarm, UMask=0027. install.sh valid_if_name (case '' | *[!A-Za-z0-9._-]*, length <= 15, LC_ALL=C) matches crates/pfarm-helper/src/capture.rs:185-191, and the name is checked while the arguments are parsed, before anything is written. Tests: helper_unit_carries_the_required_directives, console_unit_carries_the_required_directives, capture_appears_only_in_the_install_script_drop_in, capture_drop_in_is_written_only_with_a_valid_interface (this one includes the injection cases eth0;id, $(id) and a newline)."
+    },
+    {
+      "bar": "install.sh/uninstall.sh POSIX sh with set -eu, refuse without root unless --root, never overwrite config/hash, no nft/iptables/dnsmasq/pihole command, no write outside the allowed paths",
+      "result": "met",
+      "evidence": "Both scripts start with #!/bin/sh and set -eu and use no bash-only syntax (${#1}, !, cd -- are POSIX). Both have the id -u refusal. Both use '[ -e ] -> kept' for pfarm.toml and admin.hash. Tests: scripts_are_posix_sh_and_run_no_firewall_dns_or_dhcp_command, scripts_refuse_without_root_or_root_dir (also covers --root /, //, a link to / and a missing directory), second_install_keeps_a_changed_config_and_hash_file, and only_allowed_paths inside uninstall_keeps_data_and_purge_removes_it. The only writes outside the four directories are the pfarm user and group (plus pihole group membership, as the design requires)."
+    },
+    {
+      "bar": "Tests in cargo test --all (run on Linux): staged install modes, second install keeps config/hash, uninstall and --purge, pfarm.toml parses with the real parser, unit directives, sh -n, systemd-analyze verify when present",
+      "result": "met",
+      "evidence": "The run-1 blocker is fixed: packaging.rs repo() now reads std::env::var(\"CARGO_MANIFEST_DIR\") with env!() as the fallback. tools/linux_proof.py:78 sets that variable at run time. Proof: 'linux_proof: 4 Linux test binaries, 0 failed', exit 0, and the packaging test binary is one of the four. Tests present: install_gives_every_path_its_owner_and_mode, second_install_keeps_a_changed_config_and_hash_file, uninstall_keeps_data_and_purge_removes_it, config.rs packaged_default_config_parses (Config::parse), the two unit-directive tests, sh_n_passes_on_both_scripts, systemd_analyze_verify_passes_when_present."
+    },
+    {
+      "bar": "README.md points to packaging/README.md and drops 'no install procedure'; packaging/README.md gives install, upgrade, capture on/off, removal and a not-tested list; placeholders only",
+      "result": "met",
+      "evidence": "The README.md diff adds the link and removes the old sentence. packaging/README.md has the sections Install, Upgrade, Capture on and off, Removal and Not tested (real systemd with nft/conntrack; arm64). The only addresses are 127.0.0.1 and 192.0.2.1; everything else is a placeholder (<LAN_ADDR>, <LAN_IF>, <WAN_IF>, <LAN_CIDR>). Test packaging_files_are_lf_and_hold_no_real_address scans every packaging file; readmes_give_the_procedure checks the sections."
+    },
+    {
+      "bar": "python tools/dev.py check passes; no new crate in Cargo.lock",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0. Cargo.lock is not among the changed files; tempfile is an existing dev-dependency."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "packaging/uninstall.sh",
+      "text": "uninstall.sh --purge runs userdel pfarm and groupdel pfarm without the system_account check that install.sh applies. If an account named pfarm exists that install.sh never created (for example, uninstall run on a host where install never ran), --purge would delete it. Consider reusing system_account before userdel and groupdel; the security review should look at this."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/systemd/pfarm-helper.service",
+      "text": "The sandbox choices are not shown to work under a real systemd: PrivateDevices, MemoryDenyWriteExecute, and RestrictAddressFamilies=AF_UNIX AF_NETLINK for nft and conntrack (and AF_UNIX for the console's systemctl is-active). packaging/README.md 'Not tested' lists this correctly. Confirm it on a device, or in the security review, before ship."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/tests/packaging.rs",
+      "text": "systemd_analyze_verify_passes_when_present skips quietly when systemd-analyze is missing. The proof output shown does not say whether it ran under WSL or was skipped. That is acceptable under the Bar wording ('when the tool is on PATH'), but the lead may want the evidence log to record which one happened."
+    }
+  ],
+  "evidence": ".factory/evidence/R030-1-R1-2",
+  "time": "2026-12-12T19:57:26-08:00"
+}

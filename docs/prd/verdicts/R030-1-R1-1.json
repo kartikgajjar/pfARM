@@ -1,0 +1,76 @@
+{
+  "item": "R030-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "e660bee98c1621a3511c2a155afb8ffe1828b04bcff7efedc60f07bb7a41d8a5",
+  "support_fingerprint": "e06ceb63554be8cf7f26fe15ccc3132a80a01277c527e08130055a9ef7136df0",
+  "product_files": {
+    "crates/pfarm/src/config.rs": "7b8d9d67016964c1a1186b6d516dd300888817a4",
+    "crates/pfarm/tests/packaging.rs": "5c584bcbc743692926120a537503f83ae8de7ec0",
+    "packaging/install.sh": "9584d5beb1f67579bcd8de2ff552bf782eaaf8d1",
+    "packaging/pfarm.toml": "1857f1948cff192c5ca65181fea7d53ed346b966",
+    "packaging/systemd/pfarm-helper.service": "a17f19d80fa56a4eaa5345c18d0a187d8c580510",
+    "packaging/systemd/pfarm.service": "243d0aa65fc8aec0ceb4d18a1ab10957c0d7626d",
+    "packaging/uninstall.sh": "04009c6d3651cd3e56324f6ac20ba43de06b1668"
+  },
+  "head": "959075c987e18457c755470958cd48df24b2bc28",
+  "checked": [
+    {
+      "bar": "packaging/ holds the six files as docs/design/R030-1.md describes; every deviation listed with its reason in packaging/README.md",
+      "result": "met",
+      "evidence": "Files, owners and modes in install.sh match the R030-1.md:27-33 table; unit directives match R030-1.md:39-52; packaging/README.md 'Deviations from the design record' lists StateDirectoryMode, ConditionFileNotEmpty, the /var/lib/pfarm creation, --bin-dir, the owner manifest, the drop-in restatement, keeping the drop-in on upgrade, and the MemoryMax/CPUWeight/Nice values."
+    },
+    {
+      "bar": "Helper root/group pfarm, bounding set CAP_NET_ADMIN, RuntimeDirectory=pfarm 0750; CAP_NET_RAW/AF_PACKET/--capture-if only in the install.sh drop-in with a checked interface name; console pfarm:pfarm, empty bounding set, StateDirectory=pfarm, UMask=0027",
+      "result": "met",
+      "evidence": "packaging/systemd/pfarm-helper.service:15-29; pfarm.service:15-28; install.sh valid_if_name ('' | *[!A-Za-z0-9._-]* and length <= 15), checked during argument parsing before anything is written; the drop-in printf in install.sh. The directives are asserted in the tests helper_unit_carries_the_required_directives, console_unit_carries_the_required_directives and capture_appears_only_in_the_install_script_drop_in (text tests, which passed on Windows)."
+    },
+    {
+      "bar": "Scripts POSIX sh, set -eu, refuse without root unless --root, never overwrite config/hash, no nft/iptables/dnsmasq/pihole command, no write outside the allowed paths",
+      "result": "met",
+      "evidence": "Read of install.sh and uninstall.sh: #!/bin/sh, set -eu, an id -u check, '[ -e ] -> kept' for the config and the hash file, and writes only under usr/local/bin, etc/systemd/system, etc/pfarm and var/lib/pfarm (plus their parents). scripts_are_posix_sh_and_run_no_firewall_dns_or_dhcp_command passed on Windows. The behavioural checks (only_allowed_paths, scripts_refuse_without_root_or_root_dir) are cfg(unix) and are not shown passing; see the next line."
+    },
+    {
+      "bar": "Tests in cargo test --all (run on Linux): staged install modes, second install keeps config/hash, uninstall and --purge, pfarm.toml parses, unit directives, sh -n, systemd-analyze verify when present",
+      "result": "not met",
+      "evidence": "The proof says linux_proof.py exited 1 ('linux_proof: 4 Linux test binaries, 1 failed'). crates/pfarm/tests/packaging.rs:9 builds the repo root with env!(\"CARGO_MANIFEST_DIR\"), which bakes in the Windows path at compile time. tools/linux_proof.py:76-77 says tests run under WSL must read std::env::var(\"CARGO_MANIFEST_DIR\"), as crates/pfarm/src/web.rs:738-739 does. Under WSL every read() of packaging/* therefore fails, so none of the cfg(unix) install, uninstall, sh -n or systemd-analyze tests is shown passing on Linux. config.rs packaged_default_config_parses uses include_str! and is fine."
+    },
+    {
+      "bar": "README.md points to packaging/README.md, no 'no install procedure'; packaging/README.md gives install, upgrade, capture on/off, removal, a not-tested list; placeholders only",
+      "result": "met",
+      "evidence": "README.md diff (link to packaging/README.md, old sentence removed); packaging/README.md has the sections Install, Upgrade, Capture on and off, Removal and Not tested (real systemd with nft and conntrack, arm64). The only addresses are 127.0.0.1 and 192.0.2.1, plus the placeholders <LAN_ADDR>, <LAN_IF>, <WAN_IF> and <LAN_CIDR>."
+    },
+    {
+      "bar": "python tools/dev.py check passes; no new crate in Cargo.lock",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0, cargo clippy --all-targets -D warnings exit 0, cargo test --all exit 0 (on Windows). Cargo.lock is not in the changed files, and tempfile is an existing dev-dependency."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/tests/packaging.rs",
+      "text": "repo() uses env!(\"CARGO_MANIFEST_DIR\") (line 9). The Linux proof runs the test binaries in WSL with CARGO_MANIFEST_DIR set at run time (tools/linux_proof.py:76-78), so the compiled-in Windows path does not resolve and the packaging test binary fails: linux_proof reports 4 binaries, 1 failed. So the Linux-only tests (staged install modes and owners, second install keeps config and hash, uninstall and --purge, refusal without root, sh -n, systemd-analyze verify) have no passing evidence. Fix: read std::env::var(\"CARGO_MANIFEST_DIR\") with env!() as the fallback, as crates/pfarm/src/web.rs:738 does, then rerun linux_proof.py until it exits 0."
+    },
+    {
+      "severity": "note",
+      "text": "The brief told the author to 'find the repo root from CARGO_MANIFEST_DIR' without the run-time std::env::var rule that tools/linux_proof.py:76-77 requires. Add that rule to future briefs that add tests reading repo files."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/systemd/pfarm-helper.service",
+      "text": "The PrivateDevices, MemoryDenyWriteExecute and RestrictAddressFamilies choices for nft, conntrack and systemctl is-active are not shown to work under a real systemd. packaging/README.md 'Not tested' lists this correctly; the security review of packaging/ should confirm it before ship."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/install.sh",
+      "text": "With --root, mkdir -p creates $ROOT/var/lib as a parent. Only a parent of an allowed path is written, and only_allowed_paths permits that. Fine; noted for the reviewer."
+    }
+  ],
+  "evidence": ".factory/evidence/R030-1-R1-1",
+  "time": "2026-12-12T19:24:35-08:00",
+  "cause": "brief-gap"
+}
