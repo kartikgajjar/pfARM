@@ -718,6 +718,7 @@ impl Traffic {
             outside,
             windows,
             device: device_view,
+            csrf: crate::web::Csrf::default(),
         }
     }
 }
@@ -968,6 +969,8 @@ pub struct TrafficPage {
     pub outside: Vec<OutsideRow>,
     pub windows: Vec<Window>,
     pub device: Option<DeviceView>,
+    /// Set by `web.rs` when the page is rendered for a session.
+    pub csrf: crate::web::Csrf,
 }
 
 fn device_link(ip: &IpAddr) -> String {
