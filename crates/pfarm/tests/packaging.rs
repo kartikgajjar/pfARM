@@ -3,10 +3,14 @@
 //! The parts that run a Unix shell are `#[cfg(unix)]`; the text checks run everywhere.
 //! (`packaging/pfarm.toml` is parsed with the real `Config` parser in `src/config.rs`.)
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+/// The repository root. Read at run time first: a test binary built on one OS may run on
+/// another (WSL), where the compiled-in path does not exist.
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    let dir = std::env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    PathBuf::from(dir).join("../..")
 }
 
 fn packaging(rel: &str) -> PathBuf {
@@ -56,8 +60,36 @@ const COMMON: &[(&str, &str)] = &[
     ("MemoryDenyWriteExecute", "yes"),
     ("RestrictRealtime", "yes"),
     ("SystemCallArchitectures", "native"),
+    ("ProtectKernelTunables", "yes"),
+    ("ProtectKernelLogs", "yes"),
+    ("ProtectClock", "yes"),
+    ("ProtectHostname", "yes"),
+    ("RestrictSUIDSGID", "yes"),
     ("Restart", "on-failure"),
+    ("StartLimitIntervalSec", "300"),
+    ("StartLimitBurst", "10"),
 ];
+
+/// The `[Section]` each `Key=` line sits in.
+fn section_of(text: &str, key: &str) -> Vec<String> {
+    let mut section = String::new();
+    let mut out = Vec::new();
+    for l in text.lines().map(str::trim) {
+        if l.starts_with('[') {
+            section = l.to_string();
+        } else if l.starts_with(&format!("{key}=")) {
+            out.push(section.clone());
+        }
+    }
+    out
+}
+
+/// Start rate limits belong to [Unit]: in [Service] systemd ignores them with a warning.
+fn check_start_limits(text: &str, unit: &str) {
+    for key in ["StartLimitIntervalSec", "StartLimitBurst"] {
+        assert_eq!(section_of(text, key), ["[Unit]"], "{unit}: {key}");
+    }
+}
 
 fn check_common(d: &[(String, String)], unit: &str) {
     for (k, v) in COMMON {
@@ -86,6 +118,7 @@ fn helper_unit_carries_the_required_directives() {
     let text = read("systemd/pfarm-helper.service");
     let d = directives(&text);
     check_common(&d, "pfarm-helper.service");
+    check_start_limits(&text, "pfarm-helper.service");
     let u = "pfarm-helper.service";
     has_one(&d, "User", "root", u);
     has_one(&d, "Group", "pfarm", u);
@@ -106,7 +139,10 @@ fn console_unit_carries_the_required_directives() {
     let text = read("systemd/pfarm.service");
     let d = directives(&text);
     check_common(&d, "pfarm.service");
+    check_start_limits(&text, "pfarm.service");
     let u = "pfarm.service";
+    // health.rs runs df and systemctl by bare name.
+    has_one(&d, "Environment", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", u);
     has_one(&d, "User", "pfarm", u);
     has_one(&d, "Group", "pfarm", u);
     has_one(&d, "CapabilityBoundingSet", "", u);
@@ -302,6 +338,7 @@ mod unix {
     use super::*;
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::process::{Command, Output};
 
     struct Stage {
@@ -633,11 +670,152 @@ mod unix {
         // --root must name an existing directory other than /.
         for args in [
             &["--root", "/"][..],
+            &["--root", "//"],
+            &["--root", "///"],
             &["--root", ""],
             &["--root", "/nonexistent/pfarm"],
         ] {
             assert!(!sh("install.sh", args).status.success(), "{args:?}");
             assert!(!sh("uninstall.sh", args).status.success(), "{args:?}");
+        }
+        for slashes in ["//", "///"] {
+            for script in ["install.sh", "uninstall.sh"] {
+                let out = sh(script, &["--root", slashes]);
+                assert!(
+                    text(&out.stderr).contains("real system"),
+                    "{script} {slashes}"
+                );
+            }
+        }
+        // A symbolic link to / is the real system too (making the link needs no root).
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link-to-slash");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+        let link = link.to_str().unwrap();
+        let out = sh(
+            "install.sh",
+            &["--bin-dir", s.bin.to_str().unwrap(), "--root", link],
+        );
+        assert!(!out.status.success(), "install.sh --root link to /");
+        assert!(
+            text(&out.stderr).contains("resolves to /"),
+            "{}",
+            text(&out.stderr)
+        );
+        let out = sh("uninstall.sh", &["--purge", "--root", link]);
+        assert!(!out.status.success(), "uninstall.sh --root link to /");
+        assert!(
+            text(&out.stderr).contains("resolves to /"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn stale_temporary_names_are_replaced_not_written_through() {
+        let s = stage();
+        let outside = s._dir.path().join("outside");
+        std::fs::write(&outside, "keep\n").unwrap();
+        let bin_dir = s.root.join("usr/local/bin");
+        let unit_dir = s.root.join("etc/systemd/system");
+        let dropin_dir = unit_dir.join("pfarm-helper.service.d");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&dropin_dir).unwrap();
+        let stale = [
+            bin_dir.join("pfarm.pfarm-new"),
+            bin_dir.join("pfarm-helper.pfarm-new"),
+            unit_dir.join("pfarm.service.pfarm-new"),
+            unit_dir.join("pfarm-helper.service.pfarm-new"),
+            dropin_dir.join("capture.conf.pfarm-new"),
+        ];
+        for p in &stale {
+            std::os::unix::fs::symlink(&outside, p).unwrap();
+        }
+        install(&s, &["--capture-if", "lan0"]);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        assert_eq!(
+            std::fs::read(bin_dir.join("pfarm")).unwrap(),
+            b"fake pfarm 1\n"
+        );
+        for p in &stale {
+            assert!(p.symlink_metadata().is_err(), "{} left", p.display());
+        }
+        // Uninstall removes temporary names an interrupted install left.
+        for p in &stale[..4] {
+            std::fs::write(p, "partial\n").unwrap();
+        }
+        uninstall(&s, &[]);
+        for p in &stale {
+            assert!(p.symlink_metadata().is_err(), "{} left", p.display());
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    }
+
+    /// The text of shell function NAME in install.sh, from `NAME() {` to its closing `}`.
+    fn shell_function(script: &str, name: &str) -> String {
+        let start = format!("{name}() {{");
+        let mut out = String::new();
+        let mut inside = false;
+        for l in script.lines() {
+            if l == start {
+                inside = true;
+            }
+            if inside {
+                out.push_str(l);
+                out.push('\n');
+                if l == "}" {
+                    return out;
+                }
+            }
+        }
+        panic!("install.sh: no function {name}");
+    }
+
+    #[test]
+    fn an_existing_pfarm_account_is_kept_only_when_it_is_a_system_account() {
+        let script = read("install.sh");
+        // The script calls the check on an existing group and user (run as root only).
+        assert!(script.contains("system_account group \"$ENTRY\""));
+        assert!(script.contains("system_account user \"$ENTRY\""));
+        let funcs = format!(
+            "{}{}",
+            shell_function(&script, "die"),
+            shell_function(&script, "system_account")
+        );
+        let check = |kind: &str, entry: &str| {
+            Command::new("sh")
+                .arg("-c")
+                .arg(format!("{funcs}system_account \"$1\" \"$2\""))
+                .arg("sh")
+                .arg(kind)
+                .arg(entry)
+                .output()
+                .unwrap()
+        };
+        for (kind, entry) in [
+            ("group", "pfarm:x:998:"),
+            ("user", "pfarm:x:998:998::/nonexistent:/usr/sbin/nologin"),
+            ("user", "pfarm:x:120:998::/nonexistent:/bin/false"),
+        ] {
+            let out = check(kind, entry);
+            assert!(out.status.success(), "{entry}: {}", text(&out.stderr));
+            assert_eq!(text(&out.stdout), format!("kept existing {kind} pfarm\n"));
+        }
+        for (kind, entry) in [
+            ("group", "pfarm:x:1001:"),
+            ("group", "pfarm:x:0:"),
+            ("group", "pfarm:x::"),
+            ("user", "pfarm:x:1000:1000:A person:/home/pfarm:/bin/sh"),
+            ("user", "pfarm:x:1000:998::/nonexistent:/usr/sbin/nologin"),
+            ("user", "pfarm:x:0:0::/root:/usr/sbin/nologin"),
+            ("user", "pfarm:x:998:998::/nonexistent:/bin/bash"),
+            ("user", "pfarm:x:998:998::/nonexistent:"),
+            ("user", "pfarm:x:-1:998::/nonexistent:/usr/sbin/nologin"),
+        ] {
+            let out = check(kind, entry);
+            assert!(!out.status.success(), "{entry} accepted");
+            assert!(text(&out.stderr).contains("pfarm exists"), "{entry}");
+            assert!(!text(&out.stdout).contains("kept existing"), "{entry}");
         }
     }
 

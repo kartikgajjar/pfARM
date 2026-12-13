@@ -9,6 +9,9 @@
 
 [Unit]
 Description=pfArm helper (read-only firewall and connection tables for the console)
+# A helper that keeps failing stops being restarted: at most 10 starts in 5 minutes.
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -40,6 +43,13 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
+# The helper runs as uid 0: /proc/sys and /sys stay writable under ProtectSystem=strict
+# unless ProtectKernelTunables makes them read-only.
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
 
 # The helper must not starve routing.
 MemoryMax=128M

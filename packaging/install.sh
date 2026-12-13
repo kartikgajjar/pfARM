@@ -15,6 +15,10 @@
 #                     and every owner the script would set is printed as
 #                     "owner USER:GROUP MODE PATH" instead. Needs no root.
 set -eu
+# A fixed search path and no CDPATH: the commands and folders are the system's, not the caller's.
+unset CDPATH
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 LC_ALL=C
 export LC_ALL
 umask 022
@@ -37,7 +41,36 @@ valid_if_name() {
     [ "${#1}" -le 15 ]
 }
 
-HERE=$(cd "$(dirname "$0")" && pwd)
+# system_account KIND ENTRY: an existing user or group pfarm (ENTRY is its getent line) is
+# kept only when it is a system account: id 1 to 999 and, for the user, a nologin or false
+# shell. Anything else may be a person's account, and the script stops.
+system_account() {
+    ACC_ID=$(printf '%s\n' "$2" | cut -d: -f3)
+    case $ACC_ID in
+        '' | *[!0-9]*) die "$1 pfarm exists with an id that is not a number: remove it first" ;;
+    esac
+    if [ "$ACC_ID" -lt 1 ] || [ "$ACC_ID" -ge 1000 ]; then
+        die "$1 pfarm exists and is not a system account (id $ACC_ID): remove or rename it first"
+    fi
+    if [ "$1" = user ]; then
+        ACC_SHELL=$(printf '%s\n' "$2" | cut -d: -f7)
+        case $ACC_SHELL in
+            */nologin | */false) ;;
+            *) die "user pfarm exists with the login shell '$ACC_SHELL': remove or rename it first" ;;
+        esac
+    fi
+    printf 'kept existing %s pfarm\n' "$1"
+}
+
+# all_slashes PATH: true for /, //, ///...
+all_slashes() {
+    case $1 in
+        *[!/]*) return 1 ;;
+    esac
+    return 0
+}
+
+HERE=$(cd -- "$(dirname -- "$0")" && pwd -P)
 BIN_DIR=$HERE
 CAPTURE_IF=
 ROOT=
@@ -66,9 +99,12 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$ROOT_GIVEN" = yes ]; then
-    [ -n "$ROOT" ] && [ -d "$ROOT" ] || die "--root needs an existing directory"
-    ROOT=$(cd "$ROOT" && pwd)
-    [ "$ROOT" != / ] || die "--root / is the real system: run without --root, as root"
+    [ -n "$ROOT" ] || die "--root needs an existing directory"
+    ! all_slashes "$ROOT" || die "--root / is the real system: run without --root, as root"
+    [ -d "$ROOT" ] || die "--root needs an existing directory"
+    # Symbolic links resolved: a link to / is the real system too.
+    ROOT=$(cd -- "$ROOT" && pwd -P)
+    ! all_slashes "$ROOT" || die "--root resolves to /, the real system: run without --root, as root"
 elif [ "$(id -u)" -ne 0 ]; then
     die "run as root (or with --root DIR to stage the files)"
 fi
@@ -98,20 +134,30 @@ own() {
 }
 
 # put SRC DEST USER:GROUP MODE: copies through a temporary name and renames, so a running
-# binary is replaced, never written in place.
+# binary is replaced, never written in place. A temporary name left by an earlier run (a
+# file or a link) is removed first, so cp never writes through it.
 put() {
-    cp "$1" "$2.pfarm-new"
+    rm -f -- "$2.pfarm-new"
+    cp -- "$1" "$2.pfarm-new"
     chmod "$4" "$2.pfarm-new"
-    mv -f "$2.pfarm-new" "$2"
+    mv -f -- "$2.pfarm-new" "$2"
     own "$3" "$4" "$2"
 }
 
-# The system user and group pfarm: no login shell, no home.
+# The system user and group pfarm: no login shell, no home. An existing one must be a
+# system account (system_account).
 if [ -z "$ROOT" ]; then
-    getent group pfarm >/dev/null || groupadd --system pfarm
-    getent passwd pfarm >/dev/null ||
+    if ENTRY=$(getent group pfarm); then
+        system_account group "$ENTRY"
+    else
+        groupadd --system pfarm
+    fi
+    if ENTRY=$(getent passwd pfarm); then
+        system_account user "$ENTRY"
+    else
         useradd --system --gid pfarm --no-create-home --home-dir /nonexistent \
             --shell /usr/sbin/nologin pfarm
+    fi
     # Pi-hole's lease file and query log, when Pi-hole is there.
     if getent group pihole >/dev/null; then
         usermod -a -G pihole pfarm
@@ -131,6 +177,7 @@ if [ -n "$CAPTURE_IF" ]; then
     DROPIN_DIR=$ROOT/etc/systemd/system/pfarm-helper.service.d
     mkdir -p "$DROPIN_DIR"
     own root:root 0755 "$DROPIN_DIR"
+    rm -f -- "$DROPIN_DIR/capture.conf.pfarm-new"
     printf '%s\n' \
         '# pfArm capture (PF-2): written by install.sh --capture-if. Remove this file to stop capture.' \
         '[Service]' \
@@ -141,7 +188,7 @@ if [ -n "$CAPTURE_IF" ]; then
         "ExecStart=/usr/local/bin/pfarm-helper --capture-if $CAPTURE_IF /run/pfarm/helper.sock" \
         >"$DROPIN_DIR/capture.conf.pfarm-new"
     chmod 0644 "$DROPIN_DIR/capture.conf.pfarm-new"
-    mv -f "$DROPIN_DIR/capture.conf.pfarm-new" "$DROPIN_DIR/capture.conf"
+    mv -f -- "$DROPIN_DIR/capture.conf.pfarm-new" "$DROPIN_DIR/capture.conf"
     own root:root 0644 "$DROPIN_DIR/capture.conf"
 fi
 

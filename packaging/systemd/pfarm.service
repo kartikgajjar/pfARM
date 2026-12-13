@@ -9,6 +9,9 @@ Wants=pfarm-helper.service
 After=pfarm-helper.service
 # The console does not start until `pfarm passwd` has filled the hash file.
 ConditionFileNotEmpty=/etc/pfarm/admin.hash
+# A console that keeps failing stops being restarted: at most 10 starts in 5 minutes.
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -17,6 +20,8 @@ Group=pfarm
 ExecStart=/usr/local/bin/pfarm serve --config /etc/pfarm/pfarm.toml
 Restart=on-failure
 RestartSec=5s
+# The Health page runs df and systemctl by name: a fixed PATH.
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 # /var/lib/pfarm: pfarm:pfarm 0750 (certificate, key, history). UMask keeps new files from
 # other local users.
@@ -40,6 +45,11 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
 
 # The console must not starve routing.
 MemoryMax=256M

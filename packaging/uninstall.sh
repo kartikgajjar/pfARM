@@ -9,6 +9,10 @@
 #
 #   --root DIR   remove under DIR; no user, group or systemctl command runs. Needs no root.
 set -eu
+# A fixed search path and no CDPATH: the commands and folders are the system's, not the caller's.
+unset CDPATH
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 LC_ALL=C
 export LC_ALL
 
@@ -20,6 +24,14 @@ die() {
 usage() {
     printf 'usage: uninstall.sh [--purge] [--root DIR]\n' >&2
     exit 2
+}
+
+# all_slashes PATH: true for /, //, ///...
+all_slashes() {
+    case $1 in
+        *[!/]*) return 1 ;;
+    esac
+    return 0
 }
 
 PURGE=no
@@ -42,9 +54,12 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$ROOT_GIVEN" = yes ]; then
-    [ -n "$ROOT" ] && [ -d "$ROOT" ] || die "--root needs an existing directory"
-    ROOT=$(cd "$ROOT" && pwd)
-    [ "$ROOT" != / ] || die "--root / is the real system: run without --root, as root"
+    [ -n "$ROOT" ] || die "--root needs an existing directory"
+    ! all_slashes "$ROOT" || die "--root / is the real system: run without --root, as root"
+    [ -d "$ROOT" ] || die "--root needs an existing directory"
+    # Symbolic links resolved: a link to / is the real system too.
+    ROOT=$(cd -- "$ROOT" && pwd -P)
+    ! all_slashes "$ROOT" || die "--root resolves to /, the real system: run without --root, as root"
 elif [ "$(id -u)" -ne 0 ]; then
     die "run as root (or with --root DIR)"
 fi
@@ -61,13 +76,18 @@ run() {
 run systemctl stop pfarm.service pfarm-helper.service || true
 run systemctl disable pfarm.service pfarm-helper.service || true
 
-rm -f "$ROOT/etc/systemd/system/pfarm.service" "$ROOT/etc/systemd/system/pfarm-helper.service"
-rm -rf "$ROOT/etc/systemd/system/pfarm.service.d" "$ROOT/etc/systemd/system/pfarm-helper.service.d"
-rm -f "$ROOT/usr/local/bin/pfarm" "$ROOT/usr/local/bin/pfarm-helper"
+# The units, their drop-ins, the binaries, and the temporary names an interrupted install
+# may have left (.pfarm-new).
+rm -f -- "$ROOT/etc/systemd/system/pfarm.service" "$ROOT/etc/systemd/system/pfarm-helper.service" \
+    "$ROOT/etc/systemd/system/pfarm.service.pfarm-new" \
+    "$ROOT/etc/systemd/system/pfarm-helper.service.pfarm-new"
+rm -rf -- "$ROOT/etc/systemd/system/pfarm.service.d" "$ROOT/etc/systemd/system/pfarm-helper.service.d"
+rm -f -- "$ROOT/usr/local/bin/pfarm" "$ROOT/usr/local/bin/pfarm-helper" \
+    "$ROOT/usr/local/bin/pfarm.pfarm-new" "$ROOT/usr/local/bin/pfarm-helper.pfarm-new"
 run systemctl daemon-reload
 
 if [ "$PURGE" = yes ]; then
-    rm -rf "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm"
+    rm -rf -- "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm"
     if [ -z "$ROOT" ]; then
         if getent passwd pfarm >/dev/null; then userdel pfarm; fi
         if getent group pfarm >/dev/null; then groupdel pfarm; fi
