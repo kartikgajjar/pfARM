@@ -769,7 +769,7 @@
     {
       "id": "R040-1",
       "title": "Console: trend charts, password change and data reset (#6)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-12",
       "rows": [
         {
@@ -854,7 +854,7 @@
     {
       "id": "R040-2",
       "title": "Packaging: Debian package (arm64) for install and update with apt (#7)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-12",
       "rows": [
         {

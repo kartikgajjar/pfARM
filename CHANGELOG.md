@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.0 (2026-12-13)
+
+R040-1: Console: trend charts, password change and data reset (#6)
+
+- Trends page: last 24 hours
+- Trends: last 30 days from the hourly files
+- CSRF token on sessions and forms
+- Settings page: password change, hash file in the state directory
+- Settings page: reset all data
+
+R040-2: Packaging: Debian package (arm64) for install and update with apt (#7)
+
+- Debian package: tree, control data, maintainer scripts, build script
+- Version 0.5.0
+
 ## v0.4.0 (2026-12-12)
 
 R030-1: Packaging: systemd units, install and uninstall scripts, default config (#5)
