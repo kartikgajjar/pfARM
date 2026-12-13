@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use askama::Template;
+use axum::extract::rejection::FormRejection;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, LOCATION, REFERRER_POLICY,
-    SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST, LOCATION, ORIGIN,
+    REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::map_response;
@@ -32,42 +33,194 @@ const STYLE: &str = include_str!("../static/style.css");
 #[derive(Clone, Copy, Debug)]
 pub struct ClientIp(pub IpAddr);
 
+/// The CSRF token of the session a page is rendered for. Every page behind the login carries
+/// one (`base.html` puts it in the Log out form); `web.rs` sets it when it renders the page.
+/// A form sends it back in the hidden field `csrf`; a POST handler gives it to `check_post`.
+/// Default is empty: a page rendered without going through `render_session` has no usable
+/// token, and the tests that render every page behind the login fail.
+#[derive(Clone, Default)]
+pub struct Csrf(String);
+
+impl std::fmt::Display for Csrf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The token is a secret: debug output never shows it.
+impl std::fmt::Debug for Csrf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Csrf(..)")
+    }
+}
+
+/// A page behind the login. Its template extends `base.html` with the Log out form, so it has
+/// a `csrf` field; `render_session` fills it from the session.
+pub trait SessionPage: Template {
+    fn csrf_mut(&mut self) -> &mut Csrf;
+}
+
+/// One session: its expiry and its CSRF token. Both secrets live only here.
+struct Session {
+    expiry: Instant,
+    csrf: String,
+}
+
+/// Result of checking a POST's CSRF token against the session table.
+#[derive(Debug, PartialEq, Eq)]
+enum TokenCheck {
+    NoSession,
+    Mismatch,
+    Ok,
+}
+
 /// Session table. Time is passed in so expiry is tested without waiting.
 #[derive(Default)]
 struct Sessions {
-    expiry: HashMap<String, Instant>,
+    entries: HashMap<String, Session>,
 }
 
 impl Sessions {
-    fn create(&mut self, id: String, now: Instant) {
-        self.expiry.retain(|_, exp| *exp > now);
-        if self.expiry.len() >= MAX_SESSIONS {
+    fn create(&mut self, id: String, csrf: String, now: Instant) {
+        self.entries.retain(|_, s| s.expiry > now);
+        if self.entries.len() >= MAX_SESSIONS {
             let oldest = self
-                .expiry
+                .entries
                 .iter()
-                .min_by_key(|(_, e)| **e)
+                .min_by_key(|(_, s)| s.expiry)
                 .map(|(k, _)| k.clone());
             if let Some(k) = oldest {
-                self.expiry.remove(&k);
+                self.entries.remove(&k);
             }
         }
-        self.expiry.insert(id, now + SESSION_TTL);
+        self.entries.insert(
+            id,
+            Session {
+                expiry: now + SESSION_TTL,
+                csrf,
+            },
+        );
+    }
+
+    /// The live session `id`; an expired one is removed (with its token).
+    fn live(&mut self, id: &str, now: Instant) -> Option<&Session> {
+        let expired = self.entries.get(id)?.expiry <= now;
+        if expired {
+            self.entries.remove(id);
+            return None;
+        }
+        self.entries.get(id)
     }
 
     fn is_valid(&mut self, id: &str, now: Instant) -> bool {
-        match self.expiry.get(id) {
-            Some(exp) if *exp > now => true,
-            Some(_) => {
-                self.expiry.remove(id);
-                false
-            }
-            None => false,
+        self.live(id, now).is_some()
+    }
+
+    /// The CSRF token of a live session, for rendering its pages.
+    fn token(&mut self, id: &str, now: Instant) -> Option<Csrf> {
+        self.live(id, now).map(|s| Csrf(s.csrf.clone()))
+    }
+
+    /// Compares `given` with the token of session `id` in constant time.
+    fn check_token(&mut self, id: &str, given: Option<&str>, now: Instant) -> TokenCheck {
+        let Some(session) = self.live(id, now) else {
+            return TokenCheck::NoSession;
+        };
+        match given {
+            Some(given) if ct_eq(given.as_bytes(), session.csrf.as_bytes()) => TokenCheck::Ok,
+            _ => TokenCheck::Mismatch,
         }
     }
 
     fn end(&mut self, id: &str) {
-        self.expiry.remove(id);
+        self.entries.remove(id);
     }
+}
+
+/// Equality without an early return: the time depends only on the lengths, which are public
+/// (a token is always 64 hex characters).
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
+}
+
+/// Host and port of an authority (`host`, `host:port`, `[v6]`, `[v6]:port`), the host in
+/// lower case, the port 443 when absent (the console serves HTTPS only). None when malformed.
+fn authority(text: &str) -> Option<(String, u16)> {
+    let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (inside, after) = rest.split_once(']')?;
+        let v6 = !inside.is_empty()
+            && inside
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
+        if !v6 {
+            return None;
+        }
+        let port = match after {
+            "" => None,
+            p => Some(p.strip_prefix(':')?),
+        };
+        (format!("[{inside}]"), port)
+    } else {
+        let (host, port) = match text.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (text, None),
+        };
+        let name = !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+        if !name {
+            return None;
+        }
+        (host.to_string(), port)
+    };
+    let port = match port {
+        None => 443,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => p.parse().ok()?,
+        Some(_) => return None,
+    };
+    Some((host.to_ascii_lowercase(), port))
+}
+
+/// True when the request may be a cross-site one: an `Origin` header is present and does not
+/// name `https://` and the host and port of the `Host` header (`Origin: null` included), or a
+/// `Sec-Fetch-Site` header is present with a value other than `same-origin` or `none`.
+/// Requests without those headers pass. Forwarded headers are not read.
+fn cross_site(headers: &HeaderMap) -> bool {
+    let fetch_site: Vec<_> = headers.get_all("sec-fetch-site").iter().collect();
+    match fetch_site.as_slice() {
+        [] => {}
+        [v] if *v == "same-origin" || *v == "none" => {}
+        _ => return true,
+    }
+    let origins: Vec<_> = headers.get_all(ORIGIN).iter().collect();
+    let origin = match origins.as_slice() {
+        [] => return false,
+        [o] => *o,
+        _ => return true,
+    };
+    let hosts: Vec<_> = headers.get_all(HOST).iter().collect();
+    let [host] = hosts.as_slice() else {
+        return true;
+    };
+    let (Ok(origin), Ok(host)) = (origin.to_str(), host.to_str()) else {
+        return true;
+    };
+    let Some(origin) = origin.strip_prefix("https://") else {
+        return true;
+    };
+    match (authority(origin), authority(host)) {
+        (Some(o), Some(h)) => o != h,
+        _ => true,
+    }
+}
+
+fn forbidden() -> Response {
+    (StatusCode::FORBIDDEN, "Request refused.").into_response()
 }
 
 /// Failed-login counter per client address, over a sliding window.
@@ -218,6 +371,30 @@ impl AppState {
             None => false,
         }
     }
+
+    /// The CSRF token of the request's session; None without a valid session.
+    fn session_token(&self, headers: &HeaderMap) -> Option<Csrf> {
+        let id = session_id(headers)?;
+        self.sessions().token(&id, Instant::now())
+    }
+
+    /// Call at the top of every POST handler except `/login`. Refuses, in this order: a
+    /// cross-site request (403), a request without a valid session (redirect to /login), a
+    /// request whose `token` (the form's `csrf` field) is missing or not the session's (403).
+    /// On success gives the session id, for handlers that act on the session.
+    pub fn check_post(&self, headers: &HeaderMap, token: Option<&str>) -> Result<String, Response> {
+        if cross_site(headers) {
+            return Err(forbidden());
+        }
+        let Some(id) = session_id(headers) else {
+            return Err(Redirect::to("/login").into_response());
+        };
+        match self.sessions().check_token(&id, token, Instant::now()) {
+            TokenCheck::Ok => Ok(id),
+            TokenCheck::NoSession => Err(Redirect::to("/login").into_response()),
+            TokenCheck::Mismatch => Err(forbidden()),
+        }
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -255,21 +432,62 @@ struct LoginPage {
 #[template(path = "rules.html")]
 struct RulesPage {
     view: crate::rules::RulesView,
+    csrf: Csrf,
 }
 
-fn render<T: Template>(status: StatusCode, page: &T) -> Response {
-    match page.render() {
+impl SessionPage for RulesPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+impl SessionPage for crate::health::HealthPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+impl SessionPage for crate::devices::DevicesPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+impl SessionPage for crate::traffic::TrafficPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+impl SessionPage for crate::trends::TrendsPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+fn render_html(status: StatusCode, rendered: askama::Result<String>) -> Response {
+    match rendered {
         Ok(body) => (status, [(CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
+/// The login page, the one page outside the session.
+fn render_login(status: StatusCode, page: &LoginPage) -> Response {
+    render_html(status, page.render())
+}
+
+/// The one way a page behind the login is rendered: with the token of the session that asked.
+fn render_session<T: SessionPage>(token: Csrf, mut page: T) -> Response {
+    *page.csrf_mut() = token;
+    render_html(StatusCode::OK, page.render())
+}
+
 /// A page behind the login: redirects to /login without a valid session.
-fn protected<T: Template>(state: &AppState, headers: &HeaderMap, page: &T) -> Response {
-    if state.has_session(headers) {
-        render(StatusCode::OK, page)
-    } else {
-        Redirect::to("/login").into_response()
+fn protected<T: SessionPage>(state: &AppState, headers: &HeaderMap, page: T) -> Response {
+    match state.session_token(headers) {
+        Some(token) => render_session(token, page),
+        None => Redirect::to("/login").into_response(),
     }
 }
 
@@ -278,7 +496,7 @@ async fn health(State(s): State<AppState>, h: HeaderMap) -> Response {
         return Redirect::to("/login").into_response();
     }
     match crate::health::page(&s.0.sysroot).await {
-        Some(page) => render(StatusCode::OK, &page),
+        Some(page) => protected(&s, &h, page),
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -293,7 +511,11 @@ async fn rules(State(s): State<AppState>, h: HeaderMap) -> Response {
         .await
         .unwrap_or_else(|_| Err("the helper request failed".to_string()));
     let view = crate::rules::view_of(answer);
-    protected(&s, &h, &RulesPage { view })
+    let page = RulesPage {
+        view,
+        csrf: Csrf::default(),
+    };
+    protected(&s, &h, page)
 }
 
 async fn devices(State(s): State<AppState>, h: HeaderMap) -> Response {
@@ -302,7 +524,7 @@ async fn devices(State(s): State<AppState>, h: HeaderMap) -> Response {
     }
     let devices = s.0.devices.clone();
     match tokio::task::spawn_blocking(move || devices.page()).await {
-        Ok(page) => render(StatusCode::OK, &page),
+        Ok(page) => protected(&s, &h, page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -314,7 +536,7 @@ async fn traffic(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) 
     let device = crate::traffic::device_param(uri.query());
     let traffic = s.0.traffic.clone();
     match tokio::task::spawn_blocking(move || traffic.page(device)).await {
-        Ok(page) => render(StatusCode::OK, &page),
+        Ok(page) => protected(&s, &h, page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -326,7 +548,7 @@ async fn trends(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) -
     let device = crate::traffic::device_param(uri.query());
     let traffic = s.0.traffic.clone();
     match tokio::task::spawn_blocking(move || traffic.trends(device)).await {
-        Ok(page) => render(StatusCode::OK, &page),
+        Ok(page) => protected(&s, &h, page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -336,7 +558,7 @@ async fn style() -> Response {
 }
 
 async fn login_form() -> Response {
-    render(StatusCode::OK, &LoginPage { error: None })
+    render_login(StatusCode::OK, &LoginPage { error: None })
 }
 
 #[derive(Deserialize)]
@@ -345,14 +567,29 @@ struct LoginForm {
     pw: String,
 }
 
+/// The form of a POST that carries only the CSRF token (`/logout`).
+#[derive(Deserialize)]
+struct TokenForm {
+    csrf: Option<String>,
+}
+
 async fn login_submit(
     State(s): State<AppState>,
     client: Option<Extension<ClientIp>>,
-    Form(form): Form<LoginForm>,
+    headers: HeaderMap,
+    form: Result<Form<LoginForm>, FormRejection>,
 ) -> Response {
+    // Before the limiter and the password check: a cross-site login costs nothing.
+    if cross_site(&headers) {
+        return forbidden();
+    }
+    let form = match form {
+        Ok(Form(form)) => form,
+        Err(rejection) => return rejection.into_response(),
+    };
     let ip = client.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |Extension(c)| c.0);
     if !s.limiter().reserve(ip, Instant::now()) {
-        return render(
+        return render_login(
             StatusCode::TOO_MANY_REQUESTS,
             &LoginPage {
                 error: Some("Too many failed logins. Wait a minute and try again."),
@@ -367,7 +604,7 @@ async fn login_submit(
         .await
         .unwrap_or(false);
     if !ok {
-        return render(
+        return render_login(
             StatusCode::UNAUTHORIZED,
             &LoginPage {
                 error: Some("Wrong password."),
@@ -375,10 +612,10 @@ async fn login_submit(
         );
     }
     s.limiter().release(ip);
-    let Some(id) = new_session_id() else {
+    let (Some(id), Some(csrf)) = (new_session_id(), new_session_id()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    s.sessions().create(id.clone(), Instant::now());
+    s.sessions().create(id.clone(), csrf, Instant::now());
     let cookie = format!(
         "{SESSION_COOKIE}={id}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}",
         SESSION_TTL.as_secs()
@@ -390,10 +627,17 @@ async fn login_submit(
         .into_response()
 }
 
-async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(id) = session_id(&headers) {
-        s.sessions().end(&id);
-    }
+async fn logout(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    form: Result<Form<TokenForm>, FormRejection>,
+) -> Response {
+    let token = form.ok().and_then(|Form(f)| f.csrf);
+    let id = match s.check_post(&headers, token.as_deref()) {
+        Ok(id) => id,
+        Err(refused) => return refused,
+    };
+    s.sessions().end(&id);
     let cookie = format!("{SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0");
     (
         StatusCode::SEE_OTHER,
@@ -402,7 +646,7 @@ async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
         .into_response()
 }
 
-/// 256 random bits as 64 hex characters.
+/// 256 random bits as 64 hex characters: session ids and CSRF tokens.
 fn new_session_id() -> Option<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).ok()?;
@@ -584,7 +828,7 @@ mod tests {
     fn sessions_expire_after_12_hours() {
         let t0 = Instant::now();
         let mut s = Sessions::default();
-        s.create("a".into(), t0);
+        s.create("a".into(), "tok".into(), t0);
         assert!(s.is_valid("a", t0 + SESSION_TTL - Duration::from_secs(1)));
         assert!(!s.is_valid("a", t0 + SESSION_TTL));
         assert!(!s.is_valid("a", t0));
@@ -596,9 +840,438 @@ mod tests {
         let t0 = Instant::now();
         let mut s = Sessions::default();
         for i in 0..(MAX_SESSIONS * 2) {
-            s.create(i.to_string(), t0 + Duration::from_secs(i as u64));
+            s.create(
+                i.to_string(),
+                format!("tok{i}"),
+                t0 + Duration::from_secs(i as u64),
+            );
         }
-        assert!(s.expiry.len() <= MAX_SESSIONS);
+        assert!(s.entries.len() <= MAX_SESSIONS);
+    }
+
+    #[test]
+    fn token_lives_and_dies_with_its_session() {
+        let t0 = Instant::now();
+        let mut s = Sessions::default();
+        s.create("a".into(), "tok-a".into(), t0);
+        s.create("b".into(), "tok-b".into(), t0);
+        assert_eq!(s.token("a", t0).unwrap().0, "tok-a");
+        assert_eq!(s.check_token("a", Some("tok-a"), t0), TokenCheck::Ok);
+        assert_eq!(s.check_token("a", Some("tok-b"), t0), TokenCheck::Mismatch);
+        assert_eq!(s.check_token("a", None, t0), TokenCheck::Mismatch);
+        assert_eq!(s.check_token("a", Some(""), t0), TokenCheck::Mismatch);
+        assert_eq!(s.check_token("x", Some("tok-a"), t0), TokenCheck::NoSession);
+        // Ended: the token is gone with the session.
+        s.end("a");
+        assert!(s.token("a", t0).is_none());
+        assert_eq!(s.check_token("a", Some("tok-a"), t0), TokenCheck::NoSession);
+        // Expired: removed with its token on first sight.
+        let late = t0 + SESSION_TTL;
+        assert_eq!(
+            s.check_token("b", Some("tok-b"), late),
+            TokenCheck::NoSession
+        );
+        assert!(s.entries.is_empty());
+    }
+
+    #[test]
+    fn constant_time_equality() {
+        assert!(ct_eq(b"", b""));
+        assert!(ct_eq(b"abcd", b"abcd"));
+        assert!(!ct_eq(b"abcd", b"abce"));
+        assert!(!ct_eq(b"xbcd", b"abcd"));
+        assert!(!ct_eq(b"abc", b"abcd"));
+        assert!(!ct_eq(b"abcd", b""));
+    }
+
+    #[test]
+    fn csrf_debug_hides_the_token() {
+        let t = Csrf("0123456789abcdef".into());
+        assert_eq!(format!("{t:?}"), "Csrf(..)");
+    }
+
+    #[test]
+    fn authority_parses_host_and_port() {
+        assert_eq!(
+            authority("router.example"),
+            Some(("router.example".into(), 443))
+        );
+        assert_eq!(
+            authority("Router.Example:443"),
+            Some(("router.example".into(), 443))
+        );
+        assert_eq!(
+            authority("192.0.2.1:8443"),
+            Some(("192.0.2.1".into(), 8443))
+        );
+        assert_eq!(
+            authority("[2001:db8::1]"),
+            Some(("[2001:db8::1]".into(), 443))
+        );
+        assert_eq!(
+            authority("[2001:DB8::1]:8443"),
+            Some(("[2001:db8::1]".into(), 8443))
+        );
+        for bad in [
+            "",
+            ":443",
+            "host:",
+            "host:x",
+            "host:99999",
+            "a:b:c",
+            "2001:db8::1",
+            "[]",
+            "[2001:db8::1",
+            "[2001:db8::1]x",
+            "[g::1]",
+            "host/path",
+            "user@host",
+            "host name",
+        ] {
+            assert_eq!(authority(bad), None, "{bad}");
+        }
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.append(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn cross_site_rules() {
+        let same = [
+            vec![],
+            vec![("host", "192.0.2.1")],
+            vec![("host", "192.0.2.1"), ("origin", "https://192.0.2.1")],
+            vec![("host", "192.0.2.1:443"), ("origin", "https://192.0.2.1")],
+            vec![
+                ("host", "192.0.2.1:8443"),
+                ("origin", "https://192.0.2.1:8443"),
+            ],
+            vec![
+                ("host", "Router.Example"),
+                ("origin", "https://router.example"),
+            ],
+            vec![
+                ("host", "[2001:db8::1]"),
+                ("origin", "https://[2001:db8::1]:443"),
+            ],
+            vec![("sec-fetch-site", "same-origin")],
+            vec![("sec-fetch-site", "none")],
+        ];
+        for pairs in same {
+            assert!(!cross_site(&headers(&pairs)), "{pairs:?}");
+        }
+        let cross = [
+            vec![("host", "192.0.2.1"), ("origin", "null")],
+            vec![("host", "192.0.2.1"), ("origin", "https://198.51.100.7")],
+            vec![("host", "192.0.2.1"), ("origin", "http://192.0.2.1")],
+            vec![("host", "192.0.2.1"), ("origin", "https://192.0.2.1:8443")],
+            vec![("host", "192.0.2.1:8443"), ("origin", "https://192.0.2.1")],
+            vec![("host", "192.0.2.1"), ("origin", "https://192.0.2.1/")],
+            vec![
+                ("host", "192.0.2.1"),
+                ("origin", "https://192.0.2.1.example"),
+            ],
+            vec![("origin", "https://192.0.2.1")],
+            vec![
+                ("host", "192.0.2.1"),
+                ("origin", "https://192.0.2.1"),
+                ("origin", "https://198.51.100.7"),
+            ],
+            // Forwarded headers are not trusted.
+            vec![
+                ("host", "192.0.2.1"),
+                ("x-forwarded-host", "198.51.100.7"),
+                ("origin", "https://198.51.100.7"),
+            ],
+            vec![("sec-fetch-site", "cross-site")],
+            vec![("sec-fetch-site", "same-site")],
+            vec![
+                ("host", "192.0.2.1"),
+                ("origin", "https://192.0.2.1"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+        ];
+        for pairs in cross {
+            assert!(cross_site(&headers(&pairs)), "{pairs:?}");
+        }
+    }
+
+    const HIDDEN_PREFIX: &str = "<input type=\"hidden\" name=\"csrf\" value=\"";
+
+    /// The token in a rendered page's hidden field.
+    fn token_in(text: &str) -> String {
+        let start = text.find(HIDDEN_PREFIX).expect("hidden csrf field") + HIDDEN_PREFIX.len();
+        let rest = &text[start..];
+        rest[..rest.find('"').unwrap()].to_string()
+    }
+
+    async fn token_of(app: &Router, cookie: &str) -> String {
+        let res = send(app, get_with("/trends", Some(cookie))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        token_in(&text_of(res).await)
+    }
+
+    fn post_logout(
+        cookie: Option<&str>,
+        body: Option<String>,
+        extra: &[(&str, &str)],
+    ) -> Request<Body> {
+        let mut b = Request::post("/logout");
+        if let Some(c) = cookie {
+            b = b.header(COOKIE, c);
+        }
+        for (k, v) in extra {
+            b = b.header(*k, *v);
+        }
+        match body {
+            Some(body) => b
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        }
+    }
+
+    async fn still_logged_in(app: &Router, cookie: &str) -> bool {
+        send(app, get_with("/trends", Some(cookie))).await.status() == StatusCode::OK
+    }
+
+    #[tokio::test]
+    async fn every_session_has_its_own_token() {
+        let app = app();
+        let a = logged_in(&app).await;
+        let b = logged_in(&app).await;
+        let ta = token_of(&app, &a).await;
+        let tb = token_of(&app, &b).await;
+        for t in [&ta, &tb] {
+            assert_eq!(t.len(), 64);
+            assert!(t.bytes().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert_ne!(ta, tb);
+        // Not the session id, and stable for the session.
+        assert_ne!(Some(ta.as_str()), a.strip_prefix("pfarm_session="));
+        assert_eq!(token_of(&app, &a).await, ta);
+    }
+
+    #[tokio::test]
+    async fn logout_checks_the_token() {
+        let app = app();
+        let a = logged_in(&app).await;
+        let b = logged_in(&app).await;
+        let ta = token_of(&app, &a).await;
+        let tb = token_of(&app, &b).await;
+        let wrong = "0".repeat(64);
+        let refused = [
+            ("missing token, no body", None),
+            ("missing token, empty form", Some(String::new())),
+            ("missing token, other field", Some("x=1".to_string())),
+            ("empty token", Some("csrf=".to_string())),
+            ("wrong token", Some(format!("csrf={wrong}"))),
+            ("short token", Some(format!("csrf={}", &ta[..63]))),
+            ("token of another session", Some(format!("csrf={tb}"))),
+        ];
+        for (case, body) in refused {
+            let res = send(&app, post_logout(Some(&a), body, &[])).await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{case}");
+            assert!(res.headers().get(SET_COOKIE).is_none(), "{case}");
+            assert!(still_logged_in(&app, &a).await, "{case}: session ended");
+        }
+        // Right token: the session ends; the other session stays.
+        let res = send(&app, post_logout(Some(&a), Some(format!("csrf={ta}")), &[])).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers()[LOCATION], "/login");
+        assert!(!still_logged_in(&app, &a).await);
+        assert!(still_logged_in(&app, &b).await);
+        // The ended session's token is gone with it.
+        let res = send(&app, post_logout(Some(&a), Some(format!("csrf={ta}")), &[])).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers()[LOCATION], "/login");
+    }
+
+    #[tokio::test]
+    async fn logout_without_a_session_goes_to_login() {
+        let app = app();
+        let a = logged_in(&app).await;
+        let ta = token_of(&app, &a).await;
+        for cookie in [None, Some("pfarm_session=bogus")] {
+            for body in [None, Some(format!("csrf={ta}"))] {
+                let res = send(&app, post_logout(cookie, body, &[])).await;
+                assert_eq!(res.status(), StatusCode::SEE_OTHER);
+                assert_eq!(res.headers()[LOCATION], "/login");
+            }
+        }
+        // A token alone ends no session.
+        assert!(still_logged_in(&app, &a).await);
+    }
+
+    #[tokio::test]
+    async fn logout_refuses_cross_site_requests() {
+        let app = app();
+        let a = logged_in(&app).await;
+        let ta = token_of(&app, &a).await;
+        let refused: [&[(&str, &str)]; 5] = [
+            &[("host", "192.0.2.1"), ("origin", "https://198.51.100.7")],
+            &[("host", "192.0.2.1"), ("origin", "null")],
+            &[("host", "192.0.2.1"), ("origin", "https://192.0.2.1:8443")],
+            &[("sec-fetch-site", "cross-site")],
+            &[("sec-fetch-site", "same-site")],
+        ];
+        for extra in refused {
+            let res = send(
+                &app,
+                post_logout(Some(&a), Some(format!("csrf={ta}")), extra),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{extra:?}");
+            assert!(still_logged_in(&app, &a).await, "{extra:?}");
+        }
+        let allowed = [
+            ("host", "192.0.2.1"),
+            ("origin", "https://192.0.2.1"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let res = send(
+            &app,
+            post_logout(Some(&a), Some(format!("csrf={ta}")), &allowed),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert!(!still_logged_in(&app, &a).await);
+    }
+
+    fn login_with(entry: &str, ip: IpAddr, extra: &[(&str, &str)]) -> Request<Body> {
+        let mut req = login_req(entry, Some(ip));
+        for (k, v) in extra {
+            req.headers_mut().append(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        req
+    }
+
+    #[tokio::test]
+    async fn login_refuses_cross_site_requests_before_the_password_check() {
+        let app = app();
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 30));
+        let refused: [&[(&str, &str)]; 6] = [
+            &[("host", "192.0.2.1"), ("origin", "https://198.51.100.7")],
+            &[("host", "192.0.2.1"), ("origin", "null")],
+            &[("host", "192.0.2.1"), ("origin", "http://192.0.2.1")],
+            &[("origin", "https://192.0.2.1")],
+            &[("sec-fetch-site", "cross-site")],
+            &[("sec-fetch-site", "same-site")],
+        ];
+        for extra in refused {
+            // Right and wrong secret alike: 403, no cookie, and no attempt counted.
+            for entry in [SECRET_FORM, "nope", "nope"] {
+                let res = send(&app, login_with(entry, ip, extra)).await;
+                assert_eq!(res.status(), StatusCode::FORBIDDEN, "{extra:?}");
+                assert!(res.headers().get(SET_COOKIE).is_none());
+            }
+        }
+        // 18 refused requests did not touch the limiter: a full allowance of failures remains.
+        for _ in 0..MAX_FAILURES {
+            let res = send(&app, login_with("nope", ip, &[])).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        }
+        // Same origin and no headers: as before.
+        let other = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 31));
+        let same: [&[(&str, &str)]; 4] = [
+            &[],
+            &[("host", "192.0.2.1"), ("origin", "https://192.0.2.1")],
+            &[("sec-fetch-site", "same-origin")],
+            &[("sec-fetch-site", "none")],
+        ];
+        for extra in same {
+            let res = send(&app, login_with(SECRET_FORM, other, extra)).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{extra:?}");
+            let res = send(&app, login_with("nope", other, extra)).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{extra:?}");
+        }
+    }
+
+    /// Every page behind the login, with the template it renders.
+    const SESSION_PAGES: [(&str, &str); 5] = [
+        ("/health", "health.html"),
+        ("/rules", "rules.html"),
+        ("/devices", "devices.html"),
+        ("/traffic", "traffic.html"),
+        ("/trends", "trends.html"),
+    ];
+
+    #[tokio::test]
+    async fn token_appears_only_in_hidden_form_fields() {
+        let app = app();
+        let cookie = logged_in(&app).await;
+        let token = token_of(&app, &cookie).await;
+        let hidden = format!("{HIDDEN_PREFIX}{token}\">");
+        for (path, _) in SESSION_PAGES {
+            for path in [path.to_string(), format!("{path}?device=192.0.2.10")] {
+                let res = send(&app, get_with(&path, Some(&cookie))).await;
+                assert_eq!(res.status(), StatusCode::OK, "{path}");
+                for (name, value) in res.headers() {
+                    let value = value.to_str().unwrap_or_default();
+                    assert!(!value.contains(&token), "{path}: token in header {name}");
+                }
+                let text = text_of(res).await;
+                let forms = text.matches("<form").count();
+                assert!(forms >= 1, "{path}: Log out form");
+                // Every form carries the token, and the token is nowhere else (no link, no URL).
+                assert_eq!(text.matches(&hidden).count(), forms, "{path}");
+                assert!(!text.replace(&hidden, "").contains(&token), "{path}");
+                assert!(text.contains(&format!(
+                    "<form method=\"post\" action=\"/logout\">{hidden}"
+                )));
+            }
+        }
+        // Login: no token, no hidden field, on the page or in the redirect.
+        let res = send(&app, get_with("/login", None)).await;
+        assert!(!text_of(res).await.contains("name=\"csrf\""));
+        let res = send(&app, login_req(SECRET_FORM, None)).await;
+        for (_, value) in res.headers() {
+            assert!(!value.to_str().unwrap_or_default().contains(&token));
+        }
+    }
+
+    #[test]
+    fn every_page_template_is_covered_by_the_token_test() {
+        // Read at run time: a test binary built on one OS may run on another (WSL).
+        let dir = std::env::var("CARGO_MANIFEST_DIR")
+            .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let templates = std::path::Path::new(&dir).join("templates");
+        let mut files = Vec::new();
+        files_under(&templates, &mut files);
+        let base = std::fs::read_to_string(templates.join("base.html")).unwrap();
+        assert!(base.contains(
+            "<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{{ csrf }}\">"
+        ));
+        for f in files {
+            let name = f.file_name().unwrap().to_str().unwrap().to_string();
+            let text = std::fs::read_to_string(&f).unwrap();
+            if name == "base.html" || name == "login.html" {
+                continue;
+            }
+            // A page with the base navigation (and its Log out form) is a session page.
+            if text.contains("{% extends \"base.html\" %}") && !text.contains("{% block nav %}") {
+                assert!(
+                    SESSION_PAGES.iter().any(|(_, t)| *t == name),
+                    "{name} is not in SESSION_PAGES"
+                );
+            }
+            // Any form a page adds carries the token.
+            let forms = text.matches("<form").count();
+            let fields = text.matches("name=\"csrf\" value=\"{{ csrf }}\"").count();
+            assert_eq!(forms, fields, "{name}: a form without the csrf field");
+        }
     }
 
     #[tokio::test]
@@ -711,11 +1384,12 @@ mod tests {
         let cookie = logged_in(&app).await;
         let res = send(&app, get_with("/health", Some(&cookie))).await;
         assert_eq!(res.status(), StatusCode::OK);
-        let out = Request::post("/logout")
-            .header(COOKIE, &cookie)
-            .body(Body::empty())
-            .unwrap();
-        let res = send(&app, out).await;
+        let token = token_in(&text_of(res).await);
+        let res = send(
+            &app,
+            post_logout(Some(&cookie), Some(format!("csrf={token}")), &[]),
+        )
+        .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert!(res.headers()[SET_COOKIE]
             .to_str()

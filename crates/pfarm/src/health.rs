@@ -224,6 +224,8 @@ pub struct HealthPage {
     pub ifaces: Vec<IfaceRow>,
     pub emmc: Vec<EmmcRow>,
     pub units: Vec<UnitRow>,
+    /// Set by `web.rs` when the page is rendered for a session.
+    pub csrf: crate::web::Csrf,
 }
 
 fn read(root: &Path, rel: &str) -> Option<String> {
@@ -378,6 +380,7 @@ fn collect(root: &Path, run_commands: bool, first_cpu: Option<(u64, u64)>) -> He
                 },
             })
             .collect(),
+        csrf: crate::web::Csrf::default(),
     }
 }
 

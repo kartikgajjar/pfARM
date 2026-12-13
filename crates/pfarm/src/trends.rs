@@ -101,6 +101,8 @@ pub struct TrendsPage {
     pub devices: Vec<Chart>,
     /// Set by `month` (the page alone has an empty one).
     pub month: Month,
+    /// Set by `web.rs` when the page is rendered for a session.
+    pub csrf: crate::web::Csrf,
 }
 
 /// Start of the window: the 24 hours ending with the current minute, as the Traffic page sums.
@@ -201,6 +203,7 @@ pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr
             wan: None,
             devices: vec![one],
             month: Month::default(),
+            csrf: crate::web::Csrf::default(),
         };
     }
     let wan = if wan_configured {
@@ -237,6 +240,7 @@ pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr
         wan,
         devices,
         month: Month::default(),
+        csrf: crate::web::Csrf::default(),
     }
 }
 

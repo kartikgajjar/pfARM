@@ -1,0 +1,64 @@
+{
+  "item": "R040-1",
+  "row": "R3",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "70d5ed90f95ba56bcb1d24e8f78c7800ec9728383aa26187ed4a3a5070980dc5",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/devices.rs": "1db0f2eeb6bde9ca324ef4b893c8553542282809",
+    "crates/pfarm/src/health.rs": "899d8c444ad66b63846b6d4e8e800c8e36233f43",
+    "crates/pfarm/src/traffic.rs": "4c2f8f45eeb72f6667e4f61d95747bf8ffd33f7d",
+    "crates/pfarm/src/trends.rs": "5a718a04ccbfba9b01cd1366f917349068906cfa",
+    "crates/pfarm/src/web.rs": "a97914fa133b3a7d0465407ebbb8274d68f1551f",
+    "crates/pfarm/templates/base.html": "17438f51af5bdffc9a0e761f645c423e989b1131"
+  },
+  "head": "ea82778c5f8ab6fa32bd1f0f8049d6543eafc459",
+  "checked": [
+    {
+      "bar": "Every session has its own random CSRF token (256 bits from the same source as the session id), created with the session, kept only in the session table and removed with it. Every form on a page behind the login, including the Log out form on every page, carries it in a hidden field.",
+      "result": "met",
+      "evidence": "web.rs login_submit: `(new_session_id(), new_session_id())` (getrandom, 32 bytes) -> `sessions().create(id, csrf, now)`; token stored only in `Session { expiry, csrf }` in `Sessions.entries`; `end`/`live`/eviction remove the whole entry. Test token_lives_and_dies_with_its_session, every_session_has_its_own_token. Templates: only forms are base.html:20 (now with hidden csrf) and login.html:7 (outside the login). Every session page goes through render_session via the SessionPage trait; every_page_template_is_covered_by_the_token_test and token_appears_only_in_hidden_form_fields enforce it."
+    },
+    {
+      "bar": "Every POST route except /login refuses a request without a valid session (redirect to /login) and refuses with 403 a request whose token is missing or does not equal the token of that session; constant-time comparison; /logout with wrong or missing token does not end the session. Tests: right, missing, wrong, another session's token.",
+      "result": "met",
+      "evidence": "Router web.rs:402-410: POST routes are /login and /logout only. logout calls AppState::check_post (NoSession -> Redirect /login, Mismatch -> 403) before `end`. ct_eq folds XOR without early return (length check only; lengths public). Tests logout_checks_the_token (missing/no body, empty form, other field, empty, wrong, short, another session's token -> 403 + still logged in; right token -> 303 and only that session ends), logout_without_a_session_goes_to_login, constant_time_equality."
+    },
+    {
+      "bar": "A POST (including /login) whose Origin is present and does not name the request host, or Sec-Fetch-Site is cross-site or same-site, is refused with 403 before any password check; requests without those headers behave as before. Tests cover each case.",
+      "result": "met",
+      "evidence": "login_submit calls cross_site(&headers) first, before form parsing, the limiter and verify; check_post calls it first for /logout. cross_site compares https:// scheme + host + port of Origin with Host (Origin: null refused, no forwarded headers). Server is HTTP/1 only (server.rs:13,242) so Host is always present. Tests cross_site_rules, login_refuses_cross_site_requests_before_the_password_check (also shows the limiter is not touched and that no-header/same-origin logins still give 303/401), logout_refuses_cross_site_requests."
+    },
+    {
+      "bar": "Session cookie attributes, CSP constant and body limit unchanged; token never in a URL, log line or response header; a test renders every page behind the login and finds the token only inside hidden form fields.",
+      "result": "met",
+      "evidence": "Diff leaves the cookie format strings, CSP constant and DefaultBodyLimit untouched. No logging added (only eprintln calls are main.rs:65 and server.rs:64, unrelated); Csrf Debug prints `Csrf(..)` (csrf_debug_hides_the_token). Test token_appears_only_in_hidden_form_fields covers /health, /rules, /devices, /traffic, /trends (with and without ?device=), checks headers and body, and checks /login and the login redirect."
+    },
+    {
+      "bar": "python tools/dev.py check passes; no new crate in Cargo.lock.",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0, cargo clippy --all-targets -D warnings exit 0, cargo test --all exit 0, linux_proof 193 passed 0 failed. Cargo.lock and Cargo.toml are not in the changed files; ct_eq is a hand-written fold, so no new dependency."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "The health, devices, traffic and trends handlers still call has_session first and then protected(), which looks up the session again through session_token. This is harmless (both lookups fail closed), but it is a redundant second lock and lookup. A later row could drop the early has_session check or keep it as the cheap gate before the expensive page build."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "cross_site treats an Origin without a port as port 443. If the console is ever served on a non-443 port, the browser's Origin will include that port and the Host header will too, so it still matches. It would only fail if a proxy rewrote Host, and the brief rules out a proxy. Keep this in mind if a proxy is ever added."
+    },
+    {
+      "severity": "note",
+      "text": "Scope is clean: only the page structs (an added csrf field), web.rs and base.html changed. There is no Settings page and no live-router access. The tests use only documentation IP ranges (192.0.2.0/24, 198.51.100.0/24, 2001:db8::/32)."
+    }
+  ],
+  "evidence": ".factory/evidence/R040-1-R3-1",
+  "time": "2026-12-13T00:14:42-08:00"
+}

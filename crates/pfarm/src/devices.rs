@@ -392,7 +392,11 @@ impl DevicesState {
                 }
             })
             .collect();
-        DevicesPage { rows, notes }
+        DevicesPage {
+            rows,
+            notes,
+            csrf: crate::web::Csrf::default(),
+        }
     }
 }
 
@@ -411,6 +415,8 @@ pub struct DeviceRow {
 pub struct DevicesPage {
     pub rows: Vec<DeviceRow>,
     pub notes: Vec<String>,
+    /// Set by `web.rs` when the page is rendered for a session.
+    pub csrf: crate::web::Csrf,
 }
 
 /// `YYYY-MM-DD HH:MM UTC` from epoch seconds.
