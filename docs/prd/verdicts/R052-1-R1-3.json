@@ -1,0 +1,101 @@
+{
+  "item": "R052-1",
+  "row": "R1",
+  "run": "3",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "bbcce4039dde644465d757ca1e47fd8fdd47c8f4e0d3234d8baa998347b9e1b9",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "7af312b02077f6cabf630f5535ff5bbed2d36d5a",
+    "Cargo.toml": "9a5e38c6148dd020c345828a186f6805445fdd1f",
+    "crates/pfarm/src/daily.rs": "0f89f80cbc70d9ed9972da7ff489ff183a0c3f22",
+    "crates/pfarm/src/traffic.rs": "f835e3609dc5159bde4f39d4ffd8c82cdbf0f8bc",
+    "crates/pfarm/src/trends.rs": "6e46d485d00e0417318801ba21360b388b49eddc",
+    "crates/pfarm/static/style.css": "96719860529be2283d05a11ca7473a9f55958bcc",
+    "crates/pfarm/templates/trends.html": "0d570dceb7a2a7bcec0fad0a6fc6115f9e0ea751"
+  },
+  "head": "decec03fbf72b291ae3950bf19134017a3efc243",
+  "checked": [
+    {
+      "bar": "Legend in every chart (24-hour and 30-day; overview and ?device=) names Download and Upload as SVG <text> next to a style sample (solid/dashed line; left bar/right bar); <title> stays",
+      "result": "met",
+      "evidence": "templates/trends.html chart macro: line.key-down + <text>Download</text>, line.key-up (dashed, style.css 'line.key-up ... stroke-dasharray: 6 4') + <text>Upload</text>; days macro: rect.key-down + 'Download, left bar', rect.key-up + 'Upload, right bar'; <title> kept in both. Tests every_24_hour_chart_has_a_legend_and_axis_labels and every_30_day_chart_has_a_legend_and_axis_labels loop over None and Some(192.0.2.10)."
+    },
+    {
+      "bar": "Vertical (0 and top value with unit) and horizontal (first/middle/last HH:MM UTC or date) axis labels as <text> in viewBox margins, no label covering data",
+      "result": "met",
+      "evidence": "trends.rs consts LEFT=112, TOP=34, BOTTOM=34, RIGHT=10; points() and day_chart() shift plot by LEFT/TOP. yl '0' and max_text at x=LEFT-8 (anchor end); caption '<max> per 10 minutes'/'per day' in top margin; five x labels at y=TOP+HEIGHT+26 with first/last anchored start/end (x_class, style.css xl-first/xl-last). Run-2 blocker fixed: test every_x_label_lies_inside_the_viewbox_at_both_sizes checks each label's extent at 14 and SMALL_LABEL against 0..VIEW_W; labels_sit_in_the_margins_and_small_ones_are_readable checks y placement."
+    },
+    {
+      "bar": "Small chart labels sized in viewBox units, >= 11 px at 30rem, arithmetic shown",
+      "result": "met",
+      "evidence": "trends.rs SMALL_LABEL=20 with comment 480/842 -> 11.4 px; const assert SMALL_LABEL*SMALL_MAX_PX/VIEW_W >= 11.0; style.css 'svg.chart.small text { font-size: 20px; }' with comment; test asserts that CSS line via include_str!."
+    },
+    {
+      "bar": "'Solid line... Scale...' and 'Left bar... Scale...' sentences gone; totals and peak/busiest-day line stays",
+      "result": "met",
+      "evidence": "Both <p class=\"note\"> lines removed from trends.html, scale field removed; tests assert !contains 'Solid line', 'Dashed line', 'Scale:', 'Left bar of each day' and keep 'Peak 10-minute bucket', '24-hour total:', '30-day total:', 'Busiest day:'."
+    },
+    {
+      "bar": "Top 3 under each chart with amounts, ordered by total with fixed tie-break, four kinds",
+      "result": "met",
+      "evidence": "ranked_devices (total desc, then IP) for 24h WAN with links via link(ip); website_top via domain_totals made pub(crate) (not duplicated) for 24h device charts in overview and one-device view; month: full sorted top list (trends.rs:711-717, not truncated) for 30d WAN; busiest_days (total desc, earlier day on tie) for 30d device. Tests the_24_hour_wan_top_3..., the_24_hour_device_top_3... (both views), the_30_day_wan_top_3..., the_30_day_device_top_3..._with_ties_by_date."
+    },
+    {
+      "bar": "'other' never takes a place; one line when it would rank in top 3; no padding; none says no traffic yet",
+      "result": "met",
+      "evidence": "device_top builds entries from real devices only (None key split off in ranked_devices; Day.other kept apart from Day.devices in daily.rs add_line); other line when fewer than 3 devices have total >= other. Tests other_never_takes_a_place_but_gets_a_line_when_it_would_rank (both cases), fewer_than_three_entries_are_not_padded_and_none_says_so, a_30_day_top_3_without_devices_says_there_is_no_traffic_yet, only_other_traffic_still_says_there_is_no_traffic_yet."
+    },
+    {
+      "bar": "Computed on request from held data; no new timer, file I/O, store, crate, JS; assert_plain_svg_page passes",
+      "result": "met",
+      "evidence": "Uses stats.devices.totals, domain_totals and the already-read Daily days; Day.other filled in existing parse. Cargo.lock: only three workspace versions change. No href/style=/script inside svg in template; new tests call assert_plain_svg_page on 24h and 30d pages in both views and on the escaped-name page."
+    },
+    {
+      "bar": "Tests cover legend/axis per chart kind, four top 3 lists, fewer/none, other line, escaped < > name",
+      "result": "met",
+      "evidence": "Tests named above plus a_device_name_with_markup_is_escaped_in_a_top_3_entry (&#60;i&#62;a&#60;/i&#62;... and !contains('<i>'))."
+    },
+    {
+      "bar": "Version 0.6.0 in Cargo.toml; Cargo.lock 0.6.0 for three workspace crates only; diff limited to crates/, Cargo.toml, Cargo.lock",
+      "result": "met",
+      "evidence": "Cargo.toml [workspace.package] version 0.6.0; Cargo.lock changes only pfarm, pfarm-classify, pfarm-helper. Product files all under crates/pfarm. docs/prd/verdicts/R052-1-R1-{1,2}.json are launcher-written verdict records, not author work."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, cargo test --all)",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof.py exit 0 (241 passed, 4 Linux test binaries, 0 failed)."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The unit ('per 10 minutes' / 'per day') sits in the top-left caption ('4.0 MB per 10 minutes'), while the top-of-axis label (max_text) shows only the value. That satisfies 'top value with its unit' as rendered text, but the unit is not on the axis tick itself. Check this during the human look."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "On small 30-day charts, the first date label (start-anchored at x=124) and the second (centred at x=292) are close: the CHAR_EM=0.6 estimate puts 12 units of overlap at 20-unit text, but real sans-serif digit widths leave a gap of about 15 units. No test checks spacing between adjacent labels. Check during the look."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The max_text y-label is end-anchored at x=104. At the small size, a value of 10 or more characters (e.g. '18446.7 PB') would extend past x=0. The values that occur in practice ('999.9 GB' and shorter) fit."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "An empty device top 3 with only 'other' traffic says 'There is no traffic yet from a single device.', followed by the other line. This is a reasonable reading of the Bar's 'there is no traffic yet'."
+    }
+  ],
+  "evidence": ".factory/evidence/R052-1-R1-3",
+  "time": "2026-12-13T14:14:38-08:00"
+}
