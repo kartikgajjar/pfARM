@@ -128,3 +128,8 @@
 {"time": "2026-12-13T00:14:43-08:00", "item": "R040-1", "kind": "verdict", "row": "R3", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-13T00:14:44-08:00", "item": "R040-1", "kind": "integrate-start", "pid": 71456, "note": "working level A0"}
 {"time": "2026-12-13T00:14:48-08:00", "item": "R040-1", "kind": "merged", "row": "R3"}
+{"time": "2026-12-13T00:15:23-08:00", "item": "R040-1", "kind": "packet-start", "row": "R4", "note": "open"}
+{"time": "2026-12-13T00:32:23-08:00", "item": "R040-1", "kind": "verdict", "row": "R4", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-13T00:46:55-08:00", "item": "R040-1", "kind": "verdict", "row": "R4", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-13T00:47:02-08:00", "item": "R040-1", "kind": "integrate-start", "pid": 88740, "note": "working level A0"}
+{"time": "2026-12-13T00:47:06-08:00", "item": "R040-1", "kind": "merged", "row": "R4"}
