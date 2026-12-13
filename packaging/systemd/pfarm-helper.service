@@ -1,11 +1,14 @@
 # pfArm helper: the small privileged process that answers the console's three fixed requests
 # (nft ruleset, conntrack table, captured handshakes) on /run/pfarm/helper.sock.
-# Installed by packaging/install.sh as /etc/systemd/system/pfarm-helper.service.
+# Installed by packaging/install.sh in /etc/systemd/system, with the binaries in /usr/local/bin,
+# or by the Debian package in /usr/lib/systemd/system, with the binaries in /usr/bin (the
+# package's copy differs from this file only in the ExecStart path).
 # pfArm comes with ABSOLUTELY NO WARRANTY.
 #
-# Capture (off by default) is switched on by a drop-in that install.sh --capture-if writes:
-# /etc/systemd/system/pfarm-helper.service.d/capture.conf. Without it the helper has no
-# packet-socket access.
+# Capture (off by default) is switched on by a drop-in,
+# /etc/systemd/system/pfarm-helper.service.d/capture.conf: install.sh --capture-if writes it on
+# the script route; with the package it is written by hand (packaging/README.md). Without it the
+# helper has no packet-socket access.
 
 [Unit]
 Description=pfArm helper (read-only firewall and connection tables for the console)

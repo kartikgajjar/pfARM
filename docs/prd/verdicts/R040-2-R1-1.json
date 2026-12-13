@@ -1,0 +1,78 @@
+{
+  "item": "R040-2",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "a58557a4bd8734d8082528ef80797bde9144784f81a934024a22867bbe4ffdbf",
+  "support_fingerprint": "ce4097928a9e9b13282975f488642d7952a9df26e4f4c9138880dfd20059fc5a",
+  "product_files": {
+    "crates/pfarm/tests/packaging.rs": "97a2bf60a04bb86b681172b0447a84d6467d56a6",
+    "packaging/deb/build-deb.sh": "50489a5c32ef32887c96a9e0000e14134ea2ad13",
+    "packaging/deb/copyright": "3b9bec6da4cf9abe0530a9658f453b779f9c837d",
+    "packaging/deb/postinst": "3f5137e135d16285cc4acc50153ca0b051f21858",
+    "packaging/deb/postrm": "62d4b9413b87beb4b875c57aa6410854b2fc797f",
+    "packaging/deb/preinst": "8a1c01107ea525e5cf960e91604f9c7d01be7fb3",
+    "packaging/deb/prerm": "8cc6bb42738445c9c0535f3cf32a4a1d159b3736",
+    "packaging/install.sh": "0ece05071bc2a33d8b8b8a796476af50b534002b",
+    "packaging/pfarm-setup.sh": "7315541b65b4cbb13bc1d6df66ba602fdaa0ce4b"
+  },
+  "head": "e689b06b9e9551d9bc07eefd4664746c4a6ee766",
+  "checked": [
+    {
+      "bar": "build-deb.sh builds pfarm_<version>_arm64.deb with dpkg-deb alone: /usr/bin binaries root:root 0755, units in /usr/lib/systemd/system with only the binary paths changed, /usr/share/pfarm/pfarm.toml, shared setup, copyright and changelog in /usr/share/doc/pfarm; control fields; /etc/pfarm/pfarm.toml not in the package and not a conffile; byte-identical rebuild",
+      "result": "met",
+      "evidence": "packaging/deb/build-deb.sh: mktemp -d tree, sed only on /usr/local/bin/pfarm, chmod 0755/0644 fixed, touch -d @SOURCE_DATE_EPOCH, dpkg-deb --root-owner-group --build; Package pfarm / Architecture arm64 / Version $VERSION / Depends: passwd; no DEBIAN/conffiles. Tests: package_lists_exactly_the_expected_paths_owners_and_modes (LISTING has no ./etc), package_control_fields_and_scripts (control members have no conffiles), two_builds_with_the_same_source_date_epoch_are_byte_identical (different folders, umask 022 and 077), packaged_units_pass_the_source_checks_and_differ_only_in_binary_paths. cargo test --all and linux_proof.py exit 0"
+    },
+    {
+      "bar": "One shared implementation of the account, /etc/pfarm (config only when absent), state dir and hash file (console stopped, root-only stage, mv -T, one-time move of the old hash) used by install.sh and postinst; install.sh behaves as before, existing tests unweakened",
+      "result": "met",
+      "evidence": "packaging/pfarm-setup.sh defines pfarm_account, pfarm_config_dir, pfarm_state_dir and pfarm_hash; install.sh:54-62 sources it from $HERE and calls the steps in the old order (install.sh:113,141,142,149); postinst configure() sources /usr/share/pfarm/pfarm-setup.sh. Test both_routes_use_the_one_shared_setup. The existing tests' assertions were moved to read pfarm-setup.sh (stage, mv -fT, system_account ordering); the ordering check before mkdir/put is kept against the pfarm_account call in install.sh. Output prefix stays 'install.sh:' through PROG, messages through AGAIN"
+    },
+    {
+      "bar": "Maintainer scripts POSIX sh, set -eu, fixed PATH, nothing from env, no nft/iptables/dnsmasq/pihole; preinst refusal; postinst configure behaviour; systemctl only with /run/systemd/system; prerm; postrm remove/purge; never the capture drop-in",
+      "result": "met",
+      "evidence": "deb/preinst,postinst,prerm,postrm: set -eu, PATH fixed, ROOT= literal; test maintainer_scripts_are_posix_sh_and_take_nothing_from_the_environment (variables_read/assigns, posix_and_no_network_command). preinst hand_made() checks the 4 /etc/systemd/system names and 2 /usr/local/bin names, exits before any change and names uninstall.sh (preinst_refuses_an_install_over_each_hand_made_trace, snapshot unchanged; upgrade never refused). postinst start_units: enable only when OLD empty, restart helper, console only when -s HASH and OLD_IN_CONFIG=no; SYSTEMD from $ROOT/run/systemd/system. prerm remove stop+disable, upgrade nothing. postrm purge rm -rf etc/pfarm, var/lib/pfarm, var/lib/pfarm-install, accounts via is_system_account, command -v userdel/groupdel. Test the_package_never_installs_the_capture_drop_in"
+    },
+    {
+      "bar": "Tests in cargo test --all: listing, control fields, byte-identical rebuild, packaged unit checks, sh -n, setup in staging root matches install.sh owners/modes, preinst refusal per trace, every dpkg call way incl. unknown args, postrm account check text equals uninstall.sh",
+      "result": "met",
+      "evidence": "crates/pfarm/tests/packaging.rs: package_lists_exactly_the_expected_paths_owners_and_modes, package_control_fields_and_scripts, two_builds_with_the_same_source_date_epoch_are_byte_identical, packaged_units_pass_the_source_checks_and_differ_only_in_binary_paths (dpkg-deb tests skip with a line via have_dpkg_deb), sh_n_passes_on_the_package_scripts_and_the_shared_setup, the_shared_setup_in_a_staging_root_gives_the_owners_and_modes_of_install_sh, preinst_refuses_an_install_over_each_hand_made_trace, maintainer_scripts_handle_every_way_dpkg_calls_them, postrm_account_check_is_the_one_of_uninstall_sh; linux_proof.py: 4 Linux test binaries, 0 failed"
+    },
+    {
+      "bar": "README: package route first (apt install, /usr/bin/pfarm passwd, update, remove, purge, moving from hand-made install, capture drop-in by hand), script route kept, R040-T1 line-ending note, plain not-tested list, placeholders only",
+      "result": "met",
+      "evidence": "packaging/README.md: '## Install with the package' before '## Install with the scripts'; steps 1-5, 'Moving from a script install to the package', 'Capture with the package' (<LAN_IF>), 'The hash file' (R040-T1), Not tested entry for a real dpkg and systemd as root on arm64 and lintian not run; test readme_gives_the_package_route_first; packaging_files_are_lf_and_hold_no_real_address covers the new files"
+    },
+    {
+      "bar": "dev.py check passes; no new crate in Cargo.lock; no change under .github/",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --check, clippy -D warnings, cargo test --all exit 0. git diff --name-only main...pf/R040-2-R1 lists only crates/pfarm/tests/packaging.rs, packaging/README.md, packaging/deb/*, packaging/install.sh and packaging/pfarm-setup.sh: no Cargo.lock, no .github"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "The proof output does not show whether the dpkg-deb tests (listing, control, byte-identical rebuild, packaged units, install cycle) ran or were skipped in WSL. linux_proof.py output is cut off and the skip line is eprintln. The brief says WSL has dpkg-deb, and I could not run it myself in this non-interactive session. Before integrate, check that the 'checked with dpkg-deb' lines appear, or rely on the CI step the lead adds.",
+      "file": "crates/pfarm/tests/packaging.rs"
+    },
+    {
+      "severity": "note",
+      "text": "preinst treats any /etc/systemd/system/pfarm*.service.d folder or pfarm*.service name as a hand-made trace. After `apt remove`, that includes an override made by `systemctl edit` or a mask symlink, so an admin's package-route customisation blocks the next `apt install`. The README documents this for the capture drop-in only.",
+      "file": "packaging/deb/preinst"
+    },
+    {
+      "severity": "note",
+      "text": "postinst abort-remove runs configure '' and so enables both units again. If the admin had disabled a unit before a failed removal, it is now enabled again. This does no harm to security, but it goes slightly beyond the 'enable on first install only' rule.",
+      "file": "packaging/deb/postinst"
+    },
+    {
+      "severity": "note",
+      "text": "install.sh now needs pfarm-setup.sh in its own folder and refuses without it. A copy of only install.sh and uninstall.sh from an older habit fails with a clear 'missing' message. The README table names the file.",
+      "file": "packaging/install.sh"
+    }
+  ],
+  "evidence": ".factory/evidence/R040-2-R1-1",
+  "time": "2026-12-13T04:35:07-08:00"
+}
