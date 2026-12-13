@@ -802,6 +802,50 @@
           ],
           "human_look": false,
           "brief": "docs/briefs/R040-1-R2.md"
+        },
+        {
+          "id": "R3",
+          "title": "CSRF token on sessions and forms",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "Every session has its own random CSRF token (256 bits from the same source as the session id), created with the session, kept only in the session table and removed with it. Every form on a page behind the login, including the Log out form on every page, carries it in a hidden field.",
+            "Every POST route except /login refuses a request without a valid session (redirect to /login, as today) and refuses with 403 a request whose token is missing or does not equal the token of that session; the comparison is constant-time. /logout with a wrong or missing token does not end the session. Tests cover: right token, missing token, wrong token, the token of another session.",
+            "A POST (including /login) whose Origin header is present and does not name the host of the request, or whose Sec-Fetch-Site header is present and is cross-site or same-site, is refused with 403 before any password check; requests without those headers behave as before. Tests cover each case.",
+            "The session cookie attributes (HttpOnly; Secure; SameSite=Strict; Path=/), the CSP constant and the body limit are unchanged; the token never appears in a URL, a log line or a response header. A test renders every page behind the login and finds the token only inside hidden form fields.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R040-1-R3.md"
+        },
+        {
+          "id": "R4",
+          "title": "Settings page: password change, hash file in the state directory",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "A Settings page at /settings behind the login, linked in the navigation of every page, has a form to change the password, with three fields (current password, new password, new password again). POST /settings/password needs the session and the CSRF token of R3.",
+            "The current password is checked through the same limiter and the same one-at-a-time Argon2 gate as the login: a wrong current password gives 401 with a message and counts as a failed attempt for that client; over the limit gives 429 and no check. The new password goes through cred::check_new (the rules of pfarm passwd). No password, old or new, appears in a log line, an error page or a URL.",
+            "On success the new Argon2id hash is written to the configured hash file through a temporary file in the same directory (mode 0600, written, synced, renamed over the old one), the running console uses it at once (the old password fails and the new one works without a restart), all other sessions end and the session that made the change stays valid. One line without secrets is logged. Tests cover each of these.",
+            "When the write fails, the password in force does not change, no session ends and the page says that the change failed. A test uses a hash file path that cannot be written.",
+            "The default hash file is /var/lib/pfarm/admin.hash: config default, packaging/pfarm.toml, the ConditionFileNotEmpty of pfarm.service, install.sh and the READMEs agree. install.sh creates the empty file there (pfarm:pfarm 0600) and, when /etc/pfarm/admin.hash exists and is not empty and the new file is absent or empty, moves it once and prints what it did; run again it changes nothing. uninstall.sh keeps or purges the file as it does the rest of /var/lib/pfarm. pfarm passwd run by root on an existing file keeps its owner. The packaging tests cover the move, the second run and a config that still names the old path.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R5",
+          "title": "Settings page: reset all data",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "The Settings page has a second form, Reset all data, that says what is deleted and what is kept and asks for the current password. POST /settings/reset needs the session and the CSRF token; the password is checked through the limiter and the one-at-a-time gate as in the login. A wrong password changes nothing (test).",
+            "On success the in-memory statistics (links, devices, apps, categories, protocols, domains), the learned device and site names and the 30-day cache are empty, and every regular file named YYYY-MM-DD.jsonl in the history directory is deleted. Nothing else is deleted or changed: other files in that directory, symbolic links, the certificate and key, the config, the hash file, the files of the DHCP server and of Pi-hole. A test puts each kind of file in place and checks what is left.",
+            "After a reset the sampler keeps running and counts from the current counter values: the first sample after the reset does not show the traffic since boot as a spike, and the next hourly record is written normally. The session that asked stays valid. Tests cover the first sample and the next hour.",
+            "The result page says how many files were deleted and whether any could not be; one line without secrets is logged. /trends and /traffic render right after a reset and say they are collecting.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
+          ],
+          "human_look": false
         }
       ]
     },

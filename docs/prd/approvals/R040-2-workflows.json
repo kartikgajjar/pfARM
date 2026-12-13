@@ -1,0 +1,10 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-13",
+  "decision": "U44: change build.yml and release.yml so that each release also builds, checks (lint, install, update, remove, purge), sums, attests and publishes the Debian arm64 package of R040-2 (issue #7).",
+  "user_words": "agree to all",
+  "paths": [
+    ".github/workflows/build.yml",
+    ".github/workflows/release.yml"
+  ]
+}
