@@ -6,8 +6,9 @@
 # purge), "upgrade OLD", "abort-upgrade NEW". Anything else does nothing and succeeds.
 #
 # An install (with or without OLD) is refused, before anything is changed, while a hand-made
-# install (packaging/install.sh) is present: a binary in /usr/local/bin, or a pfarm unit or a
-# file in a pfarm drop-in folder in /etc/systemd/system that names /usr/local/bin/pfarm. Units
+# install (packaging/install.sh) is present: a binary in /usr/local/bin, or a pfarm unit (a
+# regular file or a link to one) or a file in a pfarm drop-in folder in /etc/systemd/system
+# that names /usr/local/bin/pfarm. Units
 # there win over the packaged ones, so a mixed install would keep running the old binaries. A
 # drop-in or a mask that does not name the old binaries is not counted. An upgrade of the
 # package is never refused.
@@ -36,17 +37,19 @@ hand_made() {
             return 0
         fi
     done
-    # A regular file (a mask is a link to /dev/null) that names the old binaries.
+    # A regular file, or a link to one, that names the old binaries. -f first: a mask (a link
+    # to /dev/null), a dangling link, a FIFO or a device is never read.
     for f in "$ROOT/etc/systemd/system/pfarm.service" \
         "$ROOT/etc/systemd/system/pfarm-helper.service"; do
-        if [ -f "$f" ] && [ ! -L "$f" ] && grep -qsF /usr/local/bin/pfarm -- "$f"; then
+        if [ -f "$f" ] && grep -qsF /usr/local/bin/pfarm -- "$f"; then
             printf '%s\n' "${f#"$ROOT"}"
             return 0
         fi
     done
+    # -D skip: a FIFO, socket or device inside the folder is never read.
     for f in "$ROOT/etc/systemd/system/pfarm.service.d" \
         "$ROOT/etc/systemd/system/pfarm-helper.service.d"; do
-        if [ -d "$f" ] && grep -rqsF /usr/local/bin/pfarm -- "$f"; then
+        if [ -d "$f" ] && grep -rqsF -D skip /usr/local/bin/pfarm -- "$f"; then
             printf '%s\n' "${f#"$ROOT"}"
             return 0
         fi

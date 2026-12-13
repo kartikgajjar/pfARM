@@ -57,7 +57,8 @@ Upgrade below). It never touches nftables, DHCP or DNS and never writes the capt
 5. Purge: `sudo apt purge pfarm` also removes `/etc/pfarm`, `/var/lib/pfarm` and `/var/lib/pfarm-install`, and
    the user and the group `pfarm` when they are system accounts (the check `uninstall.sh --purge` makes; any other
    account named `pfarm` is left alone, with a line saying so). Purge does not cross into another filesystem
-   mounted inside these folders.
+   mounted inside these folders: such a folder is left and named, and then the user and the group `pfarm` are
+   kept too, so that no file is left owned by a deleted account; unmount it and remove the rest by hand.
 
 An install after `apt remove` (without purge) enables both units again, as a first install does: `prerm` disabled
 them on the remove. An update never enables them. When a remove fails half-way (`prerm` fails and dpkg calls
@@ -65,23 +66,25 @@ them on the remove. An update never enables them. When a remove fails half-way (
 `prerm` ignores every `systemctl` failure, so it can only fail before it disables them, and a unit you disabled
 stays disabled.
 
-Without a running systemd (a chroot or an image build) the setup runs and the units are enabled on an install
-(`systemctl enable` works offline), but nothing is reloaded, started or stopped, and a line says so. When
-`systemctl` itself is missing, a line says that the units are not enabled: run
-`sudo systemctl enable pfarm-helper.service pfarm.service` on the router later.
+Without a running systemd (a chroot or an image build) the setup runs, the units are enabled on an install and
+disabled on a remove (`systemctl enable` and `disable` work offline), but nothing is reloaded, started or stopped,
+and a line says so. When `systemctl` itself is missing, a line says that the units are not enabled: run
+`sudo systemctl enable pfarm-helper.service pfarm.service` on the router later. A purge also removes the enable
+links of the two units in `/etc/systemd/system/multi-user.target.wants` when they point at nothing.
 
-`install.sh` stops with a message when the package is installed (its `/usr/lib/systemd/system/pfarm.service` is
-there, or `dpkg-query` reports the package `pfarm`); update the package with `apt`, or remove it first. With
-`--root` it does not check.
+`install.sh` and `uninstall.sh` stop with a message when the package is installed (its
+`/usr/lib/systemd/system/pfarm.service` is there, or `dpkg-query` reports the package `pfarm`): update the package
+with `apt`, or remove it with `sudo apt remove pfarm` or `sudo apt purge pfarm`. With `--root` they do not check.
 
 ### Moving from a script install to the package
 
 The package refuses an install (not an update) while a script install is there: `pfarm` or `pfarm-helper` in
 `/usr/local/bin` (a file or a link), `pfarm.service` or `pfarm-helper.service` in `/etc/systemd/system` as a
-regular file that names `/usr/local/bin/pfarm`, or any file in `/etc/systemd/system/pfarm.service.d` or
-`/etc/systemd/system/pfarm-helper.service.d` that names `/usr/local/bin/pfarm`. Units in `/etc/systemd/system` win
-over the package's, so the old binaries would keep running. What does not name the old binaries is not counted: an
-empty drop-in folder, a drop-in that names `/usr/bin` (the capture drop-in below), an `override.conf` from
+regular file, or a link to one, that names `/usr/local/bin/pfarm`, or any file in
+`/etc/systemd/system/pfarm.service.d` or `/etc/systemd/system/pfarm-helper.service.d` that names
+`/usr/local/bin/pfarm`. Units in `/etc/systemd/system` win over the package's, so the old binaries would keep
+running. What does not name the old binaries is not counted: an empty drop-in folder, a drop-in that names
+`/usr/bin` (the capture drop-in below), a dangling link, an `override.conf` from
 `systemctl edit`, a mask. Nothing is changed when it refuses. To move:
 
 1. From the `packaging` folder of the version you installed, run `sudo sh uninstall.sh` (without `--purge`): it

@@ -3,8 +3,9 @@
 #
 # dpkg runs it as root: "remove", "upgrade NEW", "failed-upgrade OLD", "deconfigure ...".
 # remove: stop and disable both units. upgrade: nothing (the units stay enabled; postinst
-# restarts them). Anything else does nothing and succeeds. systemctl runs only when systemd
-# runs.
+# restarts them). Anything else does nothing and succeeds. The stop runs only when systemd
+# runs; the disable runs without it too (systemctl disable works offline), so no wants link
+# is left after a remove in a chroot.
 set -eu
 unset CDPATH
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -26,11 +27,23 @@ sysd() {
     fi
 }
 
+# disable_units: systemctl disable, with or without a running systemd; with ROOT it is
+# printed. A failure or a missing systemctl does not stop the removal.
+disable_units() {
+    if [ -n "$ROOT" ]; then
+        printf 'skip: systemctl disable pfarm.service pfarm-helper.service\n'
+    elif command -v systemctl >/dev/null 2>&1; then
+        systemctl disable pfarm.service pfarm-helper.service || true
+    else
+        printf 'systemctl is not installed: the units are not disabled\n'
+    fi
+}
+
 case ${1-} in
     remove)
         # A unit that is not loaded must not stop the removal.
         sysd stop pfarm.service pfarm-helper.service || true
-        sysd disable pfarm.service pfarm-helper.service || true
+        disable_units
         ;;
     *) ;;
 esac

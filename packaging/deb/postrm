@@ -8,7 +8,9 @@
 # remove: /etc/pfarm (config) and /var/lib/pfarm (password hash, certificate, key, history)
 # stay. purge: they are removed, with the staging directory an interrupted setup may have
 # left, the enable marker preinst leaves, and the user and group pfarm when they are system
-# accounts (the check uninstall.sh has); rm does not cross into another filesystem.
+# accounts (the check uninstall.sh has); rm does not cross into another filesystem. A folder
+# rm cannot remove (a mount inside it) is left and named, and then the accounts stay too.
+# Enable links of the units left without a target are removed.
 # abort-install: the enable marker is removed. Anything else does nothing and succeeds.
 set -eu
 unset CDPATH
@@ -85,11 +87,31 @@ case ${1-} in
         sysd daemon-reload || true
         ;;
     purge)
-        # --one-file-system: a mount inside these folders is not followed.
-        rm -rf --one-file-system -- "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm" \
-            "$ROOT/var/lib/pfarm-install"
+        # --one-file-system: a mount inside these folders is not followed. What rm cannot
+        # remove is left, said, and keeps the accounts: no file is left owned by a deleted
+        # user's number, for a new account to inherit.
+        LEFT=no
+        for d in "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm" "$ROOT/var/lib/pfarm-install"; do
+            rm -rf --one-file-system -- "$d" || true
+            if [ -e "$d" ] || [ -L "$d" ]; then
+                LEFT=yes
+                printf 'left alone: %s (a filesystem is mounted inside it: unmount it, then remove the folder with rm -rf --one-file-system)\n' "${d#"$ROOT"}"
+            fi
+        done
         rm -f -- "$MARK"
-        remove_accounts
+        # Enable links the units left in a chroot: only when they are links to nothing (the
+        # package's units are gone at purge), so a unit installed since is not touched.
+        for l in "$ROOT/etc/systemd/system/multi-user.target.wants/pfarm.service" \
+            "$ROOT/etc/systemd/system/multi-user.target.wants/pfarm-helper.service"; do
+            if [ -L "$l" ] && [ ! -e "$l" ]; then
+                rm -f -- "$l"
+            fi
+        done
+        if [ "$LEFT" = yes ]; then
+            printf 'left alone: user pfarm and group pfarm (files under /etc/pfarm or /var/lib/pfarm are left; remove them first, then the user and the group)\n'
+        else
+            remove_accounts
+        fi
         ;;
     # The install did not finish: the enable marker preinst left goes.
     abort-install) rm -f -- "$MARK" ;;

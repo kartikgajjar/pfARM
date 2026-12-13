@@ -1547,10 +1547,11 @@ mod unix {
         );
     }
 
-    /// install.sh on the real system stops while the Debian package is installed: its unit is
-    /// there, or dpkg-query (when present) reports the package. With --root it goes on.
+    /// install.sh and uninstall.sh on the real system stop while the Debian package is
+    /// installed: its unit is there, or dpkg-query (when present) reports the package. With
+    /// --root they go on.
     #[test]
-    fn install_sh_refuses_while_the_package_is_installed() {
+    fn scripts_refuse_while_the_package_is_installed() {
         let script = read("install.sh");
         let f = shell_function(&script, "package_installed");
         // Runs package_installed PREFIX with a PATH that holds only FAKE (a dpkg-query that
@@ -1628,13 +1629,34 @@ mod unix {
             ],
         );
         assert_eq!(script.matches("package_installed ").count(), 2);
-        // With --root a staged package unit changes nothing.
+        // uninstall.sh has the same check, word for word, on the real system only, after the
+        // root check and before it stops or removes anything; it names apt remove and purge.
+        let un = read("uninstall.sh");
+        assert_eq!(shell_function(&un, "package_installed"), f);
+        in_order(
+            &code(&un),
+            &[
+                "elif [ \"$(id -u)\" -ne 0 ]; then\n",
+                "elif package_installed ''; then\n",
+                "    die \"the Debian package pfarm is installed: remove it with sudo apt remove pfarm",
+                "sudo apt purge pfarm",
+                "\nfi\n",
+                "\nrun systemctl stop ",
+                "\nrm -f -- ",
+            ],
+        );
+        assert_eq!(un.matches("package_installed ").count(), 2);
+        // With --root a staged package unit changes nothing, for either script.
         let s = stage();
         let staged = s.root.join("usr/lib/systemd/system/pfarm.service");
         std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
         std::fs::write(&staged, "[Unit]\n").unwrap();
         let out = install(&s, &[]);
         assert!(out.status.success(), "{}", text(&out.stderr));
+        let out = uninstall(&s, &["--purge"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(!s.root.join("usr/local/bin/pfarm").exists());
+        assert!(staged.is_file());
     }
 
     #[test]
@@ -2275,9 +2297,20 @@ mod unix {
                 sysd.contains("    [ -d \"$ROOT/run/systemd/system\" ] || return 0\n"),
                 "{name}: {sysd}"
             );
-            // systemctl is named only inside sysd.
-            let outside = code(&text.replace(&sysd, ""));
-            assert!(!outside.contains("systemctl"), "{name}");
+            // systemctl is named only inside sysd (prerm: and disable_units, which runs
+            // without systemd too).
+            let mut outside = text.replace(&sysd, "");
+            if name == "prerm" {
+                let disable = shell_function(&text, "disable_units");
+                assert!(
+                    disable.contains(
+                        "        systemctl disable pfarm.service pfarm-helper.service || true\n"
+                    ),
+                    "{disable}"
+                );
+                outside = outside.replace(&disable, "");
+            }
+            assert!(!code(&outside).contains("systemctl"), "{name}");
         }
     }
 
@@ -2396,14 +2429,35 @@ mod unix {
         .unwrap();
         assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
         assert_eq!(maint_ok("preinst", &p.root, &["install", "0.4.0"]), "");
-        // A link at a unit name that points at a file naming the old binary is not followed.
+        // A link at a unit name to a regular file that names the old binary is a trace.
+        for u in ["pfarm.service", "pfarm-helper.service"] {
+            let p = pkg_root(true);
+            let sys = p.root.join("etc/systemd/system");
+            std::fs::create_dir_all(&sys).unwrap();
+            let elsewhere = p._dir.path().join("elsewhere.service");
+            std::fs::write(&elsewhere, OLD_UNIT).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, sys.join(u)).unwrap();
+            let before = snapshot(&p.root);
+            let out = maint("preinst", &p.root, &["install"]);
+            assert!(!out.status.success(), "{u}");
+            assert!(text(&out.stderr).contains(&format!("(/etc/systemd/system/{u})")));
+            assert_eq!(snapshot(&p.root), before);
+        }
+        // A dangling link, a link to a FIFO, and a FIFO in a drop-in folder are not traces,
+        // and are never read (reading a FIFO with no writer would hang).
         let p = pkg_root(true);
         let sys = p.root.join("etc/systemd/system");
-        std::fs::create_dir_all(&sys).unwrap();
-        let elsewhere = p._dir.path().join("elsewhere.service");
-        std::fs::write(&elsewhere, OLD_UNIT).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, sys.join("pfarm.service")).unwrap();
+        std::fs::create_dir_all(sys.join("pfarm-helper.service.d")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/pfarm.service", sys.join("pfarm.service"))
+            .unwrap();
+        let fifo = p._dir.path().join("fifo");
+        for f in [&fifo, &sys.join("pfarm-helper.service.d/fifo.conf")] {
+            let o = Command::new("mkfifo").arg(f).output().unwrap();
+            assert!(o.status.success(), "mkfifo: {}", text(&o.stderr));
+        }
+        std::os::unix::fs::symlink(&fifo, sys.join("pfarm-helper.service")).unwrap();
         assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
+        assert_eq!(maint_ok("preinst", &p.root, &["install", "0.4.0"]), "");
         // What install.sh leaves is refused; after uninstall.sh (without --purge) it is not.
         let s = stage();
         install(&s, &["--capture-if", "lan0"]);
@@ -2509,19 +2563,104 @@ mod unix {
         // purge does not cross into another filesystem (a mount under /var/lib/pfarm).
         let postrm = code(&deb("postrm"));
         assert!(postrm.contains(
-            "        rm -rf --one-file-system -- \"$ROOT/etc/pfarm\" \"$ROOT/var/lib/pfarm\" \\\n            \"$ROOT/var/lib/pfarm-install\"\n"
+            "        for d in \"$ROOT/etc/pfarm\" \"$ROOT/var/lib/pfarm\" \"$ROOT/var/lib/pfarm-install\"; do\n            rm -rf --one-file-system -- \"$d\" || true\n"
         ));
-        assert_eq!(postrm.matches("rm -rf").count(), 1, "{postrm}");
+        assert_eq!(
+            postrm
+                .lines()
+                .filter(|l| l.trim_start().starts_with("rm -rf"))
+                .count(),
+            1,
+            "{postrm}"
+        );
         // A second purge (nothing left) succeeds.
         assert_eq!(
             maint_ok("postrm", &p.root, &["purge"]),
             "skip: remove user pfarm and group pfarm\n"
         );
 
-        // Without systemd prerm and postrm remove run no systemctl.
+        // Without systemd prerm remove disables (systemctl disable works offline) but does
+        // not stop; postrm remove runs no systemctl.
         let q = pkg_root(false);
-        assert_eq!(maint_ok("prerm", &q.root, &["remove"]), "");
+        assert_eq!(
+            maint_ok("prerm", &q.root, &["remove"]),
+            "skip: systemctl disable pfarm.service pfarm-helper.service\n"
+        );
         assert_eq!(maint_ok("postrm", &q.root, &["remove"]), "");
+    }
+
+    /// purge removes the enable links the units left, only when they point at nothing, and
+    /// only those two names.
+    #[test]
+    fn purge_removes_only_dangling_enable_links_of_the_units() {
+        let p = pkg_root(false);
+        let wants = p.root.join("etc/systemd/system/multi-user.target.wants");
+        std::fs::create_dir_all(&wants).unwrap();
+        for u in ["pfarm.service", "pfarm-helper.service", "other.service"] {
+            // In the field the target is /usr/lib/systemd/system/<unit>, gone at purge.
+            std::os::unix::fs::symlink(format!("/nonexistent/{u}"), wants.join(u)).unwrap();
+        }
+        maint_ok("postrm", &p.root, &["purge"]);
+        assert!(std::fs::symlink_metadata(wants.join("pfarm.service")).is_err());
+        assert!(std::fs::symlink_metadata(wants.join("pfarm-helper.service")).is_err());
+        assert!(std::fs::symlink_metadata(wants.join("other.service")).is_ok());
+        // A link that resolves (a unit installed since) and a regular file stay.
+        let unit = p.root.join("etc/systemd/system/pfarm.service");
+        std::fs::write(&unit, "[Unit]\n").unwrap();
+        std::os::unix::fs::symlink(&unit, wants.join("pfarm.service")).unwrap();
+        std::fs::write(wants.join("pfarm-helper.service"), "x\n").unwrap();
+        maint_ok("postrm", &p.root, &["purge"]);
+        assert!(std::fs::symlink_metadata(wants.join("pfarm.service")).is_ok());
+        assert!(wants.join("pfarm-helper.service").is_file());
+    }
+
+    /// When rm cannot remove a folder at purge (in the field: a filesystem mounted inside it),
+    /// purge goes on, names the folder, and keeps the accounts that own its files.
+    #[test]
+    fn purge_that_cannot_remove_a_folder_keeps_the_accounts() {
+        // A folder this user cannot write stands in for a mount: as root rm would remove it.
+        if euid_is_root() {
+            eprintln!("skipped: the test runs as root");
+            return;
+        }
+        let p = pkg_root(true);
+        let lib = p.root.join("var/lib/pfarm");
+        std::fs::create_dir_all(lib.join("mnt")).unwrap();
+        std::fs::write(lib.join("mnt/keep"), "data\n").unwrap();
+        std::fs::create_dir_all(p.root.join("etc/pfarm")).unwrap();
+        std::fs::write(p.root.join(MARK), "").unwrap();
+        std::fs::set_permissions(lib.join("mnt"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let out = maint("postrm", &p.root, &["purge"]);
+        std::fs::set_permissions(lib.join("mnt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let o = text(&out.stdout);
+        assert!(
+            o.contains("left alone: /var/lib/pfarm (a filesystem is mounted inside it: unmount it, then remove the folder with rm -rf --one-file-system)\n"),
+            "{o}"
+        );
+        assert!(
+            o.contains("left alone: user pfarm and group pfarm (files under /etc/pfarm or /var/lib/pfarm are left"),
+            "{o}"
+        );
+        assert!(!o.contains("skip: remove user pfarm"), "{o}");
+        // The rest went: /etc/pfarm and the marker; the files rm could not reach stay.
+        assert!(!p.root.join("etc/pfarm").exists());
+        assert!(std::fs::symlink_metadata(p.root.join(MARK)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(lib.join("mnt/keep")).unwrap(),
+            "data\n"
+        );
+        // userdel and groupdel run only when nothing is left.
+        let postrm = code(&deb("postrm"));
+        in_order(
+            &postrm,
+            &[
+                "        if [ \"$LEFT\" = yes ]; then\n",
+                "left alone: user pfarm and group pfarm",
+                "        else\n            remove_accounts\n        fi\n",
+            ],
+        );
+        assert_eq!(postrm.matches("remove_accounts\n").count(), 1);
     }
 
     // --- The package built with dpkg-deb ---

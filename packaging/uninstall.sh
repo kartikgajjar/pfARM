@@ -8,6 +8,8 @@
 # unless --purge is given; --purge also removes those and the user and group pfarm.
 #
 #   --root DIR   remove under DIR; no user, group or systemctl command runs. Needs no root.
+#
+# On the real system it refuses while the Debian package pfarm is installed (apt removes it).
 set -eu
 # A fixed search path and no CDPATH: the commands and folders are the system's, not the caller's.
 unset CDPATH
@@ -30,6 +32,20 @@ usage() {
 all_slashes() {
     case $1 in
         *[!/]*) return 1 ;;
+    esac
+    return 0
+}
+
+# package_installed PREFIX: true when the Debian package pfarm is installed under PREFIX (empty:
+# the real system): its unit in /usr/lib/systemd/system is there, or dpkg-query (when present)
+# reports the package in any state but not-installed and config-files. The same text as in
+# install.sh.
+package_installed() {
+    [ ! -e "$1/usr/lib/systemd/system/pfarm.service" ] || return 0
+    command -v dpkg-query >/dev/null 2>&1 || return 1
+    PKG_STATUS=$(dpkg-query -W -f='${Status}' pfarm 2>/dev/null) || return 1
+    case $PKG_STATUS in
+        '' | *' not-installed' | *' config-files') return 1 ;;
     esac
     return 0
 }
@@ -88,6 +104,9 @@ if [ "$ROOT_GIVEN" = yes ]; then
     ! all_slashes "$ROOT" || die "--root resolves to /, the real system: run without --root, as root"
 elif [ "$(id -u)" -ne 0 ]; then
     die "run as root (or with --root DIR)"
+elif package_installed ''; then
+    # The package's units, binaries and accounts are dpkg's to remove.
+    die "the Debian package pfarm is installed: remove it with sudo apt remove pfarm (keeps /etc/pfarm and /var/lib/pfarm) or sudo apt purge pfarm (removes them)"
 fi
 
 run() {
