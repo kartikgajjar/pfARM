@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.2 (2026-12-13)
+
+R051-1: Product name: write it pfARM (#9)
+
+- The name in crates and packaging; version 0.5.2
+
 ## v0.5.1 (2026-12-13)
 
 R050-1: Console: login from a browser is refused in v0.5.0 (#8)
