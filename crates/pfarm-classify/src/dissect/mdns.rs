@@ -6,7 +6,7 @@
 //!
 //! Seen by the router only. mDNS, SSDP and DHCP are link-local: two LAN devices exchange them
 //! through the LAN switch or bridge, not through the router's forwarding path, so conntrack and
-//! the capture never see those. pfArm counts these protocols only for packets the router itself
+//! the capture never see those. pfARM counts these protocols only for packets the router itself
 //! sends or receives (multicast it hears, its own DHCP server); traffic between two LAN devices
 //! is not counted, and the Traffic page must not suggest it is.
 

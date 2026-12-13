@@ -446,7 +446,7 @@ fn shell_function(script: &str, name: &str) -> String {
 // --- The Debian package (packaging/deb, packaging/pfarm-setup.sh) ---
 
 const MAINTAINER_SCRIPTS: [&str; 4] = ["preinst", "postinst", "prerm", "postrm"];
-const MAINTAINER: &str = "pfArm maintainers <kartikgajjar@users.noreply.github.com>";
+const MAINTAINER: &str = "pfARM maintainers <kartikgajjar@users.noreply.github.com>";
 
 fn deb(name: &str) -> String {
     read(&format!("deb/{name}"))

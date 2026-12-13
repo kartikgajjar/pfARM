@@ -1,6 +1,6 @@
 [package]
 name = "pfarm-helper"
-description = "pfArm helper: answers three fixed read-only requests on a Unix socket"
+description = "pfARM helper: answers three fixed read-only requests on a Unix socket"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

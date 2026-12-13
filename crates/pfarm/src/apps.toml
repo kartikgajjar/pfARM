@@ -1,4 +1,4 @@
-# pfArm domain-to-app list. A domain matches an entry when it equals one of the entry's
+# pfARM domain-to-app list. A domain matches an entry when it equals one of the entry's
 # domains or ends with "." followed by one. The longest match wins.
 # /etc/pfarm/apps.toml on the router, in the same format, adds entries and overrides these.
 

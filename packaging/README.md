@@ -1,6 +1,6 @@
-# Installing pfArm on a Debian arm64 router
+# Installing pfARM on a Debian arm64 router
 
-pfArm comes with ABSOLUTELY NO WARRANTY. Installing it is a change to your router: keep a tested way to bypass or
+pfARM comes with ABSOLUTELY NO WARRANTY. Installing it is a change to your router: keep a tested way to bypass or
 restore the router before you start. Nothing here touches nftables, DHCP or DNS, and nothing opens a port.
 
 Specification: [docs/design/R030-1.md](../docs/design/R030-1.md) (the scripts) and

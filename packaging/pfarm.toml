@@ -1,5 +1,5 @@
-# pfArm console configuration: /etc/pfarm/pfarm.toml (root:pfarm 0640).
-# pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM console configuration: /etc/pfarm/pfarm.toml (root:pfarm 0640).
+# pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # Every key has a default; an unknown key is refused. The commented lines show the defaults.
 #

@@ -1,6 +1,6 @@
 [package]
 name = "pfarm-classify"
-description = "pfArm classifier: pure parsers for captured packet bytes (no I/O, no unsafe code)"
+description = "pfARM classifier: pure parsers for captured packet bytes (no I/O, no unsafe code)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

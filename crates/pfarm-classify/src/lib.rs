@@ -21,7 +21,7 @@
 //! [`engine::classify`], [`engine::FlowState::feed`] and [`engine::sender`] (a flow's payloads),
 //! [`engine::by_ip_protocol`] (a flow's IP protocol number), and the public helpers of the
 //! dissectors (for example [`dissect::ipsec::is_ike`], [`dissect::rtp::header`]).
-//! pfArm comes with ABSOLUTELY NO WARRANTY.
+//! pfARM comes with ABSOLUTELY NO WARRANTY.
 
 #![forbid(unsafe_code)]
 

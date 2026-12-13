@@ -1,6 +1,6 @@
 [package]
 name = "pfarm"
-description = "pfArm: read-only router console"
+description = "pfARM: read-only router console"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

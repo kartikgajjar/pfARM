@@ -1,0 +1,95 @@
+{
+  "item": "R051-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "3b5ea9ea7e0228e02a6c3166ca0f1e48ab0c3cab0dc44ee4d5b95783317fb025",
+  "support_fingerprint": "b1b602469d1ea33766ebe5546de8007efe7245c6c0d5bf86aca6589dab41fc03",
+  "product_files": {
+    "Cargo.lock": "78b5c71be308aeaa9560b54cffe31e0e6c121bf0",
+    "Cargo.toml": "dc873c5486a437b464639458730756d65e976bee",
+    "crates/pfarm-classify/Cargo.toml": "a0eb5fcaad42e1d850fa104089fec4fb9e0ce8ff",
+    "crates/pfarm-classify/src/dissect/dhcp.rs": "8dd00d6a511798c52a60c3d3f2562e9fd353865c",
+    "crates/pfarm-classify/src/dissect/mdns.rs": "18b75415525ab8872024f9849d6867b094471e27",
+    "crates/pfarm-classify/src/dissect/ssdp.rs": "26ee9cb0e953563a68666c54c11f37f1b3762ab0",
+    "crates/pfarm-classify/src/lib.rs": "d5d78e3f7eda77ca7b8cae2bb58ace591a0d87c3",
+    "crates/pfarm-classify/src/protocols.toml": "47b3602cd192a39f845af64f65552ee84a3ec446",
+    "crates/pfarm-helper/Cargo.toml": "f1d64e23683a06994c7fb2fa6a5e32e9357618ab",
+    "crates/pfarm-helper/src/main.rs": "00b5b0494ac7e663a160161cb1fdd532dda7b42e",
+    "crates/pfarm/Cargo.toml": "0b54e71df129d618d1b5638713901f1ac5c99a0a",
+    "crates/pfarm/src/apps.toml": "5c664ed36b59e65697a4609c3e69eb20143a93bc",
+    "crates/pfarm/src/main.rs": "46d719c6ac272d5aa0bedf4b513d652cce294e16",
+    "crates/pfarm/src/tls.rs": "5f9139fa328d66706057131b0eca7efe7b00fd6f",
+    "crates/pfarm/src/version.rs": "322f73aaed9321e4d51bc67d3c313f73c15ad97b",
+    "crates/pfarm/src/web.rs": "c2093ebc999466132571d4cef0c6c8649edca8ca",
+    "crates/pfarm/templates/base.html": "27519068d02307ef236625938d9da0381adf8f39",
+    "crates/pfarm/templates/login.html": "5048643149007fe8150b7482cf97b72a98442a26",
+    "crates/pfarm/tests/packaging.rs": "080211f42a59c67f9c1d9cc24d58ca961bf4370f",
+    "packaging/deb/build-deb.sh": "4629f8f3f0110846c3eca9eb76e658c903c0ffd6",
+    "packaging/deb/copyright": "81270eb1eb830634c03088a5916ce340fdcbd8fb",
+    "packaging/deb/postinst": "185580d6f7524c242176103cd8447b34b853b1f2",
+    "packaging/deb/postrm": "80416eda8fa81fe0ddf930df2ea768db6484eeb3",
+    "packaging/deb/preinst": "05382fd29100f93c9e98201468f0fe94b02c5ff2",
+    "packaging/deb/prerm": "2e0464dcef8186947b971945fc4c8821ea9d9fbd",
+    "packaging/install.sh": "fec4ccafe32d38246a7db8b877be2edcd2d18551",
+    "packaging/pfarm-setup.sh": "a551f36a7ad0b694ee4bcf79d32c69929790b835",
+    "packaging/pfarm.toml": "6db610abb3ff26608aceae4f4facdb5e04ad493e",
+    "packaging/systemd/pfarm-helper.service": "00a99a24a064b6990766654354bdbfa21464d3eb",
+    "packaging/systemd/pfarm.service": "309939fd146e282b6c15354e5b371cadf3f03ad7",
+    "packaging/uninstall.sh": "483b35cf603e1c170671d372f530151b844c989f"
+  },
+  "head": "cff4bdf13cc8fa2dc79fd3fa3a92a34fca80037f",
+  "checked": [
+    {
+      "bar": "git grep pfArm -- crates packaging Cargo.toml finds nothing; every former occurrence reads pfARM.",
+      "result": "met",
+      "evidence": "Grep for 'pfArm' over crates/**, packaging/**, Cargo.toml in worktree C:/LocalCode/pfarm-wt/R051-1-R1: no matches. The diff shows every removed pfArm line replaced by the pfARM form (e.g. crates/pfarm/src/tls.rs:93, crates/pfarm/src/version.rs:5, packaging/deb/copyright:2,5,14)."
+    },
+    {
+      "bar": "The text of pfarm --version starts with \"pfARM \" followed by the crate version, and the test in crates/pfarm/src/version.rs asserts that.",
+      "result": "met",
+      "evidence": "crates/pfarm/src/version.rs:5 \"pfARM \", then env!(\"CARGO_PKG_VERSION\"); test text_has_version_commit_and_date at crates/pfarm/src/version.rs:20 asserts TEXT.starts_with(concat!(\"pfARM \", env!(\"CARGO_PKG_VERSION\"), \" (\")). cargo test --all and linux_proof passed."
+    },
+    {
+      "bar": "Every changed line outside Cargo.toml and Cargo.lock differs from the old line only by pfArm becoming pfARM; no lower-case name (pfarm, pfarm-helper), path, unit name or logic changes.",
+      "result": "met",
+      "evidence": "I checked every hunk in the diff. Each -/+ pair differs only in pfArm->pfARM: comments, descriptions, strings, the Debian Maintainer/Upstream-Name, the unit Description=, template text, and the test constants. The paths, unit names, user, package name and ExecStart lines are not changed. The only code-path effect is the CN of newly generated certificates (tls.rs:93). No code reads the CN back: the only iter_common_name use is the test at tls.rs:259."
+    },
+    {
+      "bar": "The workspace version in Cargo.toml is 0.5.2 and Cargo.lock names 0.5.2 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper); no dependency version changes in Cargo.lock.",
+      "result": "met",
+      "evidence": "Cargo.toml [workspace.package] version 0.5.1->0.5.2. The Cargo.lock diff has exactly three hunks, the version lines of pfarm, pfarm-classify and pfarm-helper (0.5.1->0.5.2), and no other entries change. The build log shows 'Compiling pfarm v0.5.2' and the same for pfarm-classify and pfarm-helper."
+    },
+    {
+      "bar": "The diff of the packet is files under crates/ and packaging/, Cargo.toml and Cargo.lock only.",
+      "result": "met",
+      "evidence": "The changed file list (product + support) is Cargo.lock, Cargo.toml, crates/** and packaging/** (including packaging/README.md, which is under packaging/). Nothing under docs/, tools/ or .github/ changes."
+    },
+    {
+      "bar": "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all).",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof.py exit 0 ('4 Linux test binaries, 0 failed', 227 passed in pfarm)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/tls.rs",
+      "text": "Certificates already on a router keep CN 'pfArm' until they are regenerated. Only new certificates get 'pfARM'. No code compares a stored certificate's CN to the product name, so this needs no stop and does not change behaviour."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/README.md",
+      "text": "packaging/README.md is listed as a support file but sits under packaging/, so it is in scope. Its change is the pfArm->pfARM swap only."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/deb/build-deb.sh",
+      "text": "The Debian Maintainer field now reads 'pfARM maintainers <...noreply...>'. The address is the existing public GitHub noreply address, unchanged and not a home-network value. The tests/packaging.rs MAINTAINER constant is updated to match. No security or privacy issue, and nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R051-1-R1-1",
+  "time": "2026-12-13T11:41:27-08:00"
+}

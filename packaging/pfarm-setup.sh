@@ -1,4 +1,4 @@
-# pfArm shared setup. pfArm comes with ABSOLUTELY NO WARRANTY.
+# pfARM shared setup. pfARM comes with ABSOLUTELY NO WARRANTY.
 #
 # Sourced, never run: by packaging/install.sh from its own folder, and by the package's
 # postinst from /usr/share/pfarm/pfarm-setup.sh. One implementation of the account, /etc/pfarm,
