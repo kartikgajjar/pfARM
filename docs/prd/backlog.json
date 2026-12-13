@@ -831,7 +831,8 @@
             "The default hash file is /var/lib/pfarm/admin.hash: config default, packaging/pfarm.toml, the ConditionFileNotEmpty of pfarm.service, install.sh and the READMEs agree. install.sh creates the empty file there (pfarm:pfarm 0600) and, when /etc/pfarm/admin.hash exists and is not empty and the new file is absent or empty, moves it once and prints what it did; run again it changes nothing. uninstall.sh keeps or purges the file as it does the rest of /var/lib/pfarm. pfarm passwd run by root on an existing file keeps its owner. The packaging tests cover the move, the second run and a config that still names the old path.",
             "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R040-1-R4.md"
         },
         {
           "id": "R5",
