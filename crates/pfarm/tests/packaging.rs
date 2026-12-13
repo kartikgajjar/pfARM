@@ -115,10 +115,15 @@ fn check_common(d: &[(String, String)], unit: &str) {
 
 #[test]
 fn helper_unit_carries_the_required_directives() {
-    let text = read("systemd/pfarm-helper.service");
-    let d = directives(&text);
+    check_helper_unit(&read("systemd/pfarm-helper.service"), "/usr/local/bin");
+}
+
+/// The helper unit's directives, with its binary in BIN (the source unit: /usr/local/bin; the
+/// packaged one: /usr/bin).
+fn check_helper_unit(text: &str, bin: &str) {
+    let d = directives(text);
     check_common(&d, "pfarm-helper.service");
-    check_start_limits(&text, "pfarm-helper.service");
+    check_start_limits(text, "pfarm-helper.service");
     let u = "pfarm-helper.service";
     has_one(&d, "User", "root", u);
     has_one(&d, "Group", "pfarm", u);
@@ -129,17 +134,21 @@ fn helper_unit_carries_the_required_directives() {
     has_one(
         &d,
         "ExecStart",
-        "/usr/local/bin/pfarm-helper /run/pfarm/helper.sock",
+        &format!("{bin}/pfarm-helper /run/pfarm/helper.sock"),
         u,
     );
 }
 
 #[test]
 fn console_unit_carries_the_required_directives() {
-    let text = read("systemd/pfarm.service");
-    let d = directives(&text);
+    check_console_unit(&read("systemd/pfarm.service"), "/usr/local/bin");
+}
+
+/// The console unit's directives, with its binary in BIN.
+fn check_console_unit(text: &str, bin: &str) {
+    let d = directives(text);
     check_common(&d, "pfarm.service");
-    check_start_limits(&text, "pfarm.service");
+    check_start_limits(text, "pfarm.service");
     let u = "pfarm.service";
     // health.rs runs df and systemctl by bare name.
     has_one(&d, "Environment", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", u);
@@ -158,13 +167,13 @@ fn console_unit_carries_the_required_directives() {
             ["pfarm-helper.service", "network-online.target"],
             "{u}: {key}"
         );
-        assert_eq!(section_of(&text, key), ["[Unit]", "[Unit]"], "{u}: {key}");
+        assert_eq!(section_of(text, key), ["[Unit]", "[Unit]"], "{u}: {key}");
     }
     has_one(&d, "ConditionFileNotEmpty", "/var/lib/pfarm/admin.hash", u);
     has_one(
         &d,
         "ExecStart",
-        "/usr/local/bin/pfarm serve --config /etc/pfarm/pfarm.toml",
+        &format!("{bin}/pfarm serve --config /etc/pfarm/pfarm.toml"),
         u,
     );
 }
@@ -184,8 +193,9 @@ fn hash_file_path_agrees_everywhere() {
     assert_eq!(values(&d, "ConditionFileNotEmpty"), [HASH_FILE]);
     // The console writes in its state directory, which is the folder of the hash file.
     has_one(&d, "StateDirectory", "pfarm", "pfarm.service");
-    let install = read("install.sh");
-    assert!(install.contains("HASH=$ROOT/var/lib/pfarm/admin.hash"));
+    // The hash section is the shared setup's (install.sh and the package's postinst).
+    let setup = read("pfarm-setup.sh");
+    assert!(setup.contains("HASH=$ROOT/var/lib/pfarm/admin.hash"));
     let readme = read("README.md");
     assert!(readme.contains(&format!(
         "`{HASH_FILE}` (the password hash), only when absent"
@@ -299,48 +309,7 @@ fn scripts_are_posix_sh_and_run_no_firewall_dns_or_dhcp_command() {
         let text = read(name);
         assert!(text.starts_with("#!/bin/sh\n"), "{name}: #!/bin/sh");
         assert!(text.lines().any(|l| l == "set -eu"), "{name}: set -eu");
-        for bashism in [
-            "[[",
-            "function ",
-            "local ",
-            "source ",
-            "$'",
-            "echo -e",
-            "<<<",
-            "${!",
-            "declare ",
-            "pushd",
-            "&>",
-            "$RANDOM",
-            "{1..",
-            " == ",
-        ] {
-            assert!(
-                !text.contains(bashism),
-                "{name}: bash-only syntax {bashism:?}"
-            );
-        }
-        let words = command_words(&text);
-        assert!(words.iter().any(|w| w == "printf"), "{name}: parser sanity");
-        for w in &words {
-            assert!(
-                !matches!(
-                    w.as_str(),
-                    "nft"
-                        | "iptables"
-                        | "ip6tables"
-                        | "iptables-restore"
-                        | "dnsmasq"
-                        | "pihole"
-                        | "pihole-FTL"
-                        | "ufw"
-                        | "sysctl"
-                        | "bash"
-                ),
-                "{name}: runs {w}"
-            );
-            assert!(!w.contains("/usr/sbin/nft"), "{name}: runs {w}");
-        }
+        posix_and_no_network_command(name, &text);
         assert!(text.contains("--root"), "{name}: the --root staging option");
     }
     // The command-position parser finds what it should.
@@ -348,6 +317,53 @@ fn scripts_are_posix_sh_and_run_no_firewall_dns_or_dhcp_command() {
         command_words("a b; c | d && e $(f g) # nft\nif x; then y; fi\necho 'nft'"),
         ["a", "c", "d", "e", "f", "x", "y", "fi", "echo"]
     );
+}
+
+/// No bash-only syntax, and no firewall, DHCP, DNS or sysctl command, nor bash, at a command
+/// position.
+fn posix_and_no_network_command(name: &str, text: &str) {
+    for bashism in [
+        "[[",
+        "function ",
+        "local ",
+        "source ",
+        "$'",
+        "echo -e",
+        "<<<",
+        "${!",
+        "declare ",
+        "pushd",
+        "&>",
+        "$RANDOM",
+        "{1..",
+        " == ",
+    ] {
+        assert!(
+            !text.contains(bashism),
+            "{name}: bash-only syntax {bashism:?}"
+        );
+    }
+    let words = command_words(text);
+    assert!(words.iter().any(|w| w == "printf"), "{name}: parser sanity");
+    for w in &words {
+        assert!(
+            !matches!(
+                w.as_str(),
+                "nft"
+                    | "iptables"
+                    | "ip6tables"
+                    | "iptables-restore"
+                    | "dnsmasq"
+                    | "pihole"
+                    | "pihole-FTL"
+                    | "ufw"
+                    | "sysctl"
+                    | "bash"
+            ),
+            "{name}: runs {w}"
+        );
+        assert!(!w.contains("/usr/sbin/nft"), "{name}: runs {w}");
+    }
 }
 
 #[test]
@@ -359,6 +375,13 @@ fn packaging_files_are_lf_and_hold_no_real_address() {
         "install.sh",
         "uninstall.sh",
         "README.md",
+        "pfarm-setup.sh",
+        "deb/build-deb.sh",
+        "deb/preinst",
+        "deb/postinst",
+        "deb/prerm",
+        "deb/postrm",
+        "deb/copyright",
     ] {
         let text = read(name);
         assert!(!text.contains('\r'), "{name}: CRLF");
@@ -398,6 +421,312 @@ fn readmes_give_the_procedure() {
         assert!(p.contains(heading), "packaging/README.md: {heading}");
     }
     assert!(p.contains("ABSOLUTELY NO WARRANTY"));
+}
+
+/// The text of shell function NAME in a script, from `NAME() {` to its closing `}`.
+fn shell_function(script: &str, name: &str) -> String {
+    let start = format!("{name}() {{");
+    let mut out = String::new();
+    let mut inside = false;
+    for l in script.lines() {
+        if l == start {
+            inside = true;
+        }
+        if inside {
+            out.push_str(l);
+            out.push('\n');
+            if l == "}" {
+                return out;
+            }
+        }
+    }
+    panic!("no shell function {name}");
+}
+
+// --- The Debian package (packaging/deb, packaging/pfarm-setup.sh) ---
+
+const MAINTAINER_SCRIPTS: [&str; 4] = ["preinst", "postinst", "prerm", "postrm"];
+const MAINTAINER: &str = "pfArm maintainers <kartikgajjar@users.noreply.github.com>";
+
+fn deb(name: &str) -> String {
+    read(&format!("deb/{name}"))
+}
+
+/// A script without its comment lines.
+fn code(script: &str) -> String {
+    script
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// The names a script reads with `$NAME` or `${NAME`, positional and special parameters left out.
+fn variables_read(script: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b = script.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'$' && (i == 0 || b[i - 1] != b'\\') {
+            let mut j = i + 1;
+            if j < b.len() && b[j] == b'{' {
+                j += 1;
+            }
+            let start = j;
+            if j < b.len() && (b[j].is_ascii_alphabetic() || b[j] == b'_') {
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                out.push(script[start..j].to_string());
+            }
+        }
+        i += 1;
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// True when the script assigns NAME itself (`NAME=` or `for NAME in`).
+fn assigns(script: &str, name: &str) -> bool {
+    let set = format!("{name}=");
+    script.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with(&set)
+            || l.contains(&format!(" {set}"))
+            || l.contains(&format!("for {name} in"))
+    })
+}
+
+#[test]
+fn maintainer_scripts_are_posix_sh_and_take_nothing_from_the_environment() {
+    let setup = read("pfarm-setup.sh");
+    for name in MAINTAINER_SCRIPTS.iter().chain(&["build-deb.sh"]) {
+        let text = deb(name);
+        assert!(text.starts_with("#!/bin/sh\n"), "{name}: #!/bin/sh");
+        assert!(text.lines().any(|l| l == "set -eu"), "{name}: set -eu");
+        assert!(
+            text.contains("\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n"),
+            "{name}: fixed PATH"
+        );
+        assert!(text.contains("\nunset CDPATH\n"), "{name}: CDPATH");
+        posix_and_no_network_command(name, &text);
+        assert!(!text.contains("eval "), "{name}: eval");
+    }
+    posix_and_no_network_command("pfarm-setup.sh", &setup);
+    assert!(!setup.contains("eval "));
+    for name in MAINTAINER_SCRIPTS {
+        let text = deb(name);
+        // ROOT is set to empty in the script, once, and nowhere else.
+        assert_eq!(text.matches("\nROOT=\n").count(), 1, "{name}: ROOT=");
+        assert_eq!(text.matches("ROOT=").count(), 1, "{name}: ROOT set once");
+        // Every variable read is set by the script (postinst: with the setup it sources), so
+        // nothing comes from the environment.
+        let all = if name == "postinst" {
+            format!("{text}{setup}")
+        } else {
+            text.clone()
+        };
+        for v in variables_read(&all) {
+            assert!(assigns(&all, &v), "{name}: ${v} is not set by the script");
+        }
+        // Every way dpkg calls it that the script does not name does nothing and succeeds.
+        assert!(
+            text.ends_with("    *) ;;\nesac\nexit 0\n"),
+            "{name}: unknown arguments"
+        );
+    }
+    // The checker finds what it should.
+    assert_eq!(
+        variables_read("a=$1 ${b-} \"$c\" \\$d ${e#\"$f\"} $* $_g"),
+        ["_g", "b", "c", "e", "f"]
+    );
+    assert!(assigns("x=1\n", "x") && assigns("for y in a; do", "y") && !assigns("$z\n", "z"));
+}
+
+/// One implementation of the account, /etc/pfarm, /var/lib/pfarm and the hash file: the shared
+/// setup, sourced by install.sh from its own folder and by postinst from /usr/share/pfarm.
+#[test]
+fn both_routes_use_the_one_shared_setup() {
+    let setup = read("pfarm-setup.sh");
+    let install = read("install.sh");
+    let postinst = deb("postinst");
+    assert!(install.contains("\nSETUP=$HERE/pfarm-setup.sh\n"));
+    assert!(install.contains("\n. \"$SETUP\"\n"));
+    assert!(postinst.contains("    . \"$ROOT/usr/share/pfarm/pfarm-setup.sh\"\n"));
+    assert!(postinst.contains("    pfarm_config_dir \"$ROOT/usr/share/pfarm/pfarm.toml\"\n"));
+    for step in [
+        "pfarm_account",
+        "pfarm_config_dir",
+        "pfarm_state_dir",
+        "pfarm_hash",
+    ] {
+        assert_eq!(
+            setup.matches(&format!("\n{step}() {{\n")).count(),
+            1,
+            "{step}"
+        );
+        for (name, text) in [("install.sh", &install), ("postinst", &postinst)] {
+            assert!(
+                text.lines()
+                    .any(|l| l.trim() == step || l.trim().starts_with(&format!("{step} "))),
+                "{name} runs {step}"
+            );
+        }
+    }
+    // The steps' code is in the setup only.
+    for word in [
+        "groupadd",
+        "useradd",
+        "usermod",
+        "getent",
+        "mv -fT",
+        "pfarm-install",
+        "stat -c",
+        "chown",
+        "mkdir \"$ROOT/etc/pfarm\"",
+        "mkdir \"$ROOT/var/lib/pfarm\"",
+        "hash_file[",
+    ] {
+        assert!(code(&setup).contains(word), "pfarm-setup.sh: {word}");
+        for (name, text) in [("install.sh", &install), ("postinst", &postinst)] {
+            assert!(!code(text).contains(word), "{name} has its own {word}");
+        }
+    }
+    // Sourced, never run: no #! line, and no command outside a function.
+    assert!(!setup.starts_with("#!"));
+    let mut depth = 0;
+    for l in setup.lines() {
+        if l.ends_with("() {") {
+            depth += 1;
+        } else if l == "}" {
+            depth -= 1;
+        } else if depth == 0 {
+            assert!(
+                l.is_empty() || l.starts_with('#'),
+                "pfarm-setup.sh runs at the top: {l}"
+            );
+        }
+    }
+    assert_eq!(depth, 0);
+}
+
+/// The account check postrm makes before userdel and groupdel is uninstall.sh's, word for word,
+/// and both commands are skipped when missing.
+#[test]
+fn postrm_account_check_is_the_one_of_uninstall_sh() {
+    let postrm = deb("postrm");
+    assert_eq!(
+        shell_function(&postrm, "is_system_account"),
+        shell_function(&read("uninstall.sh"), "is_system_account")
+    );
+    assert!(postrm.contains(
+        "        elif is_system_account user \"$ENTRY\"; then\n            userdel pfarm"
+    ));
+    assert!(postrm.contains(
+        "        elif is_system_account group \"$ENTRY\"; then\n            groupdel pfarm"
+    ));
+    assert!(postrm.contains("if ! command -v userdel >/dev/null 2>&1; then"));
+    assert!(postrm.contains("if ! command -v groupdel >/dev/null 2>&1; then"));
+    assert_eq!(postrm.matches("userdel pfarm").count(), 1);
+    assert_eq!(postrm.matches("groupdel pfarm").count(), 1);
+    // postrm and preinst run without the package's files: they source nothing.
+    for name in ["preinst", "postrm", "prerm"] {
+        assert!(!deb(name).contains("pfarm-setup.sh"), "{name}");
+        assert!(!deb(name).contains("\n. "), "{name}");
+    }
+}
+
+/// The package never carries or writes the capture drop-in; only install.sh does.
+#[test]
+fn the_package_never_installs_the_capture_drop_in() {
+    for (name, text) in [
+        ("deb/build-deb.sh", deb("build-deb.sh")),
+        ("deb/postinst", deb("postinst")),
+        ("pfarm-setup.sh", read("pfarm-setup.sh")),
+    ] {
+        for word in [
+            "capture.conf",
+            "CAP_NET_RAW",
+            "AF_PACKET",
+            "--capture-if",
+            "service.d",
+        ] {
+            assert!(!text.contains(word), "{name}: {word}");
+        }
+    }
+    for name in MAINTAINER_SCRIPTS {
+        for word in ["CAP_NET_RAW", "AF_PACKET", "--capture-if"] {
+            assert!(!deb(name).contains(word), "{name}: {word}");
+        }
+    }
+}
+
+/// The only e-mail address in packaging/ is the maintainer address.
+#[test]
+fn the_maintainer_address_is_the_only_address() {
+    assert!(deb("build-deb.sh").contains(&format!("MAINTAINER='{MAINTAINER}'")));
+    for name in [
+        "README.md",
+        "install.sh",
+        "uninstall.sh",
+        "pfarm-setup.sh",
+        "pfarm.toml",
+        "deb/build-deb.sh",
+        "deb/preinst",
+        "deb/postinst",
+        "deb/prerm",
+        "deb/postrm",
+        "deb/copyright",
+    ] {
+        let text = read(name);
+        for (at, _) in text.match_indices('@') {
+            let before = text[..at].chars().last().unwrap_or(' ');
+            if !(before.is_ascii_alphanumeric() || before == '.' || before == '-') {
+                continue;
+            }
+            let start = text[..at]
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || "._-+".contains(c)))
+                .map_or(0, |i| i + 1);
+            let end = at
+                + text[at..]
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || "@._-".contains(c)))
+                    .unwrap_or(text.len() - at);
+            assert_eq!(
+                &text[start..end],
+                "kartikgajjar@users.noreply.github.com",
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn readme_gives_the_package_route_first() {
+    let p = read("README.md");
+    let package = p
+        .find("## Install with the package")
+        .expect("package route");
+    let script = p.find("## Install with the scripts").expect("script route");
+    assert!(package < script);
+    for text in [
+        "sudo apt install ./pfarm_<version>_arm64.deb",
+        "sudo -u pfarm /usr/bin/pfarm passwd",
+        "sudo apt remove pfarm",
+        "sudo apt purge pfarm",
+        "uninstall.sh",
+        "/etc/systemd/system/pfarm-helper.service.d/capture.conf",
+        "ExecStart=/usr/bin/pfarm-helper --capture-if <LAN_IF> /run/pfarm/helper.sock",
+        "R040-T1",
+        "line ending",
+        "dpkg 1.19.0",
+    ] {
+        assert!(p.contains(text), "packaging/README.md: {text}");
+    }
+    let not_tested = &p[p.find("## Not tested").unwrap()..];
+    for text in ["real dpkg", "as root", "arm64", "systemd"] {
+        assert!(not_tested.contains(text), "Not tested: {text}");
+    }
 }
 
 #[cfg(unix)]
@@ -837,8 +1166,9 @@ mod unix {
         assert!(text(&out.stderr).contains("is a symbolic link"));
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
         std::fs::remove_file(&stage_dir).unwrap();
-        // The script text: every rename of the hash file is mv -fT, from the stage.
-        let script = read("install.sh");
+        // The script text (the shared setup install.sh sources): every rename of the hash file
+        // is mv -fT, from the stage.
+        let script = read("pfarm-setup.sh");
         assert!(script.contains("STAGE=$ROOT/var/lib/pfarm-install\n"));
         assert!(script.contains("mkdir -m 0700 -- \"$STAGE\""));
         assert!(script.contains("    mv -fT -- \"$1\" \"$HASH\"\n"));
@@ -869,6 +1199,7 @@ mod unix {
         std::fs::create_dir_all(copy.join("systemd")).unwrap();
         for f in [
             "pfarm.toml",
+            "pfarm-setup.sh",
             "systemd/pfarm.service",
             "systemd/pfarm-helper.service",
         ] {
@@ -1186,26 +1517,6 @@ mod unix {
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
     }
 
-    /// The text of shell function NAME in a script, from `NAME() {` to its closing `}`.
-    fn shell_function(script: &str, name: &str) -> String {
-        let start = format!("{name}() {{");
-        let mut out = String::new();
-        let mut inside = false;
-        for l in script.lines() {
-            if l == start {
-                inside = true;
-            }
-            if inside {
-                out.push_str(l);
-                out.push('\n');
-                if l == "}" {
-                    return out;
-                }
-            }
-        }
-        panic!("no shell function {name}");
-    }
-
     /// getent lines of a system account as install.sh makes it, and of other accounts.
     const SYSTEM_ACCOUNTS: &[(&str, &str)] = &[
         ("group", "pfarm:x:998:"),
@@ -1262,26 +1573,30 @@ mod unix {
 
     #[test]
     fn an_existing_pfarm_account_is_kept_only_when_it_is_a_system_account() {
-        let script = read("install.sh");
-        // The script checks an existing group and user (run as root only), both before it
-        // creates an account or writes a file.
+        // The account step is the shared setup's (install.sh and the package's postinst).
+        let script = read("pfarm-setup.sh");
+        // The setup checks an existing group and user (run as root only), both before it
+        // creates an account; install.sh runs that step before it writes a file.
         let checks = [
             "system_account group \"$GROUP_ENTRY\"",
             "system_account user \"$USER_ENTRY\"",
         ];
-        let changes = [
-            "groupadd",
-            "useradd",
-            "usermod",
-            "mkdir -p \"$ROOT",
-            "put \"$BIN_DIR",
-        ];
         for c in checks {
-            let at = script.find(c).unwrap_or_else(|| panic!("install.sh: {c}"));
-            for change in changes {
+            let at = script
+                .find(c)
+                .unwrap_or_else(|| panic!("pfarm-setup.sh: {c}"));
+            for change in ["groupadd", "useradd", "usermod"] {
                 let first = script.find(change).unwrap_or_else(|| panic!("{change}"));
-                assert!(at < first, "install.sh: {c} after {change}");
+                assert!(at < first, "pfarm-setup.sh: {c} after {change}");
             }
+        }
+        let install = read("install.sh");
+        let step = install
+            .find("\npfarm_account\n")
+            .expect("install.sh: pfarm_account");
+        for change in ["mkdir -p \"$ROOT", "put \"$BIN_DIR"] {
+            let first = install.find(change).unwrap_or_else(|| panic!("{change}"));
+            assert!(step < first, "install.sh: pfarm_account after {change}");
         }
         let funcs = format!(
             "{}{}",
@@ -1380,5 +1695,805 @@ mod unix {
             assert!(!msg.contains(bad), "systemd-analyze verify: {msg}");
         }
         eprintln!("systemd-analyze verify: ran on both units and the capture drop-in, passed");
+    }
+
+    // --- The Debian package ---
+
+    #[test]
+    fn sh_n_passes_on_the_package_scripts_and_the_shared_setup() {
+        let mut names = vec!["pfarm-setup.sh".to_string(), "deb/build-deb.sh".to_string()];
+        names.extend(MAINTAINER_SCRIPTS.iter().map(|s| format!("deb/{s}")));
+        for name in names {
+            let out = Command::new("sh")
+                .arg("-n")
+                .arg(packaging(&name))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{name}: {}", text(&out.stderr));
+        }
+    }
+
+    /// A staging root as dpkg leaves it after unpacking the package: the files postinst uses
+    /// in /usr/share/pfarm, /etc and /var/lib, and /run/systemd/system when SYSTEMD.
+    struct PkgRoot {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    fn pkg_root(systemd: bool) -> PkgRoot {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        for d in ["etc", "var/lib", "usr/share/pfarm"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        if systemd {
+            std::fs::create_dir_all(root.join("run/systemd/system")).unwrap();
+        }
+        for f in ["pfarm-setup.sh", "pfarm.toml"] {
+            std::fs::copy(packaging(f), root.join("usr/share/pfarm").join(f)).unwrap();
+        }
+        PkgRoot { _dir: dir, root }
+    }
+
+    /// Runs maintainer script NAME with ARGS on the staging root ROOT: a copy of the script whose
+    /// only change is the line `ROOT=` set to that folder.
+    fn maint(name: &str, root: &Path, args: &[&str]) -> Output {
+        let script = deb(name);
+        assert_eq!(script.matches("\nROOT=\n").count(), 1, "{name}");
+        let dir = root.parent().unwrap().join("scripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join(name);
+        let line = format!("\nROOT='{}'\n", root.to_str().unwrap());
+        std::fs::write(&copy, script.replacen("\nROOT=\n", &line, 1)).unwrap();
+        Command::new("sh")
+            .arg(&copy)
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    }
+
+    fn maint_ok(name: &str, root: &Path, args: &[&str]) -> String {
+        let out = maint(name, root, args);
+        assert!(
+            out.status.success(),
+            "{name} {args:?}: {}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "{name} {args:?}: {}",
+            text(&out.stderr)
+        );
+        text(&out.stdout)
+    }
+
+    /// Every path under ROOT with its kind, mode and content.
+    fn snapshot(root: &Path) -> BTreeMap<String, String> {
+        fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                let rel = p.strip_prefix(root).unwrap().to_str().unwrap().to_string();
+                let m = std::fs::symlink_metadata(&p).unwrap();
+                let mode = m.permissions().mode() & 0o7777;
+                if m.file_type().is_symlink() {
+                    let target = std::fs::read_link(&p).unwrap();
+                    out.insert(rel, format!("link {}", target.display()));
+                } else if m.is_dir() {
+                    out.insert(rel, format!("dir {mode:o}"));
+                    walk(root, &p, out);
+                } else {
+                    let content = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into_owned();
+                    out.insert(rel, format!("file {mode:o} {content}"));
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    /// The paths the shared setup owns.
+    const SETUP_PATHS: [&str; 4] = [
+        "/etc/pfarm",
+        "/etc/pfarm/pfarm.toml",
+        "/var/lib/pfarm",
+        "/var/lib/pfarm/admin.hash",
+    ];
+
+    fn setup_owners(
+        all: &BTreeMap<String, (String, String)>,
+    ) -> BTreeMap<String, (String, String)> {
+        all.iter()
+            .filter(|(k, _)| SETUP_PATHS.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_shared_setup_in_a_staging_root_gives_the_owners_and_modes_of_install_sh() {
+        let s = stage();
+        let by_install = owners(&install(&s, &[]));
+        let p = pkg_root(true);
+        let out = maint("postinst", &p.root, &["configure", ""]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let by_postinst = owners(&out);
+        // postinst sets the owner of exactly these paths, the same way install.sh does.
+        assert_eq!(
+            by_postinst.keys().map(String::as_str).collect::<Vec<_>>(),
+            SETUP_PATHS
+        );
+        assert_eq!(by_postinst, setup_owners(&by_install));
+        for (path, owner, m) in EXPECTED.iter().filter(|e| SETUP_PATHS.contains(&e.0)) {
+            assert_eq!(
+                by_postinst.get(*path),
+                Some(&(owner.to_string(), format!("{m:04o}"))),
+                "{path}"
+            );
+        }
+        for path in SETUP_PATHS {
+            let a = s.root.join(&path[1..]);
+            let b = p.root.join(&path[1..]);
+            assert_eq!(mode(&a), mode(&b), "{path}");
+            if a.is_file() {
+                assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+            }
+        }
+        assert!(!p.root.join("var/lib/pfarm-install").exists());
+        // An update on both routes: again the same owners (only /etc/pfarm is set again).
+        let by_install = owners(&install(&s, &[]));
+        let by_postinst = owners(&maint("postinst", &p.root, &["configure", "0.4.0"]));
+        assert_eq!(by_postinst, setup_owners(&by_install));
+        assert_eq!(
+            by_postinst.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["/etc/pfarm"]
+        );
+        // The one-time move of an old /etc/pfarm/admin.hash is the package's too.
+        let p = pkg_root(true);
+        std::fs::create_dir(p.root.join("etc/pfarm")).unwrap();
+        std::fs::write(p.root.join(OLD), PHC).unwrap();
+        let o = maint_ok("postinst", &p.root, &["configure", ""]);
+        assert!(o.contains("moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash"));
+        assert_eq!(std::fs::read_to_string(p.root.join(NEW)).unwrap(), PHC);
+        assert_eq!(mode(&p.root.join(NEW)), 0o600);
+        assert!(!p.root.join(OLD).exists());
+        assert!(o.contains("skip: systemctl restart pfarm.service\n"));
+    }
+
+    /// Each string of WANT is in OUT, in that order.
+    fn in_order(out: &str, want: &[&str]) {
+        let mut from = 0;
+        for w in want {
+            let at = out[from..]
+                .find(w)
+                .unwrap_or_else(|| panic!("{w:?} missing or out of order in:\n{out}"));
+            from += at + w.len();
+        }
+    }
+
+    #[test]
+    fn postinst_configure_sets_up_then_starts_what_it_should() {
+        // A first install, systemd running: set up, reload, enable, restart the helper; the
+        // hash file is empty, so the console is not started and passwd is named.
+        let p = pkg_root(true);
+        let o = maint_ok("postinst", &p.root, &["configure", ""]);
+        in_order(
+            &o,
+            &[
+                "skip: create system group pfarm and user pfarm",
+                "owner root:pfarm 0750 /etc/pfarm\n",
+                "owner root:pfarm 0640 /etc/pfarm/pfarm.toml\n",
+                "owner pfarm:pfarm 0750 /var/lib/pfarm\n",
+                "skip: systemctl daemon-reload\n",
+                "skip: systemctl stop pfarm.service\n",
+                "owner pfarm:pfarm 0600 /var/lib/pfarm/admin.hash\n",
+                "skip: systemctl enable pfarm-helper.service pfarm.service\n",
+                "skip: systemctl reset-failed pfarm-helper.service pfarm.service\n",
+                "skip: systemctl restart pfarm-helper.service\n",
+                "  sudo -u pfarm /usr/bin/pfarm passwd\n",
+            ],
+        );
+        assert!(!o.contains("skip: systemctl restart pfarm.service"), "{o}");
+        assert!(
+            !o.contains("/usr/local/bin") && !o.contains("install.sh"),
+            "{o}"
+        );
+        assert!(!o.contains("systemd is not running"));
+        assert_eq!(
+            std::fs::read_to_string(p.root.join("etc/pfarm/pfarm.toml")).unwrap(),
+            read("pfarm.toml")
+        );
+
+        // An update with the hash set: not enabled again (an administrator's disable stays),
+        // the helper and the console restarted, the config and the hash kept.
+        std::fs::write(p.root.join(NEW), "$argon2id$placeholder\n").unwrap();
+        std::fs::write(
+            p.root.join("etc/pfarm/pfarm.toml"),
+            "listen = \"192.0.2.1:8443\"\n",
+        )
+        .unwrap();
+        let o = maint_ok("postinst", &p.root, &["configure", "0.4.0"]);
+        assert!(!o.contains("systemctl enable"), "{o}");
+        in_order(
+            &o,
+            &[
+                "kept: /etc/pfarm/pfarm.toml\n",
+                "skip: systemctl stop pfarm.service\n",
+                "kept: /var/lib/pfarm/admin.hash\n",
+                "skip: systemctl restart pfarm-helper.service\n",
+                "skip: systemctl restart pfarm.service\n",
+            ],
+        );
+        assert!(!o.contains("pfarm passwd"));
+        assert_eq!(
+            std::fs::read_to_string(p.root.join(NEW)).unwrap(),
+            "$argon2id$placeholder\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.root.join("etc/pfarm/pfarm.toml")).unwrap(),
+            "listen = \"192.0.2.1:8443\"\n"
+        );
+
+        // A config that names the old path: the console is not restarted, and the messages
+        // say what to do on the package route.
+        std::fs::write(
+            p.root.join("etc/pfarm/pfarm.toml"),
+            "hash_file = \"/etc/pfarm/admin.hash\"\n",
+        )
+        .unwrap();
+        std::fs::write(p.root.join(OLD), PHC).unwrap();
+        let o = maint_ok("postinst", &p.root, &["configure", "0.5.0"]);
+        assert!(o.contains("skip: systemctl restart pfarm-helper.service\n"));
+        assert!(!o.contains("skip: systemctl restart pfarm.service"), "{o}");
+        let note = o.lines().find(|l| l.starts_with("note:")).unwrap();
+        assert!(note.contains("left stopped"));
+        assert!(note.contains("remove that line, then reinstall the package (sudo apt install --reinstall ./pfarm_<version>_arm64.deb)"));
+        let last = o.lines().last().unwrap();
+        assert!(last.starts_with("The console is not started: "), "{o}");
+        assert!(last.contains("reinstall the package"), "{last}");
+        assert!(!o.contains("install.sh"), "{o}");
+        assert_eq!(std::fs::read_to_string(p.root.join(OLD)).unwrap(), PHC);
+
+        // No systemd (a chroot or a container): the same setup, no systemctl at all.
+        let p = pkg_root(false);
+        let o = maint_ok("postinst", &p.root, &["configure", ""]);
+        assert!(!o.contains("skip: systemctl"), "{o}");
+        assert!(
+            o.contains("systemd is not running: the units are not reloaded, enabled or started\n")
+        );
+        assert!(o.contains("owner pfarm:pfarm 0600 /var/lib/pfarm/admin.hash\n"));
+        assert_eq!(mode(&p.root.join(NEW)), 0o600);
+
+        // abort-remove: prerm remove had stopped and disabled the units; they are set up,
+        // enabled and started again.
+        let p = pkg_root(true);
+        maint_ok("postinst", &p.root, &["configure", ""]);
+        let o = maint_ok("postinst", &p.root, &["abort-remove"]);
+        assert!(o.contains("skip: systemctl enable pfarm-helper.service pfarm.service\n"));
+        assert!(o.contains("skip: systemctl restart pfarm-helper.service\n"));
+    }
+
+    /// The setup's run: systemctl runs only when SYSTEMD is yes (postinst sets it from
+    /// /run/systemd/system), and with ROOT it is printed, never run.
+    #[test]
+    fn setup_runs_systemctl_only_when_systemd_runs() {
+        let run = shell_function(&read("pfarm-setup.sh"), "run");
+        let script = format!(
+            "{run}systemctl() {{ echo \"called $*\"; }}\n\
+             ROOT=; SYSTEMD=no; run systemctl stop a\n\
+             ROOT=; SYSTEMD=yes; run systemctl stop b\n\
+             ROOT=/x; SYSTEMD=yes; run systemctl stop c\n\
+             ROOT=/x; SYSTEMD=no; run systemctl stop d\n"
+        );
+        let out = Command::new("sh").arg("-c").arg(script).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(text(&out.stdout), "called stop b\nskip: systemctl stop c\n");
+        let postinst = deb("postinst");
+        assert!(postinst.contains(
+            "if [ -d \"$ROOT/run/systemd/system\" ]; then\n    SYSTEMD=yes\nelse\n    SYSTEMD=no\nfi\n"
+        ));
+        for name in ["prerm", "postrm"] {
+            let text = deb(name);
+            let sysd = shell_function(&text, "sysd");
+            assert!(
+                sysd.contains("    [ -d \"$ROOT/run/systemd/system\" ] || return 0\n"),
+                "{name}: {sysd}"
+            );
+            // systemctl is named only inside sysd.
+            let outside = code(&text.replace(&sysd, ""));
+            assert!(!outside.contains("systemctl"), "{name}");
+        }
+    }
+
+    /// Every trace of a hand-made install makes preinst refuse an install (first, or after a
+    /// remove without purge), before anything is changed; an upgrade is never refused.
+    #[test]
+    fn preinst_refuses_an_install_over_each_hand_made_trace() {
+        enum Kind {
+            File,
+            Dir,
+            Link,
+        }
+        let traces = [
+            ("etc/systemd/system/pfarm.service", Kind::File),
+            ("etc/systemd/system/pfarm-helper.service", Kind::File),
+            ("etc/systemd/system/pfarm.service.d", Kind::Dir),
+            ("etc/systemd/system/pfarm-helper.service.d", Kind::Dir),
+            ("usr/local/bin/pfarm", Kind::File),
+            ("usr/local/bin/pfarm-helper", Kind::File),
+            ("usr/local/bin/pfarm", Kind::Link),
+        ];
+        for (trace, kind) in traces {
+            let p = pkg_root(true);
+            let path = p.root.join(trace);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match kind {
+                Kind::File => std::fs::write(&path, "hand-made\n").unwrap(),
+                Kind::Dir => std::fs::create_dir(&path).unwrap(),
+                Kind::Link => {
+                    std::os::unix::fs::symlink("/nonexistent/pfarm", &path).unwrap();
+                }
+            }
+            let before = snapshot(&p.root);
+            for args in [&["install"][..], &["install", "0.4.0"]] {
+                let out = maint("preinst", &p.root, args);
+                assert!(!out.status.success(), "{trace} {args:?}");
+                let e = text(&out.stderr);
+                assert!(e.contains(&format!("(/{trace})")), "{trace}: {e}");
+                assert!(
+                    e.contains("uninstall.sh") && e.contains("without --purge"),
+                    "{e}"
+                );
+                assert!(out.stdout.is_empty());
+                assert_eq!(snapshot(&p.root), before, "{trace}: changed");
+            }
+            assert_eq!(maint_ok("preinst", &p.root, &["upgrade", "0.4.0"]), "");
+            assert_eq!(snapshot(&p.root), before);
+        }
+        // No trace: the install goes on.
+        let p = pkg_root(true);
+        assert_eq!(maint_ok("preinst", &p.root, &["install"]), "");
+        assert_eq!(maint_ok("preinst", &p.root, &["install", "0.4.0"]), "");
+        // What install.sh leaves is refused; after uninstall.sh (without --purge) it is not.
+        let s = stage();
+        install(&s, &["--capture-if", "lan0"]);
+        assert!(!maint("preinst", &s.root, &["install"]).status.success());
+        uninstall(&s, &[]);
+        assert!(maint("preinst", &s.root, &["install"]).status.success());
+    }
+
+    /// Every way dpkg calls the scripts (Debian Policy chapter 6). The calls a script does not
+    /// act on, and unknown ones, change nothing, print nothing and succeed.
+    #[test]
+    fn maintainer_scripts_handle_every_way_dpkg_calls_them() {
+        let p = pkg_root(true);
+        maint_ok("postinst", &p.root, &["configure", ""]);
+        // A second configure (dpkg may run it again) changes nothing.
+        let installed = snapshot(&p.root);
+        maint_ok("postinst", &p.root, &["configure", ""]);
+        assert_eq!(snapshot(&p.root), installed);
+
+        let deconf: &[&str] = &[
+            "deconfigure",
+            "in-favour",
+            "other",
+            "1.0",
+            "removing",
+            "pfarm",
+            "0.5.0",
+        ];
+        let mut quiet: Vec<(&str, Vec<&str>)> = vec![
+            ("preinst", vec!["upgrade", "0.4.0"]),
+            ("preinst", vec!["abort-upgrade", "0.5.0"]),
+            ("postinst", vec!["abort-upgrade", "0.5.0"]),
+            (
+                "postinst",
+                vec!["abort-deconfigure", "in-favour", "other", "1.0"],
+            ),
+            ("prerm", vec!["upgrade", "0.5.0"]),
+            ("prerm", vec!["failed-upgrade", "0.4.0"]),
+            ("prerm", deconf.to_vec()),
+            ("postrm", vec!["upgrade", "0.5.0"]),
+            ("postrm", vec!["failed-upgrade", "0.4.0"]),
+            ("postrm", vec!["abort-install"]),
+            ("postrm", vec!["abort-install", "0.4.0"]),
+            ("postrm", vec!["abort-upgrade", "0.4.0"]),
+            ("postrm", vec!["disappear", "other", "1.0"]),
+        ];
+        for name in MAINTAINER_SCRIPTS {
+            for unknown in [
+                &[][..],
+                &["frobnicate"],
+                &["CONFIGURE", ""],
+                &["--root", "/"],
+                &["remove-all"],
+                &["purge "],
+            ] {
+                quiet.push((name, unknown.to_vec()));
+            }
+        }
+        for (name, args) in &quiet {
+            let out = maint(name, &p.root, args);
+            assert!(
+                out.status.success(),
+                "{name} {args:?}: {}",
+                text(&out.stderr)
+            );
+            assert!(
+                out.stdout.is_empty() && out.stderr.is_empty(),
+                "{name} {args:?}: {}{}",
+                text(&out.stdout),
+                text(&out.stderr)
+            );
+            assert_eq!(
+                snapshot(&p.root),
+                installed,
+                "{name} {args:?} changed files"
+            );
+        }
+
+        // prerm remove: stop and disable; nothing else.
+        assert_eq!(
+            maint_ok("prerm", &p.root, &["remove"]),
+            "skip: systemctl stop pfarm.service pfarm-helper.service\n\
+             skip: systemctl disable pfarm.service pfarm-helper.service\n"
+        );
+        assert_eq!(snapshot(&p.root), installed);
+        // postrm remove keeps /etc/pfarm and /var/lib/pfarm.
+        assert_eq!(
+            maint_ok("postrm", &p.root, &["remove"]),
+            "skip: systemctl daemon-reload\n"
+        );
+        assert_eq!(snapshot(&p.root), installed);
+        // postrm purge removes them, a leftover staging directory, and the accounts (skipped
+        // with ROOT, as uninstall.sh does).
+        std::fs::create_dir(p.root.join("var/lib/pfarm-install")).unwrap();
+        std::fs::write(p.root.join("var/lib/pfarm-install/admin.hash"), "partial\n").unwrap();
+        let o = maint_ok("postrm", &p.root, &["purge"]);
+        assert_eq!(o, "skip: remove user pfarm and group pfarm\n");
+        for gone in ["etc/pfarm", "var/lib/pfarm", "var/lib/pfarm-install"] {
+            assert!(!p.root.join(gone).exists(), "{gone} left after purge");
+        }
+        // The package's own files are dpkg's to remove, not postrm's.
+        assert!(p.root.join("usr/share/pfarm/pfarm-setup.sh").exists());
+        // A second purge (nothing left) succeeds.
+        assert_eq!(
+            maint_ok("postrm", &p.root, &["purge"]),
+            "skip: remove user pfarm and group pfarm\n"
+        );
+
+        // Without systemd prerm and postrm remove run no systemctl.
+        let q = pkg_root(false);
+        assert_eq!(maint_ok("prerm", &q.root, &["remove"]), "");
+        assert_eq!(maint_ok("postrm", &q.root, &["remove"]), "");
+    }
+
+    // --- The package built with dpkg-deb ---
+
+    const VERSION: &str = "0.5.0";
+    const EPOCH: &str = "1765584000";
+
+    /// True when dpkg-deb runs here; otherwise prints that TEST is skipped.
+    fn have_dpkg_deb(test: &str) -> bool {
+        match Command::new("dpkg-deb").arg("--version").output() {
+            Ok(o) if o.status.success() => true,
+            _ => {
+                eprintln!("{test}: skipped (dpkg-deb is not on PATH)");
+                false
+            }
+        }
+    }
+
+    /// Builds the package in DIR from two small stand-in files, under UMASK.
+    fn build_in(dir: &Path, umask: &str) -> PathBuf {
+        let bin = dir.join("bin");
+        let out = dir.join("out");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        for b in ["pfarm", "pfarm-helper"] {
+            std::fs::write(bin.join(b), format!("stand-in {b}\n")).unwrap();
+        }
+        let o = Command::new("sh")
+            .arg("-c")
+            .arg(format!("umask {umask}; exec sh \"$0\" \"$@\""))
+            .arg(packaging("deb/build-deb.sh"))
+            .arg(&bin)
+            .arg(VERSION)
+            .arg(&out)
+            .env("SOURCE_DATE_EPOCH", EPOCH)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "build-deb.sh: {}{}",
+            text(&o.stdout),
+            text(&o.stderr)
+        );
+        let deb = out.join(format!("pfarm_{VERSION}_arm64.deb"));
+        assert!(deb.is_file());
+        deb
+    }
+
+    fn dpkg_deb(args: &[&str], deb: &Path, extra: &[&PathBuf]) -> String {
+        let o = Command::new("dpkg-deb")
+            .args(args)
+            .arg(deb)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "dpkg-deb {args:?}: {}", text(&o.stderr));
+        text(&o.stdout)
+    }
+
+    const LISTING: &[(&str, &str)] = &[
+        ("./", "drwxr-xr-x"),
+        ("./usr/", "drwxr-xr-x"),
+        ("./usr/bin/", "drwxr-xr-x"),
+        ("./usr/bin/pfarm", "-rwxr-xr-x"),
+        ("./usr/bin/pfarm-helper", "-rwxr-xr-x"),
+        ("./usr/lib/", "drwxr-xr-x"),
+        ("./usr/lib/systemd/", "drwxr-xr-x"),
+        ("./usr/lib/systemd/system/", "drwxr-xr-x"),
+        (
+            "./usr/lib/systemd/system/pfarm-helper.service",
+            "-rw-r--r--",
+        ),
+        ("./usr/lib/systemd/system/pfarm.service", "-rw-r--r--"),
+        ("./usr/share/", "drwxr-xr-x"),
+        ("./usr/share/doc/", "drwxr-xr-x"),
+        ("./usr/share/doc/pfarm/", "drwxr-xr-x"),
+        ("./usr/share/doc/pfarm/changelog.gz", "-rw-r--r--"),
+        ("./usr/share/doc/pfarm/copyright", "-rw-r--r--"),
+        ("./usr/share/pfarm/", "drwxr-xr-x"),
+        ("./usr/share/pfarm/pfarm-setup.sh", "-rw-r--r--"),
+        ("./usr/share/pfarm/pfarm.toml", "-rw-r--r--"),
+    ];
+
+    #[test]
+    fn package_lists_exactly_the_expected_paths_owners_and_modes() {
+        if !have_dpkg_deb("package_lists_exactly_the_expected_paths_owners_and_modes") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = build_in(dir.path(), "022");
+        let mut got = BTreeMap::new();
+        for line in dpkg_deb(&["--contents"], &pkg, &[]).lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(f.len(), 6, "{line}");
+            got.insert(f[5].to_string(), (f[0].to_string(), f[1].to_string()));
+        }
+        let want: BTreeMap<String, (String, String)> = LISTING
+            .iter()
+            .map(|(p, m)| (p.to_string(), (m.to_string(), "root/root".to_string())))
+            .collect();
+        assert_eq!(got, want);
+        // Not in the package: /etc (the config is copied by postinst), the capture drop-in.
+        assert!(!got
+            .keys()
+            .any(|p| p.starts_with("./etc") || p.contains(".service.d")));
+        eprintln!("package listing: checked with dpkg-deb");
+    }
+
+    #[test]
+    fn package_control_fields_and_scripts() {
+        if !have_dpkg_deb("package_control_fields_and_scripts") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = build_in(dir.path(), "022");
+        let mut fields = BTreeMap::new();
+        for line in dpkg_deb(&["--field"], &pkg, &[]).lines() {
+            if line.starts_with(' ') {
+                continue;
+            }
+            let (k, v) = line.split_once(": ").unwrap_or_else(|| panic!("{line}"));
+            fields.insert(k.to_string(), v.to_string());
+        }
+        assert_eq!(
+            fields.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "Architecture",
+                "Depends",
+                "Description",
+                "Installed-Size",
+                "Maintainer",
+                "Package",
+                "Priority",
+                "Section",
+                "Version"
+            ]
+        );
+        assert_eq!(fields["Package"], "pfarm");
+        assert_eq!(fields["Version"], VERSION);
+        assert_eq!(fields["Architecture"], "arm64");
+        assert_eq!(fields["Maintainer"], MAINTAINER);
+        // Only what the scripts call outside the essential set: the package that holds
+        // groupadd, useradd, usermod, userdel and groupdel. systemctl runs only with systemd.
+        assert_eq!(fields["Depends"], "passwd");
+        // The control members: no conffiles (/etc/pfarm/pfarm.toml is the scripts' file).
+        let ctl = dir.path().join("control");
+        dpkg_deb(&["--control"], &pkg, &[&ctl]);
+        let mut names: Vec<String> = std::fs::read_dir(&ctl)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["control", "md5sums", "postinst", "postrm", "preinst", "prerm"]
+        );
+        for s in MAINTAINER_SCRIPTS {
+            assert_eq!(std::fs::read_to_string(ctl.join(s)).unwrap(), deb(s), "{s}");
+            assert_eq!(mode(&ctl.join(s)), 0o755, "{s}");
+        }
+        let sums = std::fs::read_to_string(ctl.join("md5sums")).unwrap();
+        assert_eq!(sums.lines().count(), 8, "{sums}");
+        assert!(sums.contains("  usr/bin/pfarm\n"));
+        eprintln!("package control fields: checked with dpkg-deb");
+    }
+
+    #[test]
+    fn two_builds_with_the_same_source_date_epoch_are_byte_identical() {
+        if !have_dpkg_deb("two_builds_with_the_same_source_date_epoch_are_byte_identical") {
+            return;
+        }
+        // Different folders and umasks: the package must not depend on either.
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let first = std::fs::read(build_in(a.path(), "022")).unwrap();
+        let second = std::fs::read(build_in(b.path(), "077")).unwrap();
+        assert!(first == second, "the two builds differ");
+        eprintln!("byte-identical rebuild: checked with dpkg-deb");
+    }
+
+    #[test]
+    fn packaged_units_pass_the_source_checks_and_differ_only_in_binary_paths() {
+        if !have_dpkg_deb("packaged_units_pass_the_source_checks_and_differ_only_in_binary_paths") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = build_in(dir.path(), "022");
+        let x = dir.path().join("x");
+        dpkg_deb(&["-x"], &pkg, &[&x]);
+        let unit =
+            |u: &str| std::fs::read_to_string(x.join("usr/lib/systemd/system").join(u)).unwrap();
+        check_helper_unit(&unit("pfarm-helper.service"), "/usr/bin");
+        check_console_unit(&unit("pfarm.service"), "/usr/bin");
+        for u in ["pfarm.service", "pfarm-helper.service"] {
+            let source = read(&format!("systemd/{u}"));
+            let packaged = unit(u);
+            assert_eq!(source.lines().count(), packaged.lines().count(), "{u}");
+            let mut changed = 0;
+            for (s, p) in source.lines().zip(packaged.lines()) {
+                if s != p {
+                    changed += 1;
+                    assert!(s.starts_with("ExecStart=/usr/local/bin/pfarm"), "{u}: {s}");
+                    assert_eq!(p, s.replace("/usr/local/bin/", "/usr/bin/"), "{u}");
+                }
+            }
+            assert_eq!(changed, 1, "{u}: only ExecStart changes");
+            assert!(packaged.ends_with('\n') && !packaged.contains('\r'));
+        }
+        // The other files.
+        assert_eq!(
+            std::fs::read(x.join("usr/bin/pfarm")).unwrap(),
+            b"stand-in pfarm\n"
+        );
+        assert_eq!(
+            std::fs::read(x.join("usr/bin/pfarm-helper")).unwrap(),
+            b"stand-in pfarm-helper\n"
+        );
+        for f in ["pfarm.toml", "pfarm-setup.sh"] {
+            assert_eq!(
+                std::fs::read_to_string(x.join("usr/share/pfarm").join(f)).unwrap(),
+                read(f)
+            );
+        }
+        let copyright = std::fs::read_to_string(x.join("usr/share/doc/pfarm/copyright")).unwrap();
+        assert_eq!(copyright, deb("copyright"));
+        assert!(copyright.contains("License: Apache-2.0"));
+        assert!(copyright.contains("ABSOLUTELY NO WARRANTY"));
+        // The changelog: gzip -9n (no name, no time in the header), one entry.
+        let gz = std::fs::read(x.join("usr/share/doc/pfarm/changelog.gz")).unwrap();
+        assert_eq!(&gz[..2], [0x1f, 0x8b]);
+        assert_eq!(gz[3] & 0x08, 0, "no file name in the gzip header");
+        assert_eq!(&gz[4..8], [0, 0, 0, 0], "no time in the gzip header");
+        let o = Command::new("gzip")
+            .arg("-dc")
+            .arg(x.join("usr/share/doc/pfarm/changelog.gz"))
+            .output()
+            .unwrap();
+        let log = text(&o.stdout);
+        assert_eq!(
+            log.matches(&format!("pfarm ({VERSION})")).count(),
+            1,
+            "{log}"
+        );
+        assert!(log.starts_with(&format!("pfarm ({VERSION}) ")), "{log}");
+        assert!(log.contains(&format!(" -- {MAINTAINER}  ")), "{log}");
+        assert!(log.contains("Sat, 13 Dec 2025 00:00:00 +0000"), "{log}");
+        eprintln!("packaged units and files: checked with dpkg-deb");
+    }
+
+    /// The built package unpacked into a staging root and taken through install, update,
+    /// remove and purge with its own scripts: afterwards only the package's files are left.
+    #[test]
+    fn package_install_cycle_in_a_staging_root() {
+        if !have_dpkg_deb("package_install_cycle_in_a_staging_root") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = build_in(dir.path(), "022");
+        let root = dir.path().join("root");
+        for d in ["etc", "var/lib", "run/systemd/system"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        maint_ok("preinst", &root, &["install"]);
+        dpkg_deb(&["-x"], &pkg, &[&root]);
+        let o = maint_ok("postinst", &root, &["configure", ""]);
+        assert!(o.contains("owner pfarm:pfarm 0600 /var/lib/pfarm/admin.hash\n"));
+        std::fs::write(root.join(NEW), "$argon2id$placeholder\n").unwrap();
+        maint_ok("prerm", &root, &["upgrade", VERSION]);
+        maint_ok("preinst", &root, &["upgrade", VERSION]);
+        dpkg_deb(&["-x"], &pkg, &[&root]);
+        maint_ok("postrm", &root, &["upgrade", VERSION]);
+        let o = maint_ok("postinst", &root, &["configure", VERSION]);
+        assert!(o.contains("skip: systemctl restart pfarm.service\n"));
+        maint_ok("prerm", &root, &["remove"]);
+        // dpkg removes the package's files between prerm and postrm.
+        std::fs::remove_dir_all(root.join("usr")).unwrap();
+        maint_ok("postrm", &root, &["remove"]);
+        assert_eq!(
+            std::fs::read_to_string(root.join(NEW)).unwrap(),
+            "$argon2id$placeholder\n"
+        );
+        maint_ok("postrm", &root, &["purge"]);
+        assert!(!root.join("etc/pfarm").exists() && !root.join("var/lib/pfarm").exists());
+        assert!(!root.join("var/lib/pfarm-install").exists());
+        eprintln!("package install cycle in a staging root: ran with dpkg-deb -x");
+    }
+
+    #[test]
+    fn build_deb_refuses_a_bad_version_or_a_missing_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(bin.join("pfarm"), "stand-in\n").unwrap();
+        let build = |v: &str| {
+            Command::new("sh")
+                .arg(packaging("deb/build-deb.sh"))
+                .arg(&bin)
+                .arg(v)
+                .arg(&out)
+                .env("SOURCE_DATE_EPOCH", EPOCH)
+                .output()
+                .unwrap()
+        };
+        for v in [
+            "", "1.0-1", "v1.0", "1..0", ".1", "1.", "1.0~rc1", "1 0", "../1", "-1", "1/0",
+            "0.5.0\n", "1:0.5",
+        ] {
+            let o = build(v);
+            assert!(!o.status.success(), "{v:?} accepted");
+            assert!(text(&o.stderr).contains("digits and dots"), "{v:?}");
+            assert!(std::fs::read_dir(&out).unwrap().next().is_none());
+        }
+        // A good version, but pfarm-helper is missing.
+        let o = build(VERSION);
+        assert!(!o.status.success());
+        assert!(text(&o.stderr).contains("missing"), "{}", text(&o.stderr));
+        assert!(std::fs::read_dir(&out).unwrap().next().is_none());
+        // The wrong number of arguments.
+        let o = Command::new("sh")
+            .arg(packaging("deb/build-deb.sh"))
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(!o.status.success());
+        assert!(text(&o.stderr).contains("usage: build-deb.sh BIN_DIR VERSION OUT_DIR"));
     }
 }

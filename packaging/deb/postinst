@@ -1,0 +1,72 @@
+#!/bin/sh
+# pfArm Debian package: postinst. pfArm comes with ABSOLUTELY NO WARRANTY.
+#
+# dpkg runs it as root: "configure OLD" (OLD empty on a first install), "abort-upgrade NEW",
+# "abort-remove", "abort-deconfigure ...". Anything else does nothing and succeeds.
+#
+# configure: the setup install.sh uses too (/usr/share/pfarm/pfarm-setup.sh: the account,
+# /etc/pfarm with the config copied only when absent, /var/lib/pfarm, the hash file), then
+# systemd: reload, enable both units on a first install only (a unit the administrator
+# disabled stays disabled on an update), restart the helper, and restart the console when the
+# hash file is set and the config does not name the old path. systemctl runs only when
+# systemd runs. It never runs a firewall, DHCP or DNS command and never writes the capture
+# drop-in.
+set -eu
+unset CDPATH
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 022
+# Always empty here, never read from the environment. The tests set it in a copy of this file
+# to run it in a staging folder.
+ROOT=
+PROG='pfarm postinst'
+AGAIN='reinstall the package (sudo apt install --reinstall ./pfarm_<version>_arm64.deb)'
+if [ -d "$ROOT/run/systemd/system" ]; then
+    SYSTEMD=yes
+else
+    SYSTEMD=no
+fi
+
+# start_units OLD: systemd after the setup. Uses run, HASH and OLD_IN_CONFIG of the setup.
+start_units() {
+    if [ "$SYSTEMD" != yes ]; then
+        printf 'systemd is not running: the units are not reloaded, enabled or started\n'
+    fi
+    if [ -z "$1" ]; then
+        run systemctl enable pfarm-helper.service pfarm.service
+    fi
+    # A unit stopped by its start limit (StartLimitBurst) starts again only after reset-failed.
+    run systemctl reset-failed pfarm-helper.service pfarm.service || true
+    run systemctl restart pfarm-helper.service
+    if [ "$OLD_IN_CONFIG" = yes ]; then
+        printf 'The console is not started: /etc/pfarm/pfarm.toml sets hash_file to /etc/pfarm/admin.hash; remove that line, then %s.\n' "$AGAIN"
+    elif [ -s "$HASH" ]; then
+        run systemctl restart pfarm.service
+    else
+        printf 'Set the admin password, then start the console:\n'
+        printf '  sudo -u pfarm /usr/bin/pfarm passwd\n'
+        printf '  sudo systemctl start pfarm.service\n'
+    fi
+}
+
+# configure OLD
+configure() {
+    . "$ROOT/usr/share/pfarm/pfarm-setup.sh"
+    pfarm_account
+    pfarm_config_dir "$ROOT/usr/share/pfarm/pfarm.toml"
+    pfarm_state_dir
+    run systemctl daemon-reload
+    pfarm_hash
+    start_units "$1"
+}
+
+case ${1-} in
+    configure) configure "${2-}" ;;
+    # prerm remove stopped and disabled the units; the removal failed, so they are set up and
+    # started again as on a first install.
+    abort-remove) configure '' ;;
+    *) ;;
+esac
+exit 0

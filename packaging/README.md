@@ -3,7 +3,117 @@
 pfArm comes with ABSOLUTELY NO WARRANTY. Installing it is a change to your router: keep a tested way to bypass or
 restore the router before you start. Nothing here touches nftables, DHCP or DNS, and nothing opens a port.
 
-Specification: [docs/design/R030-1.md](../docs/design/R030-1.md).
+Specification: [docs/design/R030-1.md](../docs/design/R030-1.md) (the scripts) and
+[docs/design/R040-2.md](../docs/design/R040-2.md) (the Debian package).
+
+There are two routes: the Debian package (first, below) and the scripts `install.sh` and `uninstall.sh`. Use one
+of them, not both: the package refuses to install over a script install.
+
+## Install with the package
+
+The package `pfarm_<version>_arm64.deb` installs:
+
+| In the package | Owner, mode |
+|---|---|
+| `/usr/bin/pfarm`, `/usr/bin/pfarm-helper` | root:root 0755 |
+| `/usr/lib/systemd/system/pfarm.service`, `/usr/lib/systemd/system/pfarm-helper.service` (the units of `systemd/`, with only the binary paths changed to `/usr/bin`) | root:root 0644 |
+| `/usr/share/pfarm/pfarm.toml` (the default config) and `/usr/share/pfarm/pfarm-setup.sh` (the setup `install.sh` uses too) | root:root 0644 |
+| `/usr/share/doc/pfarm/copyright`, `/usr/share/doc/pfarm/changelog.gz` | root:root 0644 |
+
+`/etc/pfarm/pfarm.toml` is not in the package and is not a conffile: the package's `postinst` copies the default
+config there only when it is absent, and never changes it after that. On the setup steps it runs the same code as
+`install.sh` (`pfarm-setup.sh`): the system user and group `pfarm` (an existing one is kept only when it is a system
+account), `/etc/pfarm` (root:pfarm 0750), `/var/lib/pfarm` (pfarm:pfarm 0750) and an empty
+`/var/lib/pfarm/admin.hash` (pfarm:pfarm 0600), with the console stopped while it handles the hash file (see
+Upgrade below). It never touches nftables, DHCP or DNS and never writes the capture drop-in.
+
+1. Install, as root:
+
+   ```sh
+   sudo apt install ./pfarm_<version>_arm64.deb
+   ```
+
+   On a first install this enables both units and starts the helper. The console does not start until the
+   password is set.
+2. Set the admin password, then start the console:
+
+   ```sh
+   sudo -u pfarm /usr/bin/pfarm passwd
+   sudo systemctl start pfarm.service
+   ```
+
+   Step 3 of the script route below says what `pfarm passwd` does; step 4 how to reach the console from the LAN.
+3. Update: `sudo apt install ./pfarm_<new version>_arm64.deb`. It replaces the binaries and the units, keeps
+   `/etc/pfarm/pfarm.toml`, `/var/lib/pfarm` and any drop-in, does not enable a unit again (a unit you disabled
+   stays disabled), restarts the helper and, when the hash file is set and the config does not name the old path
+   `/etc/pfarm/admin.hash`, the console. New defaults are in `/usr/share/pfarm/pfarm.toml`, to compare with yours.
+   When the config still names the old path, the console is left stopped and the output says what to do: remove
+   that line, then `sudo apt install --reinstall ./pfarm_<version>_arm64.deb`.
+4. Remove: `sudo apt remove pfarm` stops and disables both units and removes the package's files. `/etc/pfarm`
+   (config) and `/var/lib/pfarm` (password hash, certificate, key, history) stay, and so do the user and the group
+   `pfarm`.
+5. Purge: `sudo apt purge pfarm` also removes `/etc/pfarm`, `/var/lib/pfarm` and `/var/lib/pfarm-install`, and
+   the user and the group `pfarm` when they are system accounts (the check `uninstall.sh --purge` makes; any other
+   account named `pfarm` is left alone, with a line saying so).
+
+Without a running systemd (a chroot or an image build) the setup runs, but the units are not reloaded, enabled or
+started, and a line says so: run `sudo systemctl enable pfarm-helper.service pfarm.service` on the router later.
+
+### Moving from a script install to the package
+
+The package refuses a first install while a file of a script install is there: `pfarm.service`,
+`pfarm-helper.service` or a drop-in folder of either in `/etc/systemd/system`, or `pfarm` or `pfarm-helper` in
+`/usr/local/bin` (units in `/etc/systemd/system` win over the package's, so the old binaries would keep running).
+Nothing is changed when it refuses. To move:
+
+1. From the `packaging` folder of the version you installed, run `sudo sh uninstall.sh` (without `--purge`): it
+   removes the units, their drop-ins and the binaries, and keeps `/etc/pfarm`, `/var/lib/pfarm` and the user and
+   group `pfarm`.
+2. `sudo apt install ./pfarm_<version>_arm64.deb`. It keeps the config and the hash file, so the console starts
+   with the same password.
+3. Capture was in a drop-in that `uninstall.sh` removed: write it again (below).
+
+### Capture with the package
+
+The package never writes the capture drop-in. To turn capture on, write
+`/etc/systemd/system/pfarm-helper.service.d/capture.conf` (root:root 0644) by hand:
+
+```ini
+[Service]
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET
+ExecStart=
+ExecStart=/usr/bin/pfarm-helper --capture-if <LAN_IF> /run/pfarm/helper.sock
+```
+
+then `sudo systemctl daemon-reload` and `sudo systemctl restart pfarm-helper.service`. To turn it off, remove the
+file and run the same two commands. An update keeps the file. After `apt remove`, the folder
+`/etc/systemd/system/pfarm-helper.service.d` makes the package refuse the next install like any trace of a script
+install: move the file and the folder away first, install, then put the file back.
+
+### The hash file
+
+`pfarm passwd` and the Settings page write the line ending last, and the console takes a hash file only when it
+ends with one. A hash file written by other means (a copy, an editor, a restore from a backup) must end with a line
+ending; otherwise the console does not take it, and it needs a restart (`sudo systemctl restart pfarm.service`)
+(R040-T1).
+
+### Building the package
+
+```sh
+sh packaging/deb/build-deb.sh <UNPACKED_RELEASE_DIR> <VERSION> <OUT_DIR>
+```
+
+`<UNPACKED_RELEASE_DIR>` holds the aarch64 `pfarm` and `pfarm-helper`; `<VERSION>` is digits and dots (`0.5.0`);
+`<OUT_DIR>` is an existing folder. It runs as a normal user, without root or fakeroot, and needs `dpkg-deb` from
+dpkg 1.19.0 or later (for `--root-owner-group`), `gzip`, `md5sum`, and GNU `touch` and `date`. Every file time is
+`SOURCE_DATE_EPOCH` (default: the time of the last commit of the checkout) and every mode is set by the script, so
+two builds of the same files with the same `SOURCE_DATE_EPOCH` are byte-identical.
+
+## Install with the scripts
+
+The table is the script route; the package's paths are in the section above.
 
 | File | Installed as | Owner, mode |
 |---|---|---|
@@ -16,8 +126,7 @@ Specification: [docs/design/R030-1.md](../docs/design/R030-1.md).
 | (made by the helper unit) | `/run/pfarm` and `/run/pfarm/helper.sock` | root:pfarm 0750, socket 0660 |
 | `pfarm`, `pfarm-helper` from a release | `/usr/local/bin/` | root:root 0755 |
 | `install.sh`, `uninstall.sh` | run from this folder, as root | - |
-
-## Install
+| `pfarm-setup.sh` | not installed: `install.sh` reads it from this folder | - |
 
 1. Download a release archive, check it (`sha256sum -c SHA256SUMS`, `gh attestation verify ...`, see the top
    README) and unpack it on the router. It holds `pfarm` and `pfarm-helper`; it does not hold this folder, so
@@ -205,3 +314,8 @@ test on a device.
   is tested on its own (the function, fed `getent` lines), not against a real account database.
 - The `MemoryMax`, `CPUWeight` and `Nice` values under load.
 - `systemd-analyze verify` runs in the tests only where the tool is on `PATH` (not on Windows).
+- The Debian package under a real dpkg and systemd, as root, on arm64: `apt install`, an update, `apt remove` and
+  `apt purge` on a router. The tests build the package with `dpkg-deb` from two stand-in files (where `dpkg-deb` is
+  on `PATH`), read it back with `dpkg-deb --contents`, `--field`, `--control` and `-x`, and run the maintainer
+  scripts on a staging folder, where no user, group or `systemctl` command runs. How dpkg orders and calls the
+  scripts is taken from Debian Policy, not observed. `lintian` has not been run on the package.

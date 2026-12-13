@@ -1,0 +1,37 @@
+#!/bin/sh
+# pfArm Debian package: prerm. pfArm comes with ABSOLUTELY NO WARRANTY.
+#
+# dpkg runs it as root: "remove", "upgrade NEW", "failed-upgrade OLD", "deconfigure ...".
+# remove: stop and disable both units. upgrade: nothing (the units stay enabled; postinst
+# restarts them). Anything else does nothing and succeeds. systemctl runs only when systemd
+# runs.
+set -eu
+unset CDPATH
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 022
+# Always empty here, never read from the environment. The tests set it in a copy of this file
+# to run it in a staging folder.
+ROOT=
+
+# sysd ARGS...: systemctl ARGS when systemd runs; with ROOT it is printed instead.
+sysd() {
+    [ -d "$ROOT/run/systemd/system" ] || return 0
+    if [ -n "$ROOT" ]; then
+        printf 'skip: systemctl %s\n' "$*"
+    else
+        systemctl "$@"
+    fi
+}
+
+case ${1-} in
+    remove)
+        # A unit that is not loaded must not stop the removal.
+        sysd stop pfarm.service pfarm-helper.service || true
+        sysd disable pfarm.service pfarm-helper.service || true
+        ;;
+    *) ;;
+esac
+exit 0

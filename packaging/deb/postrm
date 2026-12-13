@@ -1,0 +1,91 @@
+#!/bin/sh
+# pfArm Debian package: postrm. pfArm comes with ABSOLUTELY NO WARRANTY.
+#
+# dpkg runs it as root: "remove", "purge", "upgrade NEW", "failed-upgrade OLD",
+# "abort-install", "abort-upgrade", "disappear ...". At purge the package's files are gone,
+# so it uses nothing of the package and only essential tools; userdel and groupdel (not
+# essential) are skipped when missing.
+# remove: /etc/pfarm (config) and /var/lib/pfarm (password hash, certificate, key, history)
+# stay. purge: they are removed, with the staging directory an interrupted setup may have
+# left and the user and group pfarm when they are system accounts (the check uninstall.sh
+# has). Anything else does nothing and succeeds.
+set -eu
+unset CDPATH
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 022
+# Always empty here, never read from the environment. The tests set it in a copy of this file
+# to run it in a staging folder.
+ROOT=
+
+# sysd ARGS...: systemctl ARGS when systemd runs; with ROOT it is printed instead.
+sysd() {
+    [ -d "$ROOT/run/systemd/system" ] || return 0
+    if [ -n "$ROOT" ]; then
+        printf 'skip: systemctl %s\n' "$*"
+    else
+        systemctl "$@"
+    fi
+}
+
+# is_system_account KIND ENTRY: true when the getent line ENTRY of user or group pfarm is a
+# system account (id 1 to 999 and, for the user, a nologin or false shell). Anything else may
+# be a person's account and is never deleted. The same text as in uninstall.sh.
+is_system_account() {
+    ACC_ID=$(printf '%s\n' "$2" | cut -d: -f3)
+    case $ACC_ID in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    if [ "$ACC_ID" -lt 1 ] || [ "$ACC_ID" -ge 1000 ]; then
+        return 1
+    fi
+    if [ "$1" = user ]; then
+        ACC_SHELL=$(printf '%s\n' "$2" | cut -d: -f7)
+        case $ACC_SHELL in
+            */nologin | */false) ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+# remove_accounts: the user and the group pfarm, each only when it is a system account.
+remove_accounts() {
+    if [ -n "$ROOT" ]; then
+        printf 'skip: remove user pfarm and group pfarm\n'
+        return 0
+    fi
+    if ENTRY=$(getent passwd pfarm); then
+        if ! command -v userdel >/dev/null 2>&1; then
+            printf 'left alone: user pfarm (userdel is not installed)\n'
+        elif is_system_account user "$ENTRY"; then
+            userdel pfarm || printf 'left alone: user pfarm (userdel failed)\n'
+        else
+            printf 'left alone: user pfarm is not a system account with a nologin or false shell\n'
+        fi
+    fi
+    if ENTRY=$(getent group pfarm); then
+        if ! command -v groupdel >/dev/null 2>&1; then
+            printf 'left alone: group pfarm (groupdel is not installed)\n'
+        elif is_system_account group "$ENTRY"; then
+            groupdel pfarm || printf 'left alone: group pfarm (groupdel failed)\n'
+        else
+            printf 'left alone: group pfarm is not a system group\n'
+        fi
+    fi
+}
+
+case ${1-} in
+    remove)
+        # The units are gone from /usr/lib/systemd/system.
+        sysd daemon-reload || true
+        ;;
+    purge)
+        rm -rf -- "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm" "$ROOT/var/lib/pfarm-install"
+        remove_accounts
+        ;;
+    *) ;;
+esac
+exit 0

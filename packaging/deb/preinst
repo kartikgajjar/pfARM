@@ -1,0 +1,49 @@
+#!/bin/sh
+# pfArm Debian package: preinst. pfArm comes with ABSOLUTELY NO WARRANTY.
+#
+# dpkg runs it as root, before the package's files are unpacked, so it uses nothing of the
+# package: "install" (a first install), "install OLD" (an install after a remove without
+# purge), "upgrade OLD", "abort-upgrade NEW". Anything else does nothing and succeeds.
+#
+# An install (with or without OLD) is refused, before anything is changed, while files of a
+# hand-made install (packaging/install.sh) are present: units in /etc/systemd/system win over
+# the packaged ones, so a mixed install would keep running the old binaries. An upgrade of the
+# package is never refused.
+set -eu
+unset CDPATH
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 022
+# Always empty here, never read from the environment. The tests set it in a copy of this file
+# to run it in a staging folder.
+ROOT=
+
+# hand_made: prints the first file of a hand-made install found and succeeds; fails when
+# there is none.
+hand_made() {
+    for f in "$ROOT/etc/systemd/system/pfarm.service" \
+        "$ROOT/etc/systemd/system/pfarm-helper.service" \
+        "$ROOT/etc/systemd/system/pfarm.service.d" \
+        "$ROOT/etc/systemd/system/pfarm-helper.service.d" \
+        "$ROOT/usr/local/bin/pfarm" \
+        "$ROOT/usr/local/bin/pfarm-helper"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then
+            printf '%s\n' "${f#"$ROOT"}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+case ${1-} in
+    install)
+        if TRACE=$(hand_made); then
+            printf 'pfarm preinst: a hand-made install of pfArm is present (%s). Remove it first with uninstall.sh from the packaging folder of the version you installed (without --purge, so /etc/pfarm and /var/lib/pfarm stay), then install the package again.\n' "$TRACE" >&2
+            exit 1
+        fi
+        ;;
+    *) ;;
+esac
+exit 0
