@@ -943,6 +943,29 @@
           "action": "Not adopted; the machine path of a simple row stays 4 to 5 minutes."
         }
       ]
+    },
+    {
+      "id": "R050-1",
+      "title": "Console: login from a browser is refused in v0.5.0 (#8)",
+      "status": "in work",
+      "created": "2026-12-13",
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Login from a browser; version 0.5.1",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Every response carries Referrer-Policy same-origin and none carries no-referrer; the existing header test asserts same-origin for every page it visits.",
+            "A new test posts /login with the right password and the headers a browser sends under this policy (Origin: https:// plus the value of the Host header, Sec-Fetch-Site: same-origin) and gets the redirect with a session cookie, not 403; the same POST with Origin: null gets 403. The function cross_site is unchanged.",
+            "The workspace version in Cargo.toml is 0.5.1 and Cargo.lock names 0.5.1 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper); no dependency version changes in Cargo.lock.",
+            "The diff of the packet is crates/pfarm/src/web.rs, Cargo.toml and Cargo.lock only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R050-1-R1.md"
+        }
+      ]
     }
   ]
 }
