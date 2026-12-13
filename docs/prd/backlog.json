@@ -846,7 +846,8 @@
             "The result page says how many files were deleted and whether any could not be; one line without secrets is logged. /trends and /traffic render right after a reset and say they are collecting.",
             "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R040-1-R5.md"
         }
       ]
     },
