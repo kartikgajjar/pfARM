@@ -20,3 +20,13 @@ svg.chart polyline.up { stroke: #b45309; stroke-dasharray: 6 4; }
 svg.chart rect.down { fill: #1d4ed8; }
 svg.chart rect.up { fill: #b45309; }
 svg.chart rect.partial { fill-opacity: 0.4; }
+svg.chart line.key-down { stroke: #1d4ed8; stroke-width: 2; }
+svg.chart line.key-up { stroke: #b45309; stroke-width: 2; stroke-dasharray: 6 4; }
+svg.chart rect.key-down { fill: #1d4ed8; }
+svg.chart rect.key-up { fill: #b45309; }
+svg.chart text { font-size: 14px; fill: #111; }
+svg.chart text.yl { text-anchor: end; }
+svg.chart text.xl { text-anchor: middle; }
+/* 20 units of the 842-unit viewBox at 30rem (480 px) is 11.4 px: see SMALL_LABEL in trends.rs. */
+svg.chart.small text { font-size: 20px; }
+ol.top { margin: 0.25rem 0; }

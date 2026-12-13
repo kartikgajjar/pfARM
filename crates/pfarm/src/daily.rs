@@ -59,6 +59,8 @@ pub struct Day {
     /// [in, out].
     pub wan: [u64; 2],
     pub devices: HashMap<IpAddr, DeviceDay>,
+    /// Devices the console counted together as "other" (not in `devices`).
+    pub other: [u64; 2],
 }
 
 /// What one read of the directory found.
@@ -190,6 +192,7 @@ fn add_line(day: &mut Day, line: Line) {
     day.wan = add(day.wan, [line.wan.down, line.wan.out]);
     for d in line.devices.0 {
         if d.ip == OTHER {
+            day.other = add(day.other, [d.down, d.up]);
             continue;
         }
         let Ok(ip) = d.ip.parse::<IpAddr>() else {
@@ -463,6 +466,7 @@ mod tests {
         assert_eq!(t.wan, [3, 4]);
         assert_eq!(t.devices.len(), 1);
         assert_eq!(t.devices[&ip("192.0.2.10")].t, [2, 1]);
+        assert_eq!(t.other, [9, 9]);
     }
 
     #[test]
