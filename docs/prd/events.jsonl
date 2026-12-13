@@ -110,3 +110,10 @@
 {"time": "2026-12-12T21:33:46-08:00", "item": "R030-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-12T21:33:47-08:00", "item": "R030-1", "kind": "integrate-start", "pid": 86020, "note": "working level A0"}
 {"time": "2026-12-12T21:33:50-08:00", "item": "R030-1", "kind": "merged", "row": "R2"}
+{"time": "2026-12-12T22:38:43-08:00", "item": "R040-1", "kind": "item-added", "note": "Console: trend charts, password change and data reset (#6)"}
+{"time": "2026-12-12T22:40:23-08:00", "item": "R040-1", "kind": "row-added", "row": "R1", "note": "Trends page: last 24 hours"}
+{"time": "2026-12-12T22:40:24-08:00", "item": "R040-1", "kind": "row-added", "row": "R2", "note": "Trends: last 30 days from the hourly files"}
+{"time": "2026-12-12T22:40:44-08:00", "item": "R040-1", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-12T22:47:26-08:00", "item": "R040-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-12T22:47:33-08:00", "item": "R040-1", "kind": "integrate-start", "pid": 87084, "note": "working level A0"}
+{"time": "2026-12-12T22:47:36-08:00", "item": "R040-1", "kind": "merged", "row": "R1"}
