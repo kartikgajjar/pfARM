@@ -101,16 +101,6 @@ jobs:
           cmp "dist/$deb" "$RUNNER_TEMP/again/$deb"
           dpkg-deb --info "dist/$deb"
           dpkg-deb --contents "dist/$deb"
-      - name: Lint the package (lintian)
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends lintian
-          lintian --version
-          # The binaries are static musl builds by design (one file runs on any arm64 Linux), so that one tag is
-          # left out. Every other lintian error fails the build; warnings are printed.
-          lintian --fail-on error --suppress-tags statically-linked-binary --info "dist/pfarm_${VERSION}_arm64.deb"
       - name: SBOM (SPDX, from Cargo.lock)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -168,6 +158,17 @@ jobs:
             echo "::error::pfarm serve with a missing config exited with $rc"
             exit 1
           fi
+      # Here, not in the build job: nothing installed for a check sits next to the release files before they are summed.
+      - name: Lint the package (lintian)
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends lintian
+          lintian --version
+          # The binaries are static musl builds by design (one file runs on any arm64 Linux), so that one tag is
+          # left out. Every other lintian error fails the job; warnings are printed.
+          lintian --fail-on error --suppress-tags statically-linked-binary --info "dist/pfarm_${VERSION}_arm64.deb"
       # The package under a real dpkg and systemd, as root, on arm64. The runner is thrown away afterwards.
       - name: Package install, update, remove, purge
         env:
@@ -220,10 +221,13 @@ jobs:
           echo "# kept by the update" | sudo tee -a /etc/pfarm/pfarm.toml >/dev/null
           before="$(sudo sha256sum /var/lib/pfarm/admin.hash /etc/pfarm/pfarm.toml)"
           sudo systemctl disable pfarm.service
+          pid="$(systemctl show -p MainPID --value pfarm.service)"
           sudo apt-get install -y --reinstall "$deb"
           is "config and hash" "$(sudo sha256sum /var/lib/pfarm/admin.hash /etc/pfarm/pfarm.toml)" "$before"
           is "a unit the administrator disabled" "$(systemctl is-enabled pfarm.service || true)" "disabled"
           is "login page after the update" "$(login)" "200"
+          newpid="$(systemctl show -p MainPID --value pfarm.service)"
+          if [ "$newpid" = 0 ] || [ "$newpid" = "$pid" ]; then fail "the update did not restart the console (pid $pid, then $newpid)"; fi
           is "helper after the update" "$(systemctl is-active pfarm-helper.service || true)" "active"
           echo "::endgroup::"
 
@@ -232,6 +236,9 @@ jobs:
           for p in /usr/bin/pfarm /usr/bin/pfarm-helper /usr/lib/systemd/system/pfarm.service \
               /usr/lib/systemd/system/pfarm-helper.service; do
             [ ! -e "$p" ] || fail "left after remove: $p"
+          done
+          for u in pfarm.service pfarm-helper.service; do
+            if sudo test -L "/etc/systemd/system/multi-user.target.wants/$u"; then fail "still enabled after remove: $u"; fi
           done
           is "config and hash after remove" "$(sudo sha256sum /var/lib/pfarm/admin.hash /etc/pfarm/pfarm.toml)" "$before"
           ! pgrep -x pfarm >/dev/null || fail "the console still runs"
