@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """pfArm factory ship: release a built item.  (On the ask list: the user confirms every ship.)
 
-  ship.py ITEM --version X.Y.Z [--dry-run]
+  ship.py ITEM [ITEM ...] --version X.Y.Z [--dry-run]
+
+Several items go out as one release (user 2026-12-13: "one release, v0.5.0, for both"): every item passes every
+check below, and the changelog entry names each of them.
 
 Refuses when: the main tree is not on the default branch or is dirty; the item is not built; a packet worktree or
 branch of the item is left over; a row has no standing PASS verdict; feedback is untriaged
@@ -135,7 +138,7 @@ def problems(ctx, st, it, version) -> list[str]:
 
 def main():
     ap = argparse.ArgumentParser(prog="ship.py")
-    ap.add_argument("item")
+    ap.add_argument("item", nargs="+")
     ap.add_argument("--version", required=True)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
@@ -144,33 +147,38 @@ def main():
     ctx = fl.Ctx()
     st = stmod.Store(ctx)
     b = st.backlog()
-    it = stmod.find_item(b, a.item)
+    items = [stmod.find_item(b, i) for i in dict.fromkeys(a.item)]
     passed = [r for r in gen.until_rules(ctx.root) if r["passed"]]
     for r in passed:
         print(f"note: until-rule passed {r['until']} {r['file']}:{r['line']}")
-    P = problems(ctx, st, it, a.version)
+    P: list[str] = []
+    for it in items:
+        P += [p for p in problems(ctx, st, it, a.version) if p not in P]
+    names = ", ".join(it["id"] for it in items)
     if P:
         fl.refuse("cannot ship:\n  " + "\n  ".join(P))
     if a.dry_run:
-        print(f"{a.item} can ship as v{a.version}")
+        print(f"{names} can ship as v{a.version}")
         return 0
     root = ctx.root
     fl.write_text(root / "VERSION", a.version + "\n")
     cl = root / "CHANGELOG.md"
     old = fl.read_text(cl) if cl.exists() else "# Changelog\n"
     head, _, rest = old.partition("\n")
-    rows = "\n".join(f"- {r['title']}" for r in it["rows"])
-    entry = f"\n## v{a.version} ({fl.now()[:10]})\n\n{it['id']}: {it['title']}\n\n{rows}\n"
+    parts = [f"{it['id']}: {it['title']}\n\n" + "\n".join(f"- {r['title']}" for r in it["rows"]) for it in items]
+    entry = f"\n## v{a.version} ({fl.now()[:10]})\n\n" + "\n\n".join(parts) + "\n"
     fl.write_text(cl, head + "\n" + entry + rest)
-    it["status"] = "shipped"
+    for it in items:
+        it["status"] = "shipped"
     st.save_backlog(b)
-    st.event(a.item, "item-status", **{"from": "built", "to": "shipped"}, note=f"v{a.version}")
+    for it in items:
+        st.event(it["id"], "item-status", **{"from": "built", "to": "shipped"}, note=f"v{a.version}")
     fl.git("add", "--", "VERSION", "CHANGELOG.md", "docs/prd/backlog.json", cwd=root)
-    fl.git("commit", "-q", "-m", f"Release v{a.version}: {a.item} {it['title']}", cwd=root, env=ENV)
+    fl.git("commit", "-q", "-m", f"Release v{a.version}: " + (f"{items[0]['id']} {items[0]['title']}" if len(items) == 1 else names), cwd=root, env=ENV)
     fl.git("tag", "-a", f"v{a.version}", "-m", f"pfArm v{a.version}", cwd=root)
     if fl.has_remote(root):
         fl.git("push", "-q", "origin", ctx.default, f"v{a.version}", cwd=root)
-    print(f"shipped {a.item} as v{a.version}")
+    print(f"shipped {names} as v{a.version}")
     return 0
 
 

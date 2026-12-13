@@ -538,6 +538,38 @@ class TestGenProfileShip(Base):
         self.assertEqual((r.root / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
         self.refused(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"), "exists")
 
+    def test_ship_two_items_one_release(self):
+        r = self.r
+        self.start_row()
+        self.ok(r.tool("dispatch.py", "verify", "PF-1", "R1", env=r.verifier_env("PASS")))
+        self.ok(r.tool("dispatch.py", "integrate", "PF-1"))
+        self.ok(r.tool("status.py", "item-status", "PF-1", "built"))
+        bp = r.root / "docs/prd/backlog.json"
+        b = fl.read_json(bp)
+        b["items"].append({"id": "PF-2", "title": "Second item (#9)", "status": "in work", "rows": []})
+        fl.write_json(bp, b)
+        for i in ("PF-1", "PF-2"):
+            r.write(f"docs/security/reviews/{i}.md", "reviewed\n")
+        r.write("docs/prd/rollback/PF-1.md", "rehearsed\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "second item")
+        out = r.tool("ship.py", "PF-1", "PF-2", "--version", "0.1.0", "--dry-run")   # each item passes each check
+        self.refused(out, "PF-2 is in work, not built")
+        self.assertIn("docs/prd/rollback/PF-2.md", out.stderr)
+        b["items"][1]["status"] = "built"
+        fl.write_json(bp, b)
+        r.write("docs/prd/rollback/PF-2.md", "rehearsed\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "second item built")
+        self.assertIn("PF-1, PF-2 can ship", self.ok(r.tool("ship.py", "PF-1", "PF-2", "--version", "0.1.0", "--dry-run")))
+        self.ok(r.tool("ship.py", "PF-1", "PF-2", "--version", "0.1.0"))
+        log = (r.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("## v0.1.0", log)
+        self.assertIn("PF-1: Test item", log)
+        self.assertIn("PF-2: Second item (#9)", log)
+        self.assertEqual([i["status"] for i in fl.read_json(bp)["items"]], ["shipped", "shipped"])
+        self.assertEqual(r.git("log", "-1", "--format=%s"), "Release v0.1.0: PF-1, PF-2")
+
 
 
 class TimingSummaryTest(unittest.TestCase):

@@ -84,7 +84,8 @@ Dependabot opens grouped pull requests and waits 7 days after a release before p
 1. `python tools/reconcile.py`: nothing differs, and it proposes the version (from the issue labels: `breaking`,
    `enhancement`, otherwise a patch). You choose the version.
 2. The item is `built`; the Cargo workspace version was bumped to the new version in a packet.
-3. `python tools/ship.py <ITEM> --version X.Y.Z --dry-run`, then without `--dry-run`. This is the authorization:
+3. `python tools/ship.py <ITEM> [<ITEM> ...] --version X.Y.Z --dry-run`, then without `--dry-run` (several items
+   go out as one release; each passes every check). This is the authorization:
    it writes `VERSION` and `CHANGELOG.md`, commits, tags `vX.Y.Z` and pushes.
 4. The `release` workflow checks the tag (matches `VERSION` and the Cargo version, is on `main`), builds it
    from scratch without a cache, runs the binary on arm64, attests the build and publishes the GitHub release
