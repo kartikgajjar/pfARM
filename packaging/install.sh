@@ -102,6 +102,11 @@ if [ "$ROOT_GIVEN" = yes ]; then
     [ -n "$ROOT" ] || die "--root needs an existing directory"
     ! all_slashes "$ROOT" || die "--root / is the real system: run without --root, as root"
     [ -d "$ROOT" ] || die "--root needs an existing directory"
+    # A relative ROOT gets ./ so that cd never reads it as an option or "-" ($OLDPWD).
+    case $ROOT in
+        /*) ;;
+        *) ROOT=./$ROOT ;;
+    esac
     # Symbolic links resolved: a link to / is the real system too.
     ROOT=$(cd -- "$ROOT" && pwd -P)
     ! all_slashes "$ROOT" || die "--root resolves to /, the real system: run without --root, as root"
@@ -145,19 +150,20 @@ put() {
 }
 
 # The system user and group pfarm: no login shell, no home. An existing one must be a
-# system account (system_account).
+# system account (system_account); both are checked before anything is created or written.
 if [ -z "$ROOT" ]; then
-    if ENTRY=$(getent group pfarm); then
-        system_account group "$ENTRY"
-    else
-        groupadd --system pfarm
+    GROUP_ENTRY=
+    USER_ENTRY=
+    if GROUP_ENTRY=$(getent group pfarm); then
+        system_account group "$GROUP_ENTRY"
     fi
-    if ENTRY=$(getent passwd pfarm); then
-        system_account user "$ENTRY"
-    else
+    if USER_ENTRY=$(getent passwd pfarm); then
+        system_account user "$USER_ENTRY"
+    fi
+    [ -n "$GROUP_ENTRY" ] || groupadd --system pfarm
+    [ -n "$USER_ENTRY" ] ||
         useradd --system --gid pfarm --no-create-home --home-dir /nonexistent \
             --shell /usr/sbin/nologin pfarm
-    fi
     # Pi-hole's lease file and query log, when Pi-hole is there.
     if getent group pihole >/dev/null; then
         usermod -a -G pihole pfarm
@@ -216,6 +222,8 @@ fi
 
 run systemctl daemon-reload
 run systemctl enable pfarm-helper.service pfarm.service
+# A unit stopped by its start limit (StartLimitBurst) starts again only after reset-failed.
+run systemctl reset-failed pfarm-helper.service pfarm.service || true
 run systemctl restart pfarm-helper.service
 if [ -s "$HASH" ]; then
     run systemctl restart pfarm.service

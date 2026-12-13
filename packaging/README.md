@@ -82,7 +82,9 @@ sudo sh uninstall.sh --purge    # also removes /etc/pfarm, /var/lib/pfarm and th
 
 Without `--purge` the config, the password hash, the certificate and the history stay, and so do the user and the
 group `pfarm` and its membership of the group `pihole`. Both scripts also remove a temporary `.pfarm-new` name an
-interrupted install left next to a binary or a unit.
+interrupted install left next to a binary or a unit. `--purge` deletes the user and the group `pfarm` only when
+they are system accounts as `install.sh` makes them (id 1 to 999, a `nologin` or `false` shell); any other account
+named `pfarm` is left alone, with a line saying so.
 
 ## Staging (`--root DIR`)
 
@@ -102,19 +104,23 @@ Both units: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTm
 `ProtectControlGroups`, `RestrictNamespaces`, `RestrictSUIDSGID`, `LockPersonality`, `MemoryDenyWriteExecute`,
 `RestrictRealtime`, `SystemCallArchitectures=native`, `MemoryMax`, `CPUWeight=20` (default 100), `Nice=10`,
 `Restart=on-failure`, `RestartSec=5s`, and in `[Unit]` `StartLimitIntervalSec=300`, `StartLimitBurst=10` (a unit
-that keeps failing stops being restarted after 10 starts in 5 minutes).
+that keeps failing stops being restarted after 10 starts in 5 minutes). After such a stop, run
+`sudo systemctl reset-failed pfarm.service` then `sudo systemctl start pfarm.service`; `install.sh` runs
+`reset-failed` on both units before it restarts them.
 
 - `pfarm.service`: `User=pfarm`, `Group=pfarm`, empty `CapabilityBoundingSet`, `RestrictAddressFamilies=AF_INET
   AF_INET6 AF_UNIX`, `StateDirectory=pfarm`, `StateDirectoryMode=0750`, `UMask=0027`, `MemoryMax=256M`,
   `Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin` (the Health page runs `df` and `systemctl` by name),
-  `Wants=` and `After=pfarm-helper.service`, `ConditionFileNotEmpty=/etc/pfarm/admin.hash`.
+  `Wants=` and `After=pfarm-helper.service` and `network-online.target` (a LAN listen address must be up before
+  the console binds it), `ConditionFileNotEmpty=/etc/pfarm/admin.hash`.
 - `pfarm-helper.service`: `User=root`, `Group=pfarm`, `CapabilityBoundingSet=CAP_NET_ADMIN`,
   `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `RuntimeDirectory=pfarm`, `RuntimeDirectoryMode=0750`,
   `MemoryMax=128M`.
 
 The helper has `CAP_NET_ADMIN` only, but it runs as uid 0, and uid 0 without other capabilities still owns every
 root-owned file: it can read root-owned files such as `/etc/shadow`. `ProtectSystem=strict` and
-`ProtectKernelTunables` keep it from writing anywhere but `/run/pfarm` and its private `/tmp`. This is a residual
+`ProtectKernelTunables` keep it from writing to the system's files. `CAP_NET_ADMIN` itself lets a compromised helper
+change the firewall, routes and interfaces over netlink. This is a residual
 risk (R030-S2); narrowing it (`InaccessiblePaths`, a non-root helper with an ambient `CAP_NET_ADMIN`) is left for a
 test on a device.
 

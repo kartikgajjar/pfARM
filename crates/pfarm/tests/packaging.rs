@@ -150,8 +150,16 @@ fn console_unit_carries_the_required_directives() {
     has_one(&d, "StateDirectoryMode", "0750", u);
     has_one(&d, "UMask", "0027", u);
     has_one(&d, "RestrictAddressFamilies", "AF_INET AF_INET6 AF_UNIX", u);
-    has_one(&d, "Wants", "pfarm-helper.service", u);
-    has_one(&d, "After", "pfarm-helper.service", u);
+    // The helper, and the network: a LAN listen address must be up before the console binds it
+    // (a failed bind counts against the start limit).
+    for key in ["Wants", "After"] {
+        assert_eq!(
+            values(&d, key),
+            ["pfarm-helper.service", "network-online.target"],
+            "{u}: {key}"
+        );
+        assert_eq!(section_of(&text, key), ["[Unit]", "[Unit]"], "{u}: {key}");
+    }
     has_one(&d, "ConditionFileNotEmpty", "/etc/pfarm/admin.hash", u);
     has_one(
         &d,
@@ -177,6 +185,20 @@ fn capture_appears_only_in_the_install_script_drop_in() {
         assert!(install.contains(word), "install.sh drop-in: {word}");
     }
     assert!(!read("uninstall.sh").contains("CAP_NET_RAW"));
+}
+
+#[test]
+fn install_resets_the_start_limit_before_it_restarts() {
+    let install = read("install.sh");
+    let reset = install
+        .find("run systemctl reset-failed pfarm-helper.service pfarm.service || true\n")
+        .expect("install.sh: reset-failed through run, failure tolerated");
+    let restart = install
+        .find("run systemctl restart ")
+        .expect("install.sh: restart");
+    assert!(reset < restart);
+    let readme = read("README.md");
+    assert!(readme.contains("systemctl reset-failed pfarm.service"));
 }
 
 /// Words at a command position of a shell line (first word, after `;`, `|`, `&&`, `||`, `$(`,
@@ -469,6 +491,54 @@ mod unix {
         assert!(o.contains("skip: systemctl restart pfarm-helper.service"));
         assert!(!o.contains("skip: systemctl restart pfarm.service"));
         assert!(o.contains("sudo -u pfarm /usr/local/bin/pfarm passwd"));
+        // reset-failed comes before the restart, so a unit stopped by its start limit restarts.
+        let reset = o
+            .find("skip: systemctl reset-failed pfarm-helper.service pfarm.service")
+            .expect("reset-failed");
+        assert!(
+            reset
+                < o.find("skip: systemctl restart pfarm-helper.service")
+                    .unwrap()
+        );
+    }
+
+    /// A relative --root is a folder under the working directory, also when it is named `-`
+    /// (which `cd` alone would read as $OLDPWD).
+    #[test]
+    fn relative_root_is_under_the_working_directory() {
+        let s = stage();
+        let work = s._dir.path();
+        let other = tempfile::tempdir().unwrap();
+        for name in ["-", "root"] {
+            if name == "-" {
+                std::fs::create_dir(work.join("-")).unwrap();
+            }
+            for script in ["install.sh", "uninstall.sh"] {
+                let mut args = vec!["--root", name];
+                if script == "install.sh" {
+                    args.extend(["--bin-dir", s.bin.to_str().unwrap()]);
+                }
+                let out = Command::new("sh")
+                    .arg(packaging(script))
+                    .args(&args)
+                    .current_dir(work)
+                    .env("OLDPWD", other.path())
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{script} --root {name}: {}",
+                    text(&out.stderr)
+                );
+                if script == "install.sh" {
+                    assert!(work.join(name).join("etc/pfarm/pfarm.toml").exists());
+                }
+            }
+            assert!(
+                std::fs::read_dir(other.path()).unwrap().next().is_none(),
+                "--root {name} wrote to $OLDPWD"
+            );
+        }
     }
 
     #[test]
@@ -751,7 +821,7 @@ mod unix {
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
     }
 
-    /// The text of shell function NAME in install.sh, from `NAME() {` to its closing `}`.
+    /// The text of shell function NAME in a script, from `NAME() {` to its closing `}`.
     fn shell_function(script: &str, name: &str) -> String {
         let start = format!("{name}() {{");
         let mut out = String::new();
@@ -768,15 +838,86 @@ mod unix {
                 }
             }
         }
-        panic!("install.sh: no function {name}");
+        panic!("no shell function {name}");
+    }
+
+    /// getent lines of a system account as install.sh makes it, and of other accounts.
+    const SYSTEM_ACCOUNTS: &[(&str, &str)] = &[
+        ("group", "pfarm:x:998:"),
+        ("user", "pfarm:x:998:998::/nonexistent:/usr/sbin/nologin"),
+        ("user", "pfarm:x:120:998::/nonexistent:/bin/false"),
+    ];
+    const OTHER_ACCOUNTS: &[(&str, &str)] = &[
+        ("group", "pfarm:x:1001:"),
+        ("group", "pfarm:x:0:"),
+        ("group", "pfarm:x::"),
+        ("user", "pfarm:x:1000:1000:A person:/home/pfarm:/bin/sh"),
+        ("user", "pfarm:x:1000:998::/nonexistent:/usr/sbin/nologin"),
+        ("user", "pfarm:x:0:0::/root:/usr/sbin/nologin"),
+        ("user", "pfarm:x:998:998::/nonexistent:/bin/bash"),
+        ("user", "pfarm:x:998:998::/nonexistent:"),
+        ("user", "pfarm:x:-1:998::/nonexistent:/usr/sbin/nologin"),
+    ];
+
+    #[test]
+    fn purge_deletes_the_pfarm_account_only_when_it_is_a_system_account() {
+        let script = read("uninstall.sh");
+        // userdel and groupdel run only inside the check (run as root only).
+        let user = script
+            .find("if is_system_account user \"$ENTRY\"; then\n                userdel pfarm")
+            .expect("userdel guarded");
+        let group = script
+            .find("if is_system_account group \"$ENTRY\"; then\n                groupdel pfarm")
+            .expect("groupdel guarded");
+        assert_eq!(script.matches("userdel").count(), 1);
+        assert_eq!(script.matches("groupdel").count(), 1);
+        assert!(user < group);
+        assert!(script.contains("left alone: user pfarm"));
+        assert!(script.contains("left alone: group pfarm"));
+        let func = shell_function(&script, "is_system_account");
+        let check = |kind: &str, entry: &str| {
+            Command::new("sh")
+                .arg("-c")
+                .arg(format!("{func}is_system_account \"$1\" \"$2\""))
+                .arg("sh")
+                .arg(kind)
+                .arg(entry)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        for (kind, entry) in SYSTEM_ACCOUNTS {
+            assert!(check(kind, entry), "{entry} not deleted");
+        }
+        for (kind, entry) in OTHER_ACCOUNTS {
+            assert!(!check(kind, entry), "{entry} would be deleted");
+        }
     }
 
     #[test]
     fn an_existing_pfarm_account_is_kept_only_when_it_is_a_system_account() {
         let script = read("install.sh");
-        // The script calls the check on an existing group and user (run as root only).
-        assert!(script.contains("system_account group \"$ENTRY\""));
-        assert!(script.contains("system_account user \"$ENTRY\""));
+        // The script checks an existing group and user (run as root only), both before it
+        // creates an account or writes a file.
+        let checks = [
+            "system_account group \"$GROUP_ENTRY\"",
+            "system_account user \"$USER_ENTRY\"",
+        ];
+        let changes = [
+            "groupadd",
+            "useradd",
+            "usermod",
+            "mkdir -p \"$ROOT",
+            "put \"$BIN_DIR",
+        ];
+        for c in checks {
+            let at = script.find(c).unwrap_or_else(|| panic!("install.sh: {c}"));
+            for change in changes {
+                let first = script.find(change).unwrap_or_else(|| panic!("{change}"));
+                assert!(at < first, "install.sh: {c} after {change}");
+            }
+        }
         let funcs = format!(
             "{}{}",
             shell_function(&script, "die"),
@@ -792,26 +933,12 @@ mod unix {
                 .output()
                 .unwrap()
         };
-        for (kind, entry) in [
-            ("group", "pfarm:x:998:"),
-            ("user", "pfarm:x:998:998::/nonexistent:/usr/sbin/nologin"),
-            ("user", "pfarm:x:120:998::/nonexistent:/bin/false"),
-        ] {
+        for (kind, entry) in SYSTEM_ACCOUNTS {
             let out = check(kind, entry);
             assert!(out.status.success(), "{entry}: {}", text(&out.stderr));
             assert_eq!(text(&out.stdout), format!("kept existing {kind} pfarm\n"));
         }
-        for (kind, entry) in [
-            ("group", "pfarm:x:1001:"),
-            ("group", "pfarm:x:0:"),
-            ("group", "pfarm:x::"),
-            ("user", "pfarm:x:1000:1000:A person:/home/pfarm:/bin/sh"),
-            ("user", "pfarm:x:1000:998::/nonexistent:/usr/sbin/nologin"),
-            ("user", "pfarm:x:0:0::/root:/usr/sbin/nologin"),
-            ("user", "pfarm:x:998:998::/nonexistent:/bin/bash"),
-            ("user", "pfarm:x:998:998::/nonexistent:"),
-            ("user", "pfarm:x:-1:998::/nonexistent:/usr/sbin/nologin"),
-        ] {
+        for (kind, entry) in OTHER_ACCOUNTS {
             let out = check(kind, entry);
             assert!(!out.status.success(), "{entry} accepted");
             assert!(text(&out.stderr).contains("pfarm exists"), "{entry}");
@@ -834,11 +961,11 @@ mod unix {
     #[test]
     fn systemd_analyze_verify_passes_when_present() {
         let Ok(v) = Command::new("systemd-analyze").arg("--version").output() else {
-            eprintln!("skipped: systemd-analyze is not on PATH");
+            eprintln!("systemd-analyze verify: skipped (systemd-analyze is not on PATH)");
             return;
         };
         if !v.status.success() {
-            eprintln!("skipped: systemd-analyze does not run here");
+            eprintln!("systemd-analyze verify: skipped (systemd-analyze does not run here)");
             return;
         }
         // verify needs the ExecStart programs to exist: point them at a stand-in in a
@@ -887,5 +1014,6 @@ mod unix {
         ] {
             assert!(!msg.contains(bad), "systemd-analyze verify: {msg}");
         }
+        eprintln!("systemd-analyze verify: ran on both units and the capture drop-in, passed");
     }
 }

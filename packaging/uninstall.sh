@@ -34,6 +34,27 @@ all_slashes() {
     return 0
 }
 
+# is_system_account KIND ENTRY: true when the getent line ENTRY of user or group pfarm is a
+# system account (id 1 to 999 and, for the user, a nologin or false shell), as install.sh
+# creates it. Anything else may be a person's account and is never deleted.
+is_system_account() {
+    ACC_ID=$(printf '%s\n' "$2" | cut -d: -f3)
+    case $ACC_ID in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    if [ "$ACC_ID" -lt 1 ] || [ "$ACC_ID" -ge 1000 ]; then
+        return 1
+    fi
+    if [ "$1" = user ]; then
+        ACC_SHELL=$(printf '%s\n' "$2" | cut -d: -f7)
+        case $ACC_SHELL in
+            */nologin | */false) ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
 PURGE=no
 ROOT=
 ROOT_GIVEN=no
@@ -57,6 +78,11 @@ if [ "$ROOT_GIVEN" = yes ]; then
     [ -n "$ROOT" ] || die "--root needs an existing directory"
     ! all_slashes "$ROOT" || die "--root / is the real system: run without --root, as root"
     [ -d "$ROOT" ] || die "--root needs an existing directory"
+    # A relative ROOT gets ./ so that cd never reads it as an option or "-" ($OLDPWD).
+    case $ROOT in
+        /*) ;;
+        *) ROOT=./$ROOT ;;
+    esac
     # Symbolic links resolved: a link to / is the real system too.
     ROOT=$(cd -- "$ROOT" && pwd -P)
     ! all_slashes "$ROOT" || die "--root resolves to /, the real system: run without --root, as root"
@@ -89,8 +115,20 @@ run systemctl daemon-reload
 if [ "$PURGE" = yes ]; then
     rm -rf -- "$ROOT/etc/pfarm" "$ROOT/var/lib/pfarm"
     if [ -z "$ROOT" ]; then
-        if getent passwd pfarm >/dev/null; then userdel pfarm; fi
-        if getent group pfarm >/dev/null; then groupdel pfarm; fi
+        if ENTRY=$(getent passwd pfarm); then
+            if is_system_account user "$ENTRY"; then
+                userdel pfarm
+            else
+                printf 'left alone: user pfarm is not a system account with a nologin or false shell\n'
+            fi
+        fi
+        if ENTRY=$(getent group pfarm); then
+            if is_system_account group "$ENTRY"; then
+                groupdel pfarm
+            else
+                printf 'left alone: group pfarm is not a system group\n'
+            fi
+        fi
     else
         printf 'skip: remove user pfarm and group pfarm\n'
     fi

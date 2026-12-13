@@ -7,6 +7,9 @@ Description=pfArm read-only router console
 # The pages degrade without the helper; the console still starts.
 Wants=pfarm-helper.service
 After=pfarm-helper.service
+# A listen address on the LAN must exist before the console binds it.
+Wants=network-online.target
+After=network-online.target
 # The console does not start until `pfarm passwd` has filled the hash file.
 ConditionFileNotEmpty=/etc/pfarm/admin.hash
 # A console that keeps failing stops being restarted: at most 10 starts in 5 minutes.
