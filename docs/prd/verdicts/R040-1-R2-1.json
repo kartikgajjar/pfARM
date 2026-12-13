@@ -1,0 +1,66 @@
+{
+  "item": "R040-1",
+  "row": "R2",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "ab9bb70b0dd0058aaa279c94aface451bdcbc26135e2c836b50d9f23746dd83a",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/daily.rs": "d273fb1b1bed8155d2f6ef993c38b2b0afea3dcb",
+    "crates/pfarm/src/history.rs": "c9709b70c1f7f2a210760b88343e759a3426260a",
+    "crates/pfarm/src/main.rs": "04e3876b6cb42c3d7c0b5a9adb85992ba6040761",
+    "crates/pfarm/src/traffic.rs": "3e50e7d9e29f77f05c4dc4d6dd0842827f8a9876",
+    "crates/pfarm/src/trends.rs": "65f46cbf4dde7a8b38c609dc36f3f66e14c7a438",
+    "crates/pfarm/static/style.css": "b320f7cd5f8706d9e6ae41af0a1e0a45d80a51d2",
+    "crates/pfarm/templates/trends.html": "b509e6e938e8453e972d53a37fd9a3b4f76f1708"
+  },
+  "head": "027157e5e6087f4524dc1a9ee6433328f2e793a7",
+  "checked": [
+    {
+      "bar": "/trends shows last 30 days as daily totals: WAN chart and top-5 devices, read from <state_dir>/history/YYYY-MM-DD.jsonl; current day completed or marked partial, page says which",
+      "result": "met",
+      "evidence": "trends.rs month() builds the WAN day_chart and the top TOP_DEVICES (=5, trends.rs:21) device charts from Daily. Today's bars get the 'partial' class and the intro says 'The bar for today, ... is partial and drawn lighter'. Test trends::tests::thirty_days_draw_daily_bars_from_the_history_files checks the six SVGs, that the 7th device is left out, the partial rects and the intro text. reads_what_hour_record_writes does a round trip through Stats::hour_record."
+    },
+    {
+      "bar": "Reader treats files as untrusted: exact names, last 31 days, size cap, bad lines skipped, saturation, skip counts shown; tests for truncated line, huge number, wrong type, oversized file, symlink/directory",
+      "result": "met",
+      "evidence": "daily.rs read() builds only the 30 date names and never lists the directory. open() uses symlink_metadata, is_file, MAX_FILE_BYTES, a dev/inode recheck and take(cap+1). parse_day parses into typed structs with MAX_LINES and MAX_LINE_DEVICES caps, and add() saturates. Tests: a_truncated_last_line_is_skipped, huge_numbers_are_skipped_or_saturate, wrong_types_and_missing_fields_are_skipped, an_oversized_file_is_skipped_unread, a_directory_in_place_of_a_file_is_skipped, a_symbolic_link_in_place_of_a_file_is_not_followed (cfg unix; ran under linux_proof, 181 passed), deep_nesting_does_not_overflow_the_stack. The page note is tested in skipped_files_and_lines_are_counted_on_the_page."
+    },
+    {
+      "bar": "Files read at most once per hour, cache bounded to 31 days and the device cap; test for second request same hour; read via spawn_blocking",
+      "result": "met",
+      "evidence": "daily.rs Cache::get stores one Daily keyed by now/HOUR. Tests the_cache_reads_once_an_hour (daily.rs) and the_files_are_read_once_an_hour (trends.rs) check reads()==1 within the hour, also after the directory is removed. Bounds: per-day device cap MAX_DEVICES (history.rs:20) in add_line, DAYS<=MAX_CACHED_DAYS const assert, tested by bounds_hold_with_many_days_devices_and_long_names and devices_beyond_the_line_cap_are_dropped through within_bounds(). web.rs:328 runs traffic.trends in spawn_blocking. traffic.rs trends_at reads the files before it takes the core lock."
+    },
+    {
+      "bar": "30-day charts follow R1 rules: inline SVG, no script/style/external ref, title, scale, text totals, escaped names; no history file -> section says so",
+      "result": "met",
+      "evidence": "templates/trends.html macro days: <svg> with <title>, rects with class only, a scale note and a summary. assert_plain_svg_page (trends.rs:474) is called in the new tests. The escaped name '&#60;b&#62;...' is asserted in thirty_days_draw_daily_bars_from_the_history_files. with_no_history_file_the_section_says_so checks 'No history file yet' and no <svg>."
+    },
+    {
+      "bar": "python tools/dev.py check passes; no new crate in Cargo.lock",
+      "result": "met",
+      "evidence": "Proof: fmt exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof 181 passed / 0 failed. Cargo.lock is not in the changed files. tempfile and serde_json were already used."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/trends.html",
+      "text": "The folded-device note hardcodes '64' rather than using history::MAX_DEVICES. The test one_device_view_has_its_30_day_chart_and_says_when_it_is_folded formats the expected text with MAX_DEVICES, so drift would fail a test. Passing the constant to the template would be cleaner."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "The daily cache mutex is held while the files are read, so concurrent /trends requests wait on the first read once per hour. That is bounded (at most 30 files of 2 MiB), and the core/sampler lock is not held, so this is acceptable."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/daily.rs",
+      "text": "same_file() always returns true when not on Unix. The product targets Linux, so this only weakens the TOCTOU recheck in Windows dev builds."
+    }
+  ],
+  "evidence": ".factory/evidence/R040-1-R2-1",
+  "time": "2026-12-12T23:06:25-08:00"
+}

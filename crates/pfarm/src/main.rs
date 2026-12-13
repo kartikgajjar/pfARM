@@ -4,6 +4,7 @@ mod apps;
 mod config;
 mod conntrack;
 mod cred;
+mod daily;
 mod devices;
 mod dnslog;
 mod handshakes;
