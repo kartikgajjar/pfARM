@@ -1,0 +1,50 @@
+# pfArm console: the read-only web console, user and group pfarm, no capability.
+# Installed by packaging/install.sh as /etc/systemd/system/pfarm.service.
+# pfArm comes with ABSOLUTELY NO WARRANTY.
+
+[Unit]
+Description=pfArm read-only router console
+# The pages degrade without the helper; the console still starts.
+Wants=pfarm-helper.service
+After=pfarm-helper.service
+# The console does not start until `pfarm passwd` has filled the hash file.
+ConditionFileNotEmpty=/etc/pfarm/admin.hash
+
+[Service]
+Type=simple
+User=pfarm
+Group=pfarm
+ExecStart=/usr/local/bin/pfarm serve --config /etc/pfarm/pfarm.toml
+Restart=on-failure
+RestartSec=5s
+
+# /var/lib/pfarm: pfarm:pfarm 0750 (certificate, key, history). UMask keeps new files from
+# other local users.
+StateDirectory=pfarm
+StateDirectoryMode=0750
+UMask=0027
+
+# No capability. AF_UNIX for the helper socket and `systemctl is-active` (Health page).
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+# The console must not starve routing.
+MemoryMax=256M
+CPUWeight=20
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

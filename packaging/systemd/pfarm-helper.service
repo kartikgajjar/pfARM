@@ -1,0 +1,50 @@
+# pfArm helper: the small privileged process that answers the console's three fixed requests
+# (nft ruleset, conntrack table, captured handshakes) on /run/pfarm/helper.sock.
+# Installed by packaging/install.sh as /etc/systemd/system/pfarm-helper.service.
+# pfArm comes with ABSOLUTELY NO WARRANTY.
+#
+# Capture (off by default) is switched on by a drop-in that install.sh --capture-if writes:
+# /etc/systemd/system/pfarm-helper.service.d/capture.conf. Without it the helper has no
+# packet-socket access.
+
+[Unit]
+Description=pfArm helper (read-only firewall and connection tables for the console)
+
+[Service]
+Type=simple
+User=root
+# The runtime directory and the socket get the group pfarm without a chown.
+Group=pfarm
+ExecStart=/usr/local/bin/pfarm-helper /run/pfarm/helper.sock
+Restart=on-failure
+RestartSec=5s
+
+# /run/pfarm: root:pfarm 0750. pfarm can reach the socket but cannot create, replace or
+# remove it.
+RuntimeDirectory=pfarm
+RuntimeDirectoryMode=0750
+
+# nft and conntrack read the kernel tables over netlink: CAP_NET_ADMIN and AF_NETLINK.
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+# The helper must not starve routing.
+MemoryMax=128M
+CPUWeight=20
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
