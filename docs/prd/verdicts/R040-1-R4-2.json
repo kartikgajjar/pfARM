@@ -1,0 +1,88 @@
+{
+  "item": "R040-1",
+  "row": "R4",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "2ea699877e53f2496e457ad06c9f6e73ad57a281d0113ad6e1a628f56b8b05d6",
+  "support_fingerprint": "53fd1e979e5c57bbcd8ed4f7a03f4ae894029aee450021d0010f655a8c943beb",
+  "product_files": {
+    "Cargo.lock": "23cbd08a7af4fea95702040dd00e5cf8d3ce5027",
+    "crates/pfarm/Cargo.toml": "d7ed6a6449b9cb51900e40fd44b0a81d7152573d",
+    "crates/pfarm/src/config.rs": "cd6c1f36c09d22238d440ba6926ddd58f1976245",
+    "crates/pfarm/src/cred.rs": "45dca33a09b7b422947c7e938686fe804c45cecf",
+    "crates/pfarm/src/main.rs": "7871343ebc3847c5576f2d2b6fbba6fa1be601e7",
+    "crates/pfarm/src/server.rs": "be2d6903266fbc7cada8e29421836413218e5771",
+    "crates/pfarm/src/web.rs": "0f31c85a471b67a7d43b331bdfdcca909950e2d2",
+    "crates/pfarm/templates/base.html": "1dd6b57b4dd73191d27246749fbb39e6a15058c5",
+    "crates/pfarm/templates/settings.html": "d9c19b3a479cb16aa55b4ea586d506f3c618a99a",
+    "crates/pfarm/tests/packaging.rs": "f492e0dc674ed7127ed7d84773aef5d69af05339",
+    "packaging/install.sh": "f862a557f385a265da7de490be27f84e7872804b",
+    "packaging/pfarm.toml": "8de69ea203d68799c74fc32bf5a067dc8f2a0082",
+    "packaging/systemd/pfarm.service": "93f83813563d2eb84f1877133d927c477a9f6b81",
+    "packaging/uninstall.sh": "77c1b8204515f0e9e9d23812368136ea2cacb701"
+  },
+  "head": "09393b2f0b8248b441a6edcacf95b83092e1dfff",
+  "checked": [
+    {
+      "bar": "Settings page at /settings behind the login, linked in every page's nav, three-field form; POST /settings/password needs session and CSRF token",
+      "result": "met",
+      "evidence": "web.rs router routes /settings (get) and /settings/password (post); settings_password calls s.check_post(&headers, token) first; base.html adds <a href=\"/settings\">; settings.html has current/new/again type=password with autocomplete. Tests settings_page_has_the_password_form, password_change_needs_the_session_and_the_token (no session 303 /login; wrong/empty/other token 403; cross-site 403; nothing changed), pages_need_a_session (nav loop includes /settings); linux_proof 212 passed"
+    },
+    {
+      "bar": "Current password via the same limiter and Argon2 gate; wrong -> 401 + message, counts; over limit -> 429, no check; new password via cred::check_new; no password in log, error page or URL",
+      "result": "met",
+      "evidence": "settings_password: cred::check_new, then s.limiter().reserve(ip) as in login_submit, then check_gate.acquire and spawn_blocking(change_password); WrongCurrent keeps the reserved failure, Done/Failed/ended-session release it. Log lines are fixed consts (LOG_CHANGED/LOG_FAILED/LOG_RELOADED) plus the write error (path + io error). Tests wrong_current_password_counts_as_a_failed_login (5x401 then 429, shared both ways with login), new_password_follows_the_rules_of_pfarm_passwd, no_password_appears_in_a_response (headers and bodies of 401/400/429/200)"
+    },
+    {
+      "bar": "On success: hash via temp file in same dir (0600, written, synced, renamed), in force at once, other sessions end, changing session stays valid, one secret-free log line; tests for each",
+      "result": "met",
+      "evidence": "cred.rs replace_hash_file: remove leftover, create_new mode 0600, write, sync_all, rename, dir sync on unix. web.rs Done branch: under the sessions lock sets hash, end_all, re-creates the changing session under a new id and CSRF token, and sends a new __Host- cookie (session rotation after the security review). Then eprintln!(LOG_CHANGED). Tests changed_password_is_in_force_at_once_and_ends_other_sessions (old 401, new 303, other sessions gone, renewed session valid, mode 0600, only admin.hash in dir), replace_writes_through_a_temporary_file_and_a_rename (new inode), replace_does_not_follow_a_leftover_link, login_racing_a_change_gets_no_lasting_session, change_from_a_session_ended_while_waiting_does_nothing"
+    },
+    {
+      "bar": "Write failure: password in force unchanged, no session ends, page says the change failed; test with an unwritable path",
+      "result": "met",
+      "evidence": "Change::Failed returns 500 with MSG_FAILED and touches neither the hash nor the sessions. Test failed_write_changes_nothing uses a path whose parent is a regular file, plus the no-hash-file case: new password 401, old 303, both sessions still valid, page shows MSG_FAILED; cred test failed_replace_leaves_the_old_file"
+    },
+    {
+      "bar": "Default hash file /var/lib/pfarm/admin.hash agrees everywhere; install.sh creates/moves once and prints; second run no change; uninstall keeps/purges; passwd by root keeps owner; packaging tests cover move, second run, old-path config",
+      "result": "met",
+      "evidence": "config.rs DEFAULT_HASH_FILE, packaging/pfarm.toml, pfarm.service ConditionFileNotEmpty, install.sh HASH= and packaging/README.md all name /var/lib/pfarm/admin.hash (test hash_file_path_agrees_everywhere); the root README does not name the file. install.sh stages in the root-only /var/lib/pfarm-install, then own + mv -fT, and prints moved:/kept:/note: lines. Tests old_hash_file_is_moved_once (new file absent and new file empty, plus second run), config_naming_the_old_path_keeps_it, only_an_exact_setting_of_the_old_path_counts, a_set_new_hash_file_is_never_overwritten_by_the_old_one, a_link_at_the_new_hash_path_is_refused, uninstall_keeps_data_and_purge_removes_it (packaging.rs:962, var/lib/pfarm/admin.hash kept without --purge). write_hash_file writes in place: passwd_writes_in_place_and_refuses_a_link checks the same dev/ino/uid/gid"
+    },
+    {
+      "bar": "python tools/dev.py check passes; no new crate in Cargo.lock",
+      "result": "met",
+      "evidence": "Proof: fmt exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof 4 binaries 0 failed (212 passed). The Cargo.lock diff only adds \"libc\" to pfarm's dependency list. The libc package was already locked (Cargo.lock:533, used by pfarm-helper); no new [[package]] entry"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "The Bar says the changing session 'stays valid'. The code instead ends it and moves it to a new id, cookie and CSRF token (session rotation from the security review). The user stays logged in and the tests check the renewed session, so the intent is met; the Bar or design record should be worded to match."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/web.rs",
+      "text": "Scope grew in the security-review round: the cookie is renamed to __Host-pfarm_session (existing sessions end on upgrade), pfarm passwd gains --config, and logins and changes reload a hash file that pfarm passwd rewrote (refresh_hash ends every session). All of it is tested and tied to security findings R040-S1..S6. Those findings are not in any tracked file I could find, so record them, for example in docs/security/reviews."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/install.sh",
+      "text": "When the config still sets hash_file to /etc/pfarm/admin.hash, install.sh does not move the file and leaves pfarm.service stopped with a note. The brief said such a config 'keeps working for login'. Under systemd that cannot happen anyway, because ConditionFileNotEmpty now checks the new path, so leaving the console stopped is consistent. It differs from the brief's wording, though; the lead should confirm."
+    },
+    {
+      "severity": "note",
+      "file": "packaging/systemd/pfarm.service",
+      "text": "Changed privileged lines for the security reviewer: in pfarm.service only ConditionFileNotEmpty (and its comment) changed. No sandbox or capability directive changed in either unit (helper_cannot_read_the_hash_file). install.sh ownership: the hash file is pfarm:pfarm 0600 in /var/lib/pfarm. The new staging directory /var/lib/pfarm-install is root 0700 and is removed by install.sh and uninstall.sh."
+    },
+    {
+      "severity": "note",
+      "file": "docs/design/R030-1.md",
+      "text": "The design and rollback records R030-1 and PF-1 still name /etc/pfarm/admin.hash. They are history, not READMEs, so the Bar is unaffected, but a reader may be misled."
+    }
+  ],
+  "evidence": ".factory/evidence/R040-1-R4-2",
+  "time": "2026-12-13T00:46:54-08:00"
+}
