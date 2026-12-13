@@ -156,3 +156,9 @@
 {"time": "2026-12-13T10:48:54-08:00", "item": "R050-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-13T10:49:22-08:00", "item": "R050-1", "kind": "integrate-start", "pid": 95400, "note": "working level A0"}
 {"time": "2026-12-13T10:49:24-08:00", "item": "R050-1", "kind": "merged", "row": "R1"}
+{"time": "2026-12-13T11:35:26-08:00", "item": "R051-1", "kind": "item-added", "note": "Product name: write it pfARM (#9)"}
+{"time": "2026-12-13T11:35:49-08:00", "item": "R051-1", "kind": "row-added", "row": "R1", "note": "The name in crates and packaging; version 0.5.2"}
+{"time": "2026-12-13T11:37:33-08:00", "item": "R051-1", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-13T11:41:27-08:00", "item": "R051-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-13T11:42:27-08:00", "item": "R051-1", "kind": "integrate-start", "pid": 101164, "note": "working level A0"}
+{"time": "2026-12-13T11:43:32-08:00", "item": "R051-1", "kind": "merged", "row": "R1"}
