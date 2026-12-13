@@ -1,0 +1,48 @@
+{
+  "item": "R030-1",
+  "row": "R2",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "13a57e42172218f35857c6372596624e2336673a4da49d7bb3e3d7437b60220e",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "f9c3d8c2a822acc84bbac97d2b6425f192e897b8",
+    "Cargo.toml": "13cf8273d88068a2ae6552ec53f1f003d322b07f"
+  },
+  "head": "05c4aba7332e670d421e8be49765a6f1805cb448",
+  "checked": [
+    {
+      "bar": "The workspace version in Cargo.toml is 0.4.0 and Cargo.lock names 0.4.0 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper); no dependency version changes in Cargo.lock.",
+      "result": "met",
+      "evidence": "Cargo.toml:6 version = \"0.4.0\"; Cargo.lock:666 (pfarm), :690 (pfarm-classify), :699 (pfarm-helper) all version = \"0.4.0\". The packet diff of Cargo.lock has exactly three hunks, each only the workspace crate's version line; no dependency entry or checksum changed."
+    },
+    {
+      "bar": "No other file changes: the diff of the packet is Cargo.toml and Cargo.lock only.",
+      "result": "met",
+      "evidence": "Changed product files: Cargo.lock, Cargo.toml; changed support files: none. The diff has only those two files, one line in Cargo.toml and three in Cargo.lock."
+    },
+    {
+      "bar": "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all), including the existing test that the footer and --version carry the crate version.",
+      "result": "met",
+      "evidence": "Proof: fmt exit 0, clippy -D warnings exit 0 (compiled as v0.4.0), cargo test --all exit 0, linux_proof exit 0 (150 passed, 4 Linux binaries, 0 failed). The version test is crates/pfarm/src/version.rs:19 text_has_version_commit_and_date; it checks TEXT against env!(\"CARGO_PKG_VERSION\"), so the 0.4.0 build covers it."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "The shell commands to re-run git diff --stat and git status in the worktree were not approved in this session. The two-file scope rests on the launcher's diff and changed-files list, plus a Grep of the worktree, which agrees with them."
+    },
+    {
+      "severity": "note",
+      "text": "The Windows cargo test excerpt shows only the pfarm-helper results (26 passed). The pfarm crate's results are in the linux_proof output (150 passed), and both commands exited 0."
+    },
+    {
+      "severity": "note",
+      "text": "Security and privacy: a version-only change. No routes, nft or shell calls, secrets or home-network values were added, and no live router was touched."
+    }
+  ],
+  "evidence": ".factory/evidence/R030-1-R2-1",
+  "time": "2026-12-12T21:33:45-08:00"
+}
