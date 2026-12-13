@@ -947,7 +947,7 @@
     {
       "id": "R050-1",
       "title": "Console: login from a browser is refused in v0.5.0 (#8)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-13",
       "rows": [
         {
@@ -963,7 +963,26 @@
             "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
           ],
           "human_look": false,
-          "brief": "docs/briefs/R050-1-R1.md"
+          "brief": "docs/briefs/R050-1-R1.md",
+          "timing": {
+            "wall_s": 269,
+            "first": "2026-12-13T10:44:55-08:00",
+            "last": "2026-12-13T10:49:24-08:00",
+            "steps": {
+              "status.ready": 0.2,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 0.7,
+              "verify.proof": 85.3,
+              "verify.verifier_call": 23.6,
+              "dispatch.verify": 109.8,
+              "integrate.gate": 0.8
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done"
+            ]
+          }
         }
       ]
     }
