@@ -185,6 +185,8 @@ class TestGuard(Base):
         self.assertEqual(b("python tools/dispatch.py integrate PF-1"), "none")
         self.assertEqual(b("python tools/dispatch.py look PF-1 R1 --note ok"), "ask")
         self.assertEqual(b("python tools/ship.py PF-1 --version 0.1.0"), "ask")
+        self.assertEqual(b("python tools/ship.py PF-1 --version 0.1.0 --dry-run"), "ask")
+        self.assertEqual(b("python tools/release_check.py PF-1 --version 0.1.0"), "none")
         self.assertEqual(b("python tools/status.py show"), "none")
 
     def test_packet_worktree_rules(self):
@@ -536,6 +538,7 @@ class TestGenProfileShip(Base):
         r = self.r
         self.start_row()
         self.refused(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"), "not built")
+        self.refused(r.tool("release_check.py", "PF-1", "--version", "0.1.0"), "not built")
         self.ok(r.tool("dispatch.py", "verify", "PF-1", "R1", env=r.verifier_env("PASS")))
         self.ok(r.tool("dispatch.py", "integrate", "PF-1"))
         self.ok(r.tool("status.py", "item-status", "PF-1", "built"))
@@ -549,7 +552,15 @@ class TestGenProfileShip(Base):
         r.git("add", "-A")
         r.git("commit", "-q", "-m", "docs")
         self.ok(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"))
+        head = r.git("rev-parse", "HEAD")
+        out = r.tool("release_check.py", "PF-1", "--version", "0.1.0")  # the same answer, and nothing written
+        self.ok(out)
+        self.assertIn("can ship as v0.1.0", out.stdout)
+        self.assertEqual(r.git("rev-parse", "HEAD"), head)
+        self.assertEqual(r.git("status", "--porcelain").strip(), "")
+        self.assertEqual(r.git("tag", "-l").strip(), "")
         self.ok(r.tool("ship.py", "PF-1", "--version", "0.1.0"))
+        self.refused(r.tool("release_check.py", "PF-1", "--version", "0.1.0"), "exists")
         self.assertEqual((r.root / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
         self.refused(r.tool("ship.py", "PF-1", "--version", "0.1.0", "--dry-run"), "exists")
 

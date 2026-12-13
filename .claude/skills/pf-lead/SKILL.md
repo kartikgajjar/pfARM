@@ -32,7 +32,7 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    waiting on a permission prompt (R040-2: two authors sat 2 h and 1 h on a line that contained `wsl`): stop
    it and start it again with the cause named. Start prints `release gate (warning...)` lines for what ship will need (security
    review, threat-model entry, rollback note, cargo audit and cargo deny). On an item's first row, turn each warning
-   into a row or a lead task now, and run `ship.py <item> --version X.Y.Z --dry-run` once; do not leave them
+   into a row or a lead task now, and run `python tools/release_check.py <item> --version X.Y.Z` once (the ship checks, read-only, no prompt; U50); do not leave them
    for ship time (PF-2 found them at ship and lost about 25 min).
 6. **Verify.** When pf-dev has committed: `python tools/dispatch.py verify <item> <row>`. On FAIL, read the cause,
    fix the brief or the bar (lead-side causes) or send pf-dev back, then verify again.
@@ -60,8 +60,8 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    `ship.py` refuses without a passing record. Tests that set `Origin` or `Sec-Fetch-*` by hand do not replace it
    (v0.5.0 shipped a login every browser was refused, #8). A new form gets a step in `browser_check.py`.
    **Release path, what waits (measured on v0.5.2: 44 min, 23 of them two permission prompts).** The ship script
-   asks the user, its dry run too: tell the user before either, and run the dry run once, early, while they are
-   there. After a push wait for `ci` and `factory-gate` only (the required checks, about 3 min); CodeQL is not
+   asks the user, its dry run too: tell the user before the ship, and check beforehand with
+   `python tools/release_check.py <item> --version X.Y.Z` (the same checks, read-only, no prompt; U50). After a push wait for `ci` and `factory-gate` only (the required checks, about 3 min); CodeQL is not
    required and ends about a minute later. Start the security review when the author has committed, beside
    `dispatch.py verify`, not after it. Factory self-tests on this machine: `python tools/selftest.py` (35 s, one
    process per class) instead of the plain run (90 to 105 s); CI keeps the plain run (18 s on Linux).

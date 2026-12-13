@@ -69,6 +69,7 @@ its own pull request.
 | `python tools/dev.py check` / `all` | fmt, clippy, tests (what `ci` runs); `all` adds the factory self-tests |
 | `python tools/reconcile.py` | issues against backlog, leftover branches, proposed version (read-only) |
 | `python tools/gate.py --report` | the gate on the current branch |
+| `python tools/release_check.py <item> --version X.Y.Z` | the ship checks, read-only, no prompt (U50); the ship is `tools/ship.py` and asks |
 | `python tools/repo_settings.py` | live GitHub settings against the ones in code (read-only) |
 | `python tools/gen.py` / `--check` | regenerate agents, skills, guard copy; drift check |
 | `python tools/selftest.py` | factory self-tests, classes side by side (35 s here; plain run: `python -m unittest discover -s tools/tests`) |
