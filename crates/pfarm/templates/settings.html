@@ -15,4 +15,16 @@
 <button type="submit">Change password</button>
 </form>
 </section>
+
+<section>
+<h2>Reset all data</h2>
+{% if let Some(msg) = reset_done %}<p>{{ msg }}</p>{% endif %}
+{% if let Some(msg) = reset_error %}<p class="error">{{ msg }}</p>{% endif %}
+<p>Deleted: the history files (one per day, the last 30 days), the traffic statistics in memory (links, devices, apps, categories, protocols, domains) and the device and site names the console has learned. The Traffic and Trends pages start collecting again.</p>
+<p>Kept: the certificate and its key, the config, the password, this session, and the files of the DHCP server and Pi-hole, which the console only reads.</p>
+<form method="post" action="/settings/reset"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+<button type="submit">Reset all data</button>
+</form>
+</section>
 {% endblock %}

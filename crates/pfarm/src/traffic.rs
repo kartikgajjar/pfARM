@@ -178,6 +178,8 @@ pub type Lookups = Vec<(IpAddr, Option<String>)>;
 /// Work left after the first half of a sample: counted flows and addresses to look up.
 pub struct Pending {
     now: u64,
+    /// `Core::resets` when the sample was prepared: a reset in between voids its counts.
+    resets: u64,
     counted: Vec<(Flow, u64, u64)>,
     /// False for a sample that only set the starting point or had no conntrack answer.
     counts: bool,
@@ -219,6 +221,8 @@ pub struct Core {
     history: HistoryFile,
     last_netdev: Option<Vec<IfCounters>>,
     status: Status,
+    /// Resets since start (`Core::reset`).
+    resets: u64,
 }
 
 impl Core {
@@ -242,7 +246,37 @@ impl Core {
             history: HistoryFile::new(cfg.history_dir.clone()),
             last_netdev: None,
             status: Status::default(),
+            resets: 0,
         }
+    }
+
+    /// Empties everything learned and counted (Settings, Reset all data): the statistics (links,
+    /// devices, apps, categories, protocols, domains, device names), the DNS answers, the
+    /// reverse lookups, the handshake names and the flow tracker's per-flow starting points.
+    ///
+    /// Kept, because they are settings or positions, not data: the app list, the interface
+    /// names, the query-log position (old lines are not read again), the last interface
+    /// counters (the next WAN/LAN figure is the growth since the sample before the reset, not
+    /// since boot) and the hour the history file writes next (the hour in progress is written
+    /// at its end, with what was counted since the reset).
+    ///
+    /// With the tracker empty, the next sample is a first sample again (`primed` false): it only
+    /// sets every open flow's starting point, so bytes flows carried before the reset are never
+    /// counted. `counted` goes back to 0, so the pages say they are collecting. A sample
+    /// prepared before the reset and finished after it is not counted (`resets`).
+    pub fn reset(&mut self) {
+        self.stats = Stats::default();
+        self.names = Names::default();
+        self.dns = DnsAnswers::default();
+        self.rdns = RdnsCache::default();
+        self.tracker = FlowTracker::default();
+        self.status.counted = 0;
+        self.status.primed = false;
+        self.status.partial = false;
+        self.status.partial_samples = 0;
+        self.status.handshakes_dropped = 0;
+        self.status.history_error = None;
+        self.resets += 1;
     }
 
     /// Reads new lines of the query log.
@@ -261,6 +295,7 @@ impl Core {
     pub fn prepare(&mut self, now: u64, input: SampleInput) -> Pending {
         let mut pending = Pending {
             now,
+            resets: self.resets,
             counted: Vec::new(),
             counts: false,
             ask: Vec::new(),
@@ -386,8 +421,14 @@ impl Core {
 
     /// Second half: stores the reverse lookups and counts every flow under its domain, app and
     /// category, then keeps the history (pruning and the hourly file).
-    pub fn finish(&mut self, pending: Pending, answers: Lookups) {
+    pub fn finish(&mut self, mut pending: Pending, mut answers: Lookups) {
         let now = pending.now;
+        if pending.resets != self.resets {
+            // Prepared before a reset: its bytes and lookups belong to the data just emptied.
+            pending.counted.clear();
+            pending.counts = false;
+            answers.clear();
+        }
         for (ip, name) in answers {
             self.rdns.insert(ip, name);
         }
@@ -547,6 +588,21 @@ impl Traffic {
             _ => Vec::new(),
         };
         self.core().finish(pending, answers);
+    }
+
+    /// Reset all data (blocking: deletes files; the handler runs it in `spawn_blocking`). Lock
+    /// order as `trends_at`: the daily cache, then the core. Both are held while the history
+    /// files are deleted, so no hourly line is written in between and no page reads a half
+    /// deleted directory. Deletes only regular `YYYY-MM-DD.jsonl` files directly in the
+    /// configured history directory (`history::delete_day_files`); empties the counting state
+    /// (`Core::reset`) and the 30-day totals in memory.
+    pub fn reset(&self) -> history::Deleted {
+        let mut cache = self.0.daily.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut core = self.core();
+        let deleted = history::delete_day_files(&self.0.cfg.history_dir);
+        core.reset();
+        cache.clear();
+        deleted
     }
 
     /// The Trends page for now (blocking: may read the history files; the handler runs it in
@@ -1567,6 +1623,137 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         }
         assert!(!html.to_lowercase().contains("<script"));
         assert!(!html.contains("style="));
+    }
+
+    fn input(k: u64, dev: &str) -> SampleInput {
+        SampleInput {
+            conntrack: Some(Ok(conntrack(k))),
+            handshakes: None,
+            leases: Some(parse_leases(LEASES)),
+            netdev: Some(netdev::parse(dev)),
+            local: Some(local()),
+        }
+    }
+
+    fn device_totals(stats: &Stats, now: u64) -> HashMap<IpAddr, [u64; 2]> {
+        stats
+            .devices
+            .totals(now, HOUR)
+            .into_iter()
+            .map(|(k, t)| (*k.unwrap(), t))
+            .collect()
+    }
+
+    /// The reset empties the statistics, names, lookups and history files; the first sample
+    /// after it shows no spike (devices: only a starting point; WAN: the growth since the
+    /// sample before the reset), and the next hourly line holds only what was counted after
+    /// the reset.
+    #[test]
+    fn reset_then_first_sample_has_no_spike_and_next_hour_is_written() {
+        let f = fixture();
+        let dir = f._dir.path().join("history");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("2026-12-10.jsonl"), "{\"hour\":\"past\"}\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "kept\n").unwrap();
+        // Before: counted, named, looked up.
+        f.traffic.with_core(|core| {
+            assert!(!device_totals(&core.stats, T0 + 60).is_empty());
+            assert!(core.dns.lookup(&ip("203.0.113.5")).is_some());
+            assert!(core.rdns.get(&ip("198.51.100.53")).is_some());
+            assert_eq!(core.status.counted, 1);
+        });
+
+        let d = f.traffic.reset();
+        assert_eq!((d.files, d.failed, d.dir_refused), (1, 0, false));
+        assert!(!dir.join("2026-12-10.jsonl").exists());
+        assert!(dir.join("notes.txt").is_file());
+        f.traffic.with_core(|core| {
+            let s = &core.stats;
+            assert!(device_totals(s, T0 + 60).is_empty());
+            assert_eq!(s.wan.sum(T0 + 60, HOUR), [0, 0]);
+            assert_eq!(s.lan.sum(T0 + 60, HOUR), [0, 0]);
+            assert!(s.apps.totals(T0 + 60, HOUR).is_empty());
+            assert!(s.categories.totals(T0 + 60, HOUR).is_empty());
+            assert!(domain_totals(s, T0 + 60, HOUR, None).is_empty());
+            assert_eq!(s.name_of(&ip("192.0.2.10")), None);
+            assert!(core.dns.lookup(&ip("203.0.113.5")).is_none());
+            assert!(core.rdns.get(&ip("198.51.100.53")).is_none());
+            assert_eq!(core.names.len(), 0);
+            assert_eq!(core.status.counted, 0);
+            assert!(!core.status.primed);
+            // Kept: the last interface counters and the app list.
+            assert!(core.last_netdev.is_some());
+            assert!(core.apps.is_doh_resolver(&ip("203.0.113.53")));
+        });
+
+        // First sample after the reset: every flow counter is 100 times its first value, as
+        // after a long time; WAN in grew 500 kB since the last sample before the reset.
+        let dev2 = dev1().replace("9000000 ", "9500000 ");
+        let dev3 = dev1().replace("9000000 ", "9600000 ");
+        let mut no_lookup = |ips: &[IpAddr]| ips.iter().map(|i| (*i, None)).collect();
+        f.traffic.with_core(|core| {
+            core.sample(T0 + 120, input(100, &dev2), &mut no_lookup);
+            assert!(device_totals(&core.stats, T0 + 120).is_empty());
+            assert_eq!(core.stats.wan.sum(T0 + 120, HOUR), [500_000, 0]);
+            assert_eq!(core.status.counted, 0);
+            // The next sample counts one step of growth, like any other.
+            core.sample(T0 + 180, input(101, &dev3), &mut no_lookup);
+            let devices = device_totals(&core.stats, T0 + 180);
+            assert_eq!(devices[&ip("192.0.2.10")], [15000 + 900_000, 1200 + 1]);
+            assert_eq!(core.stats.wan.sum(T0 + 180, HOUR), [600_000, 0]);
+            assert_eq!(core.status.counted, 1);
+            // 11:00: the hour of the reset is written, with what was counted since.
+            core.sample(T0 + HOUR, input(102, &dev3), &mut no_lookup);
+        });
+        let today = std::fs::read_to_string(dir.join("2026-12-11.jsonl")).unwrap();
+        let lines: Vec<&str> = today.lines().collect();
+        assert_eq!(lines.len(), 1, "{today}");
+        let rec: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(rec["hour"], "2026-12-11T10:00Z");
+        assert_eq!(rec["wan"]["in"], 600_000);
+        let host_a = rec["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["ip"] == "192.0.2.10")
+            .unwrap();
+        assert_eq!(host_a["down"], 915_000);
+        assert_eq!(host_a["up"], 1201);
+        // No line for the deleted past.
+        assert!(!dir.join("2026-12-10.jsonl").exists());
+    }
+
+    /// A sample prepared before a reset and finished after it counts nothing and stores none
+    /// of its lookups.
+    #[test]
+    fn a_sample_prepared_before_a_reset_is_not_counted() {
+        let f = fixture();
+        f.traffic.with_core(|core| {
+            let pending = core.prepare(T0 + 120, input(3, &dev1()));
+            assert!(pending.counts && !pending.counted.is_empty());
+            core.reset();
+            core.finish(
+                pending,
+                vec![(ip("203.0.113.77"), Some("late.example.net".to_string()))],
+            );
+            assert!(device_totals(&core.stats, T0 + 120).is_empty());
+            assert!(core.rdns.get(&ip("203.0.113.77")).is_none());
+            assert_eq!(core.status.counted, 0);
+        });
+    }
+
+    /// Right after a reset both pages render and say they are collecting; the 30-day view has
+    /// no file to read.
+    #[test]
+    fn pages_say_collecting_after_a_reset() {
+        let f = fixture();
+        f.traffic.reset();
+        let page = f.traffic.page_with(T0 + 61, Instant::now(), None, None);
+        assert!(page.collecting);
+        assert!(page.render().unwrap().contains("collecting"));
+        let trends = f.traffic.trends_at(T0 + 61, None).render().unwrap();
+        assert!(trends.contains("Still collecting"), "{trends}");
+        assert!(trends.contains("No history file yet"), "{trends}");
     }
 
     #[test]

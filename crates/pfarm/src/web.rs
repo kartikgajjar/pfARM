@@ -396,11 +396,12 @@ impl AppState {
     /// The hash to check a password against, read again from the hash file: when the file holds
     /// a valid hash other than the one in force (`pfarm passwd` ran since the console started),
     /// that hash is put in force and every session ends. When the file cannot be read or is not
-    /// a valid hash, the hash in force stays. Blocking (a small file read); call it under
-    /// `check_gate`, off the async threads.
+    /// a valid hash, or does not end with a line ending (`pfarm passwd` may be writing it), the
+    /// hash in force stays. Blocking (a small file read); call it under `check_gate`, off the
+    /// async threads.
     fn refresh_hash(&self) -> String {
         if let Some(path) = &self.0.hash_file {
-            if let Ok(on_disk) = crate::cred::read_hash_file(path) {
+            if let Ok(on_disk) = crate::cred::reread_hash_file(path) {
                 // Sessions, then hash: the order the password change takes them in.
                 let mut sessions = self.sessions();
                 let mut hash = self.hash();
@@ -458,6 +459,7 @@ pub fn router(state: AppState) -> Router {
         .route("/trends", get(trends))
         .route("/settings", get(settings))
         .route("/settings/password", post(settings_password))
+        .route("/settings/reset", post(settings_reset))
         .route("/static/style.css", get(style))
         .layer(DefaultBodyLimit::max(4096))
         .layer(map_response(security_headers))
@@ -516,13 +518,16 @@ impl SessionPage for crate::trends::TrendsPage {
     }
 }
 
-/// The Settings page: the password change form (and, row R5, more forms). `done` and `error`
-/// are fixed texts of this file: nothing the client sent is shown back.
+/// The Settings page: the password change form and the reset form, each with its own result
+/// line. The results are fixed texts of this file and counts: nothing the client sent is shown
+/// back.
 #[derive(Template, Default)]
 #[template(path = "settings.html")]
 struct SettingsPage {
     done: Option<&'static str>,
     error: Option<String>,
+    reset_done: Option<String>,
+    reset_error: Option<&'static str>,
     csrf: Csrf,
 }
 
@@ -796,45 +801,104 @@ fn change_password(
     }
 }
 
-/// POST /settings/password. Order: session and CSRF token (`check_post`), the new password's
-/// rules (`cred::check_new`, no Argon2 work), the limiter (a wrong current password counts as
-/// a failed login for the client), then under the one-at-a-time gate: the hash file read again
-/// (`refresh_hash`, which ends every session when `pfarm passwd` changed it), the session
-/// checked again (it may have ended while this request waited for the gate), the current
-/// password against the hash in force, the new hash, the hash file replaced, and only when the
-/// write succeeded the new hash put in force, every session ended, and the changing one given
-/// a new id, cookie and CSRF token. A failure leaves the hash in force, the file and the
-/// sessions as they were.
+/// A form posted from the Settings page: it carries the session's CSRF token.
+trait SettingsForm {
+    fn csrf(&self) -> Option<&str>;
+}
+
+impl SettingsForm for PasswordForm {
+    fn csrf(&self) -> Option<&str> {
+        self.csrf.as_deref()
+    }
+}
+
+/// The first step of every Settings POST: the session and the CSRF token (`check_post`), then
+/// the form. Returns the session id and the form.
+fn settings_post<F: SettingsForm>(
+    s: &AppState,
+    headers: &HeaderMap,
+    form: Result<Form<F>, FormRejection>,
+) -> Result<(String, F), Response> {
+    let form = form.ok().map(|Form(f)| f);
+    let token = form.as_ref().and_then(|f| f.csrf());
+    let id = s.check_post(headers, token)?;
+    // check_post refuses a request without a token, so a form that did not parse is gone.
+    match form {
+        Some(form) => Ok((id, form)),
+        None => Err(forbidden()),
+    }
+}
+
+/// The Settings page as the answer to a POST of session `id`, with that session's token; the
+/// login page when the session has ended.
+fn settings_reply(s: &AppState, id: &str, status: StatusCode, page: SettingsPage) -> Response {
+    match s.sessions().token(id, Instant::now()) {
+        Some(token) => render_session_status(status, token, page),
+        None => Redirect::to("/login").into_response(),
+    }
+}
+
+/// The password check of a Settings POST, the same steps as a login: the limiter for the
+/// client (`limited` is the page shown when it refuses), then the one-at-a-time gate, the hash
+/// file read again (`refresh_hash`, which ends every session when `pfarm passwd` changed it)
+/// and the session checked again (it may have ended while this request waited for the gate).
+/// Returns the gate's permit, to be held to the end of the request, and the hash in force.
+/// Every refusal before the password is checked gives the limiter's reservation back.
+async fn settings_check<'a>(
+    s: &'a AppState,
+    id: &str,
+    ip: IpAddr,
+    limited: SettingsPage,
+) -> Result<(tokio::sync::SemaphorePermit<'a>, String), Response> {
+    if !s.limiter().reserve(ip, Instant::now()) {
+        return Err(settings_reply(
+            s,
+            id,
+            StatusCode::TOO_MANY_REQUESTS,
+            limited,
+        ));
+    }
+    // Held to the end: no login is checked while the hash or the data changes (see
+    // login_submit).
+    let Ok(permit) = s.0.check_gate.acquire().await else {
+        s.limiter().release(ip);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    };
+    let state = s.clone();
+    let hash_in_force = match tokio::task::spawn_blocking(move || state.refresh_hash()).await {
+        Ok(hash) => hash,
+        Err(_) => s.current_hash(),
+    };
+    if !s.sessions().is_valid(id, Instant::now()) {
+        // Ended while this request waited (a logout, a change, a reload): no check was made.
+        s.limiter().release(ip);
+        return Err(Redirect::to("/login").into_response());
+    }
+    Ok((permit, hash_in_force))
+}
+
+/// POST /settings/password. Order: session and CSRF token (`settings_post`), the new
+/// password's rules (`cred::check_new`, no Argon2 work), then `settings_check`: the limiter (a
+/// wrong current password counts as a failed login for the client), the one-at-a-time gate,
+/// the hash file read again and the session checked again; then the current password against
+/// the hash in force, the new hash, the hash file replaced, and only when the write succeeded
+/// the new hash put in force, every session ended, and the changing one given a new id, cookie
+/// and CSRF token. A failure leaves the hash in force, the file and the sessions as they were.
 async fn settings_password(
     State(s): State<AppState>,
     client: Option<Extension<ClientIp>>,
     headers: HeaderMap,
     form: Result<Form<PasswordForm>, FormRejection>,
 ) -> Response {
-    let form = form.ok().map(|Form(f)| f);
-    let token = form.as_ref().and_then(|f| f.csrf.as_deref());
-    let id = match s.check_post(&headers, token) {
-        Ok(id) => id,
+    let (id, form) = match settings_post(&s, &headers, form) {
+        Ok(posted) => posted,
         Err(refused) => return refused,
     };
-    // check_post refuses a request without a token, so a form that did not parse is gone.
-    let Some(form) = form else {
-        return forbidden();
+    let page = |msg: String| SettingsPage {
+        error: Some(msg),
+        ..SettingsPage::default()
     };
-    let reply =
-        |status: StatusCode, page: SettingsPage| match s.sessions().token(&id, Instant::now()) {
-            Some(token) => render_session_status(status, token, page),
-            None => Redirect::to("/login").into_response(),
-        };
-    let refused = |status: StatusCode, msg: String| {
-        reply(
-            status,
-            SettingsPage {
-                error: Some(msg),
-                ..SettingsPage::default()
-            },
-        )
-    };
+    let refused = |status: StatusCode, msg: String| settings_reply(&s, &id, status, page(msg));
     if let Err(why) = crate::cred::check_new(&form.new, &form.again) {
         return refused(
             StatusCode::BAD_REQUEST,
@@ -842,28 +906,16 @@ async fn settings_password(
         );
     }
     let ip = client_ip(client);
-    if !s.limiter().reserve(ip, Instant::now()) {
-        return refused(StatusCode::TOO_MANY_REQUESTS, MSG_LIMITED.to_string());
-    }
-    // Held to the end: no login is checked while the hash changes (see login_submit).
-    let Ok(_permit) = s.0.check_gate.acquire().await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
+    let (_permit, hash_in_force) =
+        match settings_check(&s, &id, ip, page(MSG_LIMITED.to_string())).await {
+            Ok(checked) => checked,
+            Err(refused) => return refused,
+        };
     // The new session's secrets, before anything changes: a failure here changes nothing.
     let (Some(new_id), Some(new_csrf)) = (new_session_id(), new_session_id()) else {
         s.limiter().release(ip);
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let state = s.clone();
-    let hash_in_force = match tokio::task::spawn_blocking(move || state.refresh_hash()).await {
-        Ok(hash) => hash,
-        Err(_) => s.current_hash(),
-    };
-    if !s.sessions().is_valid(&id, Instant::now()) {
-        // Ended while this request waited (a logout, a change, a reload): no check was made.
-        s.limiter().release(ip);
-        return Redirect::to("/login").into_response();
-    }
     let hash_file = s.0.hash_file.clone();
     let PasswordForm { current, new, .. } = form;
     let outcome = tokio::task::spawn_blocking(move || {
@@ -915,6 +967,117 @@ async fn settings_password(
             }
         }
     }
+}
+
+/// The reset form: the current password only.
+#[derive(Deserialize)]
+struct ResetForm {
+    csrf: Option<String>,
+    #[serde(default)]
+    current: String,
+}
+
+impl SettingsForm for ResetForm {
+    fn csrf(&self) -> Option<&str> {
+        self.csrf.as_deref()
+    }
+}
+
+const MSG_RESET_WRONG: &str = "Wrong current password. Nothing was reset.";
+const MSG_RESET_LIMITED: &str = "Too many failed attempts. Wait a minute and try again. \
+                                 Nothing was reset.";
+const MSG_RESET_FAILED: &str = "The reset failed. The console log gives the reason.";
+const LOG_RESET_FAILED: &str = "pfarm: reset of all data failed: the reset task ended early";
+
+/// What a reset did, for the journal and the page: counts and fixed text only.
+fn reset_lines(d: crate::history::Deleted) -> (String, String) {
+    let refused = if d.dir_refused {
+        "; the history directory is not a directory (a symbolic link?), so nothing in it was \
+         deleted"
+    } else {
+        ""
+    };
+    let log = format!(
+        "pfarm: all data reset; {} history files deleted, {} could not be deleted{refused}",
+        d.files, d.failed
+    );
+    let mut page = format!(
+        "All data reset. History files deleted: {}. History files that could not be \
+         deleted: {}.",
+        d.files, d.failed
+    );
+    if d.failed > 0 {
+        page.push_str(" The console log says so; the next reset tries them again.");
+    }
+    if d.dir_refused {
+        page.push_str(
+            " The history directory is not a directory (a symbolic link?), so no file in it \
+             was deleted.",
+        );
+    }
+    (log, page)
+}
+
+/// POST /settings/reset. The same order as the password change: session and CSRF token
+/// (`settings_post`), then `settings_check` (limiter, gate, hash file read again, session
+/// checked again), then the current password against the hash in force (a wrong one counts as
+/// a failed login and changes nothing). Then, still under the gate, `Traffic::reset` off the
+/// async threads: the history files and the data in memory. Sessions and the password are
+/// not touched; the asking session stays. One fixed line with the counts goes to the journal.
+async fn settings_reset(
+    State(s): State<AppState>,
+    client: Option<Extension<ClientIp>>,
+    headers: HeaderMap,
+    form: Result<Form<ResetForm>, FormRejection>,
+) -> Response {
+    let (id, form) = match settings_post(&s, &headers, form) {
+        Ok(posted) => posted,
+        Err(refused) => return refused,
+    };
+    let page = |msg: &'static str| SettingsPage {
+        reset_error: Some(msg),
+        ..SettingsPage::default()
+    };
+    let ip = client_ip(client);
+    let (_permit, hash_in_force) = match settings_check(&s, &id, ip, page(MSG_RESET_LIMITED)).await
+    {
+        Ok(checked) => checked,
+        Err(refused) => return refused,
+    };
+    let ResetForm { current, .. } = form;
+    let ok = tokio::task::spawn_blocking(move || crate::cred::verify(&current, &hash_in_force))
+        .await
+        .unwrap_or(false);
+    if !ok {
+        // The attempt stays counted, as a failed login.
+        return settings_reply(&s, &id, StatusCode::UNAUTHORIZED, page(MSG_RESET_WRONG));
+    }
+    s.limiter().release(ip);
+    if !s.sessions().is_valid(&id, Instant::now()) {
+        // Logged out during the check: nothing is reset.
+        return Redirect::to("/login").into_response();
+    }
+    let traffic = s.0.traffic.clone();
+    let Ok(deleted) = tokio::task::spawn_blocking(move || traffic.reset()).await else {
+        eprintln!("{LOG_RESET_FAILED}");
+        return settings_reply(
+            &s,
+            &id,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            page(MSG_RESET_FAILED),
+        );
+    };
+    let (log, done) = reset_lines(deleted);
+    eprintln!("{log}");
+    settings_reply(
+        &s,
+        &id,
+        StatusCode::OK,
+        SettingsPage {
+            reset_done: Some(done),
+            ..SettingsPage::default()
+        },
+    )
 }
 
 /// 256 random bits as 64 hex characters: session ids and CSRF tokens.
@@ -1802,9 +1965,409 @@ mod tests {
         ] {
             assert!(text.contains(field), "{field}");
         }
-        assert_eq!(text.matches("type=\"password\"").count(), 3);
+        // Three in the password form, one in the reset form.
+        assert_eq!(text.matches("type=\"password\"").count(), 4);
         assert!(!text.contains(" style="));
         assert!(!text.to_lowercase().contains("<script"));
+    }
+
+    // Reset all data (R040-1 R5). Test strings and documentation addresses only.
+
+    /// A state tree with every kind of file the reset must leave alone, and an app over it.
+    struct ResetFixture {
+        root: tempfile::TempDir,
+        app: Router,
+        traffic: crate::traffic::Traffic,
+    }
+
+    impl ResetFixture {
+        fn path(&self, rel: &str) -> std::path::PathBuf {
+            self.root.path().join(rel)
+        }
+    }
+
+    const DAY_FILES: [&str; 3] = ["2026-12-09.jsonl", "2026-12-10.jsonl", "2026-12-11.jsonl"];
+
+    fn reset_fixture() -> ResetFixture {
+        let root = tempfile::tempdir().unwrap();
+        let p = |rel: &str| root.path().join(rel);
+        for d in ["etc", "state/history/2026-12-01.jsonl", "outside"] {
+            std::fs::create_dir_all(p(d)).unwrap();
+        }
+        let files = [
+            ("etc/pfarm.toml", "listen = \"192.0.2.1:8443\"\n"),
+            ("state/cert.pem", "test cert\n"),
+            ("state/key.pem", "test key\n"),
+            (
+                "dhcp.leases",
+                "4102444800 00:00:5e:00:53:0a 192.0.2.10 host-a *\n",
+            ),
+            (
+                "pihole.log",
+                "Dec 11 10:00:00 dnsmasq[1]: query[A] www.example.com from 192.0.2.10\n",
+            ),
+            ("state/history/README", "not a history file\n"),
+            ("state/history/notes.jsonl", "{}\n"),
+            ("state/history/2026-12-11.jsonl.bak", "{}\n"),
+            ("state/history/+026-12-11.jsonl", "{}\n"),
+            ("state/history/2026-12-01.jsonl/2026-12-02.jsonl", "{}\n"),
+            ("outside/2026-12-08.jsonl", "outside\n"),
+        ];
+        for (rel, text) in files {
+            std::fs::write(p(rel), text).unwrap();
+        }
+        for name in DAY_FILES {
+            std::fs::write(p("state/history").join(name), "{\"hour\":\"test\"}\n").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Links named like day files, to a file outside, to the key, to a directory.
+            symlink(
+                p("outside/2026-12-08.jsonl"),
+                p("state/history/2026-12-08.jsonl"),
+            )
+            .unwrap();
+            symlink(p("state/key.pem"), p("state/history/2026-12-07.jsonl")).unwrap();
+            symlink(p("outside"), p("state/history/2026-12-06.jsonl")).unwrap();
+        }
+        let hash_file = p("state/admin.hash");
+        crate::cred::write_hash_file(&hash_file, &secret_hash()).unwrap();
+        let traffic = crate::traffic::Traffic::new(crate::traffic::TrafficConfig {
+            helper_socket: p("none.sock"),
+            leases_file: p("dhcp.leases"),
+            query_log: p("pihole.log"),
+            history_dir: p("state/history"),
+            wan_if: Some("eth0".into()),
+            lan_if: Some("br-lan".into()),
+            apps_file: p("etc/apps.toml"),
+        });
+        let state = AppState::new(secret_hash())
+            .with_traffic(traffic.clone())
+            .unwrap()
+            .with_hash_file(hash_file)
+            .unwrap();
+        ResetFixture {
+            root,
+            app: router(state),
+            traffic,
+        }
+    }
+
+    /// Two samples in the same hour (so no hourly line is written): one counted sample, a
+    /// learned device name.
+    fn count_some_traffic(traffic: &crate::traffic::Traffic) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let now = secs - secs % 3600 + 1;
+        let line = |k: u64| {
+            format!(
+                "ipv4 2 tcp 6 100 ESTABLISHED src=192.0.2.10 dst=203.0.113.5 sport=51000 \
+                 dport=443 bytes={} src=203.0.113.5 dst=198.51.100.2 sport=443 dport=51000 \
+                 bytes={}\n",
+                k * 1000,
+                k * 50_000
+            )
+        };
+        traffic.with_core(|core| {
+            for (k, t) in [(1, now - 1), (2, now)] {
+                core.sample(
+                    t,
+                    crate::traffic::SampleInput {
+                        conntrack: Some(Ok(line(k))),
+                        leases: Some(crate::devices::parse_leases(
+                            "4102444800 00:00:5e:00:53:0a 192.0.2.10 host-a *\n",
+                        )),
+                        ..Default::default()
+                    },
+                    &mut |ips| ips.iter().map(|i| (*i, None)).collect(),
+                );
+            }
+        });
+    }
+
+    /// Every file under `dir` (links not followed) with its content, or `-> target` for a link.
+    fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+        fn walk(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut std::collections::BTreeMap<String, String>,
+        ) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+                if kind.is_symlink() {
+                    let target = std::fs::read_link(&path).unwrap();
+                    out.insert(rel, format!("-> {}", target.display()));
+                } else if kind.is_dir() {
+                    out.insert(rel.clone() + "/", String::new());
+                    walk(root, &path, out);
+                } else {
+                    out.insert(rel, std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+
+    fn reset_req(
+        cookie: Option<&str>,
+        token: &str,
+        current: &str,
+        ip: Option<IpAddr>,
+    ) -> Request<Body> {
+        let mut b = Request::post("/settings/reset")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(c) = cookie {
+            b = b.header(COOKIE, c);
+        }
+        let mut req = b
+            .body(Body::from(format!("csrf={token}&current={current}")))
+            .unwrap();
+        if let Some(ip) = ip {
+            req.extensions_mut().insert(ClientIp(ip));
+        }
+        req
+    }
+
+    fn counted_anything(traffic: &crate::traffic::Traffic) -> bool {
+        traffic.with_core(|core| core.stats.name_of(&"192.0.2.10".parse().unwrap()).is_some())
+    }
+
+    #[tokio::test]
+    async fn settings_page_has_the_reset_form() {
+        let app = app();
+        let cookie = logged_in(&app).await;
+        let token = token_of(&app, &cookie).await;
+        let text = text_of(send(&app, get_with("/settings", Some(&cookie))).await).await;
+        assert!(text.contains("<h2>Reset all data</h2>"));
+        assert!(text.contains(&format!(
+            "<form method=\"post\" action=\"/settings/reset\">{HIDDEN_PREFIX}{token}\">\n\
+             <label>Current password <input type=\"password\" name=\"current\" \
+             autocomplete=\"current-password\" required></label>"
+        )));
+        // What is deleted and what is kept.
+        for said in [
+            "Deleted: the history files",
+            "traffic statistics in memory (links, devices, apps, categories, protocols, domains)",
+            "device and site names",
+            "Kept: the certificate and its key, the config, the password, this session",
+            "DHCP server and Pi-hole",
+        ] {
+            assert!(text.contains(said), "{said}");
+        }
+    }
+
+    /// Bar 1: the session, the token and the password; a wrong password changes nothing and
+    /// counts against the limiter, which then refuses even the right password.
+    #[tokio::test]
+    async fn reset_needs_session_token_and_password_and_a_wrong_one_changes_nothing() {
+        let f = reset_fixture();
+        count_some_traffic(&f.traffic);
+        let before = tree(f.root.path());
+        let a = logged_in(&f.app).await;
+        let b = logged_in(&f.app).await;
+        let ta = token_of(&f.app, &a).await;
+        let tb = token_of(&f.app, &b).await;
+        for cookie in [None, Some("__Host-pfarm_session=bogus")] {
+            let res = send(&f.app, reset_req(cookie, &ta, SECRET_FORM, None)).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(res.headers()[LOCATION], "/login");
+        }
+        for token in ["", "0", &tb] {
+            let res = send(&f.app, reset_req(Some(&a), token, SECRET_FORM, None)).await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{token}");
+        }
+        let mut req = reset_req(Some(&a), &ta, SECRET_FORM, None);
+        req.headers_mut()
+            .insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(send(&f.app, req).await.status(), StatusCode::FORBIDDEN);
+        // No body at all.
+        let req = Request::post("/settings/reset")
+            .header(COOKIE, &a)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(send(&f.app, req).await.status(), StatusCode::FORBIDDEN);
+        // Wrong and empty passwords: 401, attempts counted.
+        let ip = Some(ip4(60));
+        for current in [WRONG_FORM, ""] {
+            let res = send(&f.app, reset_req(Some(&a), &ta, current, ip)).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            let text = text_of(res).await;
+            assert!(text.contains(MSG_RESET_WRONG));
+            assert!(!text.contains(WRONG) && !text.contains(WRONG_FORM));
+        }
+        for _ in 2..MAX_FAILURES {
+            let res = send(&f.app, reset_req(Some(&a), &ta, WRONG_FORM, ip)).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        }
+        let res = send(&f.app, reset_req(Some(&a), &ta, SECRET_FORM, ip)).await;
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(text_of(res).await.contains(MSG_RESET_LIMITED));
+        assert_eq!(
+            login_status(&f.app, SECRET_FORM, ip4(60)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // Nothing changed: files, data, sessions, password.
+        assert_eq!(tree(f.root.path()), before);
+        assert!(counted_anything(&f.traffic));
+        assert!(still_logged_in(&f.app, &a).await && still_logged_in(&f.app, &b).await);
+        let text = text_of(send(&f.app, get_with("/traffic", Some(&a))).await).await;
+        assert!(!text.contains("Still collecting"), "{text}");
+    }
+
+    /// Bars 2 to 4: the right password deletes exactly the regular day files of the history
+    /// directory and empties the data in memory; every other file stays as it was; the session
+    /// stays; the page gives the counts; both traffic pages say they are collecting.
+    #[tokio::test]
+    async fn reset_deletes_only_day_files_and_keeps_the_session() {
+        let f = reset_fixture();
+        count_some_traffic(&f.traffic);
+        let before = tree(f.root.path());
+        let cookie = logged_in(&f.app).await;
+        let other = logged_in(&f.app).await;
+        let token = token_of(&f.app, &cookie).await;
+        let res = send(
+            &f.app,
+            reset_req(Some(&cookie), &token, SECRET_FORM, Some(ip4(61))),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(SET_COOKIE).is_none());
+        let text = text_of(res).await;
+        assert!(
+            text.contains(
+                "All data reset. History files deleted: 3. History files that could not be \
+                 deleted: 0."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains(SECRET));
+        // What is left: everything but the three day files, unchanged.
+        let mut expected = before.clone();
+        for name in DAY_FILES {
+            assert!(expected.remove(&format!("state/history/{name}")).is_some());
+        }
+        assert_eq!(tree(f.root.path()), expected);
+        #[cfg(unix)]
+        {
+            for name in ["2026-12-06.jsonl", "2026-12-07.jsonl", "2026-12-08.jsonl"] {
+                let m = std::fs::symlink_metadata(f.path("state/history").join(name)).unwrap();
+                assert!(m.file_type().is_symlink(), "{name}");
+            }
+            assert_eq!(
+                std::fs::read_to_string(f.path("outside/2026-12-08.jsonl")).unwrap(),
+                "outside\n"
+            );
+        }
+        assert_eq!(
+            crate::cred::read_hash_file(&f.path("state/admin.hash")).unwrap(),
+            secret_hash()
+        );
+        // Data in memory: gone.
+        assert!(!counted_anything(&f.traffic));
+        // Sessions and password: as before.
+        assert!(still_logged_in(&f.app, &cookie).await && still_logged_in(&f.app, &other).await);
+        assert_eq!(
+            login_status(&f.app, SECRET_FORM, ip4(62)).await,
+            StatusCode::SEE_OTHER
+        );
+        // Both pages render and say they are collecting.
+        let res = send(&f.app, get_with("/traffic", Some(&cookie))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(text_of(res).await.contains("Still collecting"));
+        let res = send(&f.app, get_with("/trends", Some(&cookie))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = text_of(res).await;
+        assert!(text.contains("Still collecting"), "{text}");
+        assert!(text.contains("No history file yet"), "{text}");
+        // The page with the new token works for the next post; a second reset finds nothing.
+        let token = token_of(&f.app, &cookie).await;
+        let res = send(
+            &f.app,
+            reset_req(Some(&cookie), &token, SECRET_FORM, Some(ip4(61))),
+        )
+        .await;
+        assert!(text_of(res)
+            .await
+            .contains("History files deleted: 0. History files that could not be deleted: 0."));
+    }
+
+    /// A history directory that is a link is refused: nothing in it is deleted, and the page
+    /// says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reset_refuses_a_linked_history_directory() {
+        let f = reset_fixture();
+        let history = f.path("state/history");
+        let real = f.path("state/real-history");
+        std::fs::rename(&history, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &history).unwrap();
+        let before = tree(f.root.path());
+        let cookie = logged_in(&f.app).await;
+        let token = token_of(&f.app, &cookie).await;
+        let res = send(&f.app, reset_req(Some(&cookie), &token, SECRET_FORM, None)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = text_of(res).await;
+        assert!(text.contains("History files deleted: 0."), "{text}");
+        assert!(
+            text.contains("The history directory is not a directory"),
+            "{text}"
+        );
+        assert_eq!(tree(f.root.path()), before);
+    }
+
+    #[test]
+    fn reset_log_line_is_one_fixed_line_with_counts() {
+        let (log, page) = reset_lines(crate::history::Deleted {
+            files: 4,
+            failed: 1,
+            dir_refused: false,
+        });
+        assert_eq!(
+            log,
+            "pfarm: all data reset; 4 history files deleted, 1 could not be deleted"
+        );
+        assert!(!log.contains('\n'));
+        assert!(page.contains("History files that could not be deleted: 1."));
+        assert!(page.contains("The console log says so"));
+        let (log, _) = reset_lines(crate::history::Deleted {
+            dir_refused: true,
+            ..Default::default()
+        });
+        assert!(log.starts_with("pfarm: all data reset; 0 history files deleted"));
+        assert!(LOG_RESET_FAILED.starts_with("pfarm: "));
+    }
+
+    /// R040-N3: a hash file without its line ending (`pfarm passwd` still writing) is not taken:
+    /// the hash in force stays and no session ends.
+    #[tokio::test]
+    async fn hash_file_without_line_ending_is_not_taken() {
+        let (app, _dir, file) = app_with_file();
+        let a = logged_in(&app).await;
+        let new = crate::cred::hash(NEW).unwrap();
+        std::fs::write(&file, &new).unwrap();
+        assert_eq!(
+            login_status(&app, NEW_FORM, ip4(63)).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(still_logged_in(&app, &a).await);
+        // Once complete it is in force.
+        std::fs::write(&file, format!("{new}\n")).unwrap();
+        assert_eq!(
+            login_status(&app, NEW_FORM, ip4(64)).await,
+            StatusCode::SEE_OTHER
+        );
+        assert!(!still_logged_in(&app, &a).await);
     }
 
     #[tokio::test]
