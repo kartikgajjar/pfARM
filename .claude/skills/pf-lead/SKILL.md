@@ -54,10 +54,17 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 9. **Built.** When every row is done: `status.py item-status <item> built`. Shipping is `ship.py` (asks).
    **Browser run before ship.** When the item changed a console page or `web.rs`/`server.rs`, start the build on
    this machine (`pfarm serve --config <scratch config on 127.0.0.1>`, never a router) and run
-   `python tools/browser_check.py --url https://127.0.0.1:<port> --password-env <NAME> --version X.Y.Z`: a real
+   `python tools/browser_check.py --url https://127.0.0.1:<port> --password-env <NAME> --version X.Y.Z --serve
+   target/debug/pfarm.exe --config <scratch config>` (it starts and stops the console itself: 18 s): a real
    browser logs in, submits the password form and logs out, and the record goes to `docs/prd/browser/vX.Y.Z.md`.
    `ship.py` refuses without a passing record. Tests that set `Origin` or `Sec-Fetch-*` by hand do not replace it
    (v0.5.0 shipped a login every browser was refused, #8). A new form gets a step in `browser_check.py`.
+   **Release path, what waits (measured on v0.5.2: 44 min, 23 of them two permission prompts).** The ship script
+   asks the user, its dry run too: tell the user before either, and run the dry run once, early, while they are
+   there. After a push wait for `ci` and `factory-gate` only (the required checks, about 3 min); CodeQL is not
+   required and ends about a minute later. Start the security review when the author has committed, beside
+   `dispatch.py verify`, not after it. Factory self-tests on this machine: `python tools/selftest.py` (35 s, one
+   process per class) instead of the plain run (90 to 105 s); CI keeps the plain run (18 s on Linux).
 10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`; without lead marks a row's
     author time is taken from `dispatch.py start` to its first verify. Mark the lead's own steps as
     they happen: `python tools/timing.py mark lead.<step> --item <item> --row <row> [--note ...]` (brief_ready,

@@ -5,6 +5,7 @@ Why: v0.5.0 shipped with a login no browser could pass (issue #8). The tests set
 a browser really sends was never looked at. ship.py asks for the record this writes when console pages changed.
 
 usage: browser_check.py --url https://127.0.0.1:PORT --password-env NAME [--browser EXE] [--version X.Y.Z]
+                        [--serve PFARM_EXE --config FILE]
 
 Run it against a console started on this machine from the build to ship (never against a router):
   target/debug/pfarm serve --config <file with listen, state_dir and hash_file in a scratch folder>
@@ -176,11 +177,27 @@ def main():
     ap.add_argument("--password-env", required=True)
     ap.add_argument("--browser")
     ap.add_argument("--version")
+    ap.add_argument("--serve", help="start this pfarm program for the run and stop it afterwards")
+    ap.add_argument("--config", help="config file for --serve (listen on 127.0.0.1)")
     a = ap.parse_args()
     host = a.url.split("//", 1)[-1].split(":")[0].split("/")[0]
     if host not in ("127.0.0.1", "localhost"):
         raise SystemExit("browser_check.py runs against a console on this machine only (127.0.0.1)")
-    res = drive(find_browser(a.browser), a.url.rstrip("/"), os.environ[a.password_env])
+    srv = None
+    if a.serve:
+        srv = subprocess.Popen([a.serve, "serve", "--config", a.config], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        port = int(a.url.rsplit(":", 1)[-1].split("/")[0])
+        for _ in range(50):  # until the console listens
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+    try:
+        res = drive(find_browser(a.browser), a.url.rstrip("/"), os.environ[a.password_env])
+    finally:
+        if srv:
+            srv.terminate()
     bad = judge(res)
     print(json.dumps(res, indent=1))
     if a.version:
