@@ -10,9 +10,9 @@ Specification: [docs/design/R030-1.md](../docs/design/R030-1.md).
 | `systemd/pfarm.service` | `/etc/systemd/system/pfarm.service` (the console, user and group `pfarm`) | root:root 0644 |
 | `systemd/pfarm-helper.service` | `/etc/systemd/system/pfarm-helper.service` (the helper, uid 0, `CAP_NET_ADMIN` only; see below) | root:root 0644 |
 | `pfarm.toml` | `/etc/pfarm/pfarm.toml`, only when absent | root:pfarm 0640 |
-| (created empty) | `/etc/pfarm/admin.hash`, only when absent | pfarm:pfarm 0600 |
+| (created empty) | `/var/lib/pfarm/admin.hash` (the password hash), only when absent | pfarm:pfarm 0600 |
 | (directory) | `/etc/pfarm` | root:pfarm 0750 |
-| (directory) | `/var/lib/pfarm` (certificate, key, history) | pfarm:pfarm 0750 |
+| (directory) | `/var/lib/pfarm` (password hash, certificate, key, history) | pfarm:pfarm 0750 |
 | (made by the helper unit) | `/run/pfarm` and `/run/pfarm/helper.sock` | root:pfarm 0750, socket 0660 |
 | `pfarm`, `pfarm-helper` from a release | `/usr/local/bin/` | root:root 0755 |
 | `install.sh`, `uninstall.sh` | run from this folder, as root | - |
@@ -44,7 +44,11 @@ Specification: [docs/design/R030-1.md](../docs/design/R030-1.md).
    sudo systemctl start pfarm.service
    ```
 
-   The console unit does not start while `/etc/pfarm/admin.hash` is empty (`ConditionFileNotEmpty`).
+   The console unit does not start while `/var/lib/pfarm/admin.hash` is empty (`ConditionFileNotEmpty`). The file
+   must exist and belong to `pfarm` (pfarm:pfarm 0600): `install.sh` makes it. `pfarm passwd` writes into the
+   existing file, so its owner stays, and refuses a symbolic link. Later changes can be made on the console's
+   Settings page, which replaces the file (a new file, synced, renamed over the old one) and ends every other
+   session.
 4. The console listens on `127.0.0.1:8443`. To reach it from the LAN, set `listen = "<LAN_ADDR>:8443"` in
    `/etc/pfarm/pfarm.toml` (and `wan_if`, `lan_if` for the Traffic page), then
    `sudo systemctl restart pfarm.service`. Whether port 8443 is reachable from the LAN is your firewall's input
@@ -53,8 +57,16 @@ Specification: [docs/design/R030-1.md](../docs/design/R030-1.md).
 ## Upgrade
 
 Unpack the new release and run `install.sh` again, the same way. It replaces the binaries and the units, keeps
-`/etc/pfarm/pfarm.toml`, `/etc/pfarm/admin.hash`, `/var/lib/pfarm` and any capture drop-in, and restarts the helper
+`/etc/pfarm/pfarm.toml`, `/var/lib/pfarm` (with the hash file) and any capture drop-in, and restarts the helper
 and (when the hash file is set) the console. It sets the mode and owner of `/etc/pfarm` again.
+
+Up to v0.4.0 the hash file was `/etc/pfarm/admin.hash`, where the console cannot write. When that file is not empty
+and `/var/lib/pfarm/admin.hash` is absent or empty, `install.sh` moves it there once (pfarm:pfarm 0600) and prints
+`moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash`; a second run changes nothing. `install.sh` never edits
+the config: when `/etc/pfarm/pfarm.toml` still sets `hash_file = "/etc/pfarm/admin.hash"`, it copies the file
+instead of moving it (the console keeps reading the old one, so the login keeps working) and prints a `note:` line.
+With that line in the config a password change on the Settings page fails and changes nothing; remove the line and
+restart `pfarm.service`. A file left in `/etc/pfarm` after the move is named by a `note:` line too; remove it.
 
 ## Capture on and off
 
@@ -112,7 +124,7 @@ that keeps failing stops being restarted after 10 starts in 5 minutes). After su
   AF_INET6 AF_UNIX`, `StateDirectory=pfarm`, `StateDirectoryMode=0750`, `UMask=0027`, `MemoryMax=256M`,
   `Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin` (the Health page runs `df` and `systemctl` by name),
   `Wants=` and `After=pfarm-helper.service` and `network-online.target` (a LAN listen address must be up before
-  the console binds it), `ConditionFileNotEmpty=/etc/pfarm/admin.hash`.
+  the console binds it), `ConditionFileNotEmpty=/var/lib/pfarm/admin.hash`.
 - `pfarm-helper.service`: `User=root`, `Group=pfarm`, `CapabilityBoundingSet=CAP_NET_ADMIN`,
   `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `RuntimeDirectory=pfarm`, `RuntimeDirectoryMode=0750`,
   `MemoryMax=128M`.
@@ -120,7 +132,8 @@ that keeps failing stops being restarted after 10 starts in 5 minutes). After su
 The helper has `CAP_NET_ADMIN` only, but it runs as uid 0, and uid 0 without other capabilities still owns every
 root-owned file: it can read root-owned files such as `/etc/shadow`. `ProtectSystem=strict` and
 `ProtectKernelTunables` keep it from writing to the system's files. `CAP_NET_ADMIN` itself lets a compromised helper
-change the firewall, routes and interfaces over netlink. This is a residual
+change the firewall, routes and interfaces over netlink. The helper cannot read the password hash: the file is
+pfarm:pfarm 0600 and the helper's bounding set has no `CAP_DAC_OVERRIDE` or `CAP_DAC_READ_SEARCH`. This is a residual
 risk (R030-S2); narrowing it (`InaccessiblePaths`, a non-root helper with an ambient `CAP_NET_ADMIN`) is left for a
 test on a device.
 
@@ -138,7 +151,7 @@ test on a device.
 
 - `pfarm.service` has `StateDirectoryMode=0750`: systemd's default for `StateDirectory` is 0755, and the design
   names 0750 for `/var/lib/pfarm`.
-- `pfarm.service` has `ConditionFileNotEmpty=/etc/pfarm/admin.hash`: with an empty hash file the console exits,
+- `pfarm.service` has `ConditionFileNotEmpty=/var/lib/pfarm/admin.hash`: with an empty hash file the console exits,
   and an enabled unit would restart it every 5 s until the password is set. The design says the console does not
   start while the file is empty; the condition makes that hold at boot too.
 - `install.sh` also creates `/var/lib/pfarm` (pfarm:pfarm 0750) when it is absent. The design says the console

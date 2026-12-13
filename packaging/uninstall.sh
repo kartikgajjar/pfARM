@@ -4,7 +4,7 @@
 # Usage: uninstall.sh [--purge] [--root DIR]
 #
 # Stops and disables both units, removes the units, their drop-ins and the two binaries.
-# Keeps /etc/pfarm (config, password hash) and /var/lib/pfarm (certificate, key, history)
+# Keeps /etc/pfarm (config) and /var/lib/pfarm (password hash, certificate, key, history)
 # unless --purge is given; --purge also removes those and the user and group pfarm.
 #
 #   --root DIR   remove under DIR; no user, group or systemctl command runs. Needs no root.

@@ -135,6 +135,11 @@ impl Sessions {
     fn end(&mut self, id: &str) {
         self.entries.remove(id);
     }
+
+    /// Ends every session but `keep` (after a password change).
+    fn end_others(&mut self, keep: &str) {
+        self.entries.retain(|id, _| id == keep);
+    }
 }
 
 /// Equality without an early return: the time depends only on the lengths, which are public
@@ -268,10 +273,15 @@ impl Limiter {
 }
 
 struct Inner {
-    hash: String,
+    /// The Argon2id PHC string in force. Read for every check under `check_gate`, and replaced
+    /// by a password change while it holds `check_gate`.
+    hash: Mutex<String>,
+    /// The file a password change writes; None: a change fails (nothing is written).
+    hash_file: Option<std::path::PathBuf>,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
-    /// One secret check at a time: bounds the memory Argon2 uses.
+    /// One secret check at a time: bounds the memory Argon2 uses, and orders logins and
+    /// password changes (see `settings_password`).
     check_gate: tokio::sync::Semaphore,
     devices: crate::devices::DevicesState,
     /// Root of the OS files the Health page reads (`/`; a fixture tree in tests).
@@ -280,14 +290,11 @@ struct Inner {
     traffic: crate::traffic::Traffic,
 }
 
-#[derive(Clone)]
-pub struct AppState(Arc<Inner>);
-
-impl AppState {
-    /// `hash` is the Argon2id PHC string of the admin secret.
-    pub fn new(hash: String) -> AppState {
-        AppState(Arc::new(Inner {
-            hash,
+impl Inner {
+    fn new(hash: String, sysroot: std::path::PathBuf) -> Inner {
+        Inner {
+            hash: Mutex::new(hash),
+            hash_file: None,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             check_gate: tokio::sync::Semaphore::new(1),
@@ -295,10 +302,32 @@ impl AppState {
                 crate::devices::DEFAULT_LEASES_FILE.into(),
                 crate::devices::DEFAULT_QUERY_LOG.into(),
             ),
-            sysroot: std::path::PathBuf::from("/"),
+            sysroot,
             rules: crate::rules::RulesSource::default(),
             traffic: crate::traffic::Traffic::new(Default::default()),
-        }))
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+impl AppState {
+    /// `hash` is the Argon2id PHC string of the admin secret.
+    pub fn new(hash: String) -> AppState {
+        AppState(Arc::new(Inner::new(hash, std::path::PathBuf::from("/"))))
+    }
+
+    /// Sets the file a password change writes (the configured `hash_file`). Fails, instead of
+    /// doing nothing, when the state is already shared (cloned).
+    pub fn with_hash_file(mut self, path: std::path::PathBuf) -> Result<AppState, String> {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => {
+                inner.hash_file = Some(path);
+                Ok(self)
+            }
+            None => Err("internal: hash file set after the app state was shared".to_string()),
+        }
     }
 
     /// Sets the Devices page sources. Call before the state is cloned.
@@ -324,19 +353,7 @@ impl AppState {
     /// Like `new`, with the Health page reading below `sysroot`.
     #[cfg(test)]
     pub fn with_sysroot(hash: String, sysroot: std::path::PathBuf) -> AppState {
-        AppState(Arc::new(Inner {
-            hash,
-            sessions: Mutex::default(),
-            limiter: Mutex::default(),
-            check_gate: tokio::sync::Semaphore::new(1),
-            devices: crate::devices::DevicesState::new(
-                crate::devices::DEFAULT_LEASES_FILE.into(),
-                crate::devices::DEFAULT_QUERY_LOG.into(),
-            ),
-            sysroot,
-            rules: crate::rules::RulesSource::default(),
-            traffic: crate::traffic::Traffic::new(Default::default()),
-        }))
+        AppState(Arc::new(Inner::new(hash, sysroot)))
     }
 
     pub fn set_helper_socket(&self, path: &std::path::Path) {
@@ -363,6 +380,15 @@ impl AppState {
             .limiter
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hash(&self) -> MutexGuard<'_, String> {
+        self.0.hash.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The hash in force now. Callers hold `check_gate`, so no change is half done.
+    fn current_hash(&self) -> String {
+        self.hash().clone()
     }
 
     fn has_session(&self, headers: &HeaderMap) -> bool {
@@ -407,6 +433,8 @@ pub fn router(state: AppState) -> Router {
         .route("/devices", get(devices))
         .route("/traffic", get(traffic))
         .route("/trends", get(trends))
+        .route("/settings", get(settings))
+        .route("/settings/password", post(settings_password))
         .route("/static/style.css", get(style))
         .layer(DefaultBodyLimit::max(4096))
         .layer(map_response(security_headers))
@@ -465,6 +493,22 @@ impl SessionPage for crate::trends::TrendsPage {
     }
 }
 
+/// The Settings page: the password change form (and, row R5, more forms). `done` and `error`
+/// are fixed texts of this file: nothing the client sent is shown back.
+#[derive(Template, Default)]
+#[template(path = "settings.html")]
+struct SettingsPage {
+    done: Option<&'static str>,
+    error: Option<String>,
+    csrf: Csrf,
+}
+
+impl SessionPage for SettingsPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
 fn render_html(status: StatusCode, rendered: askama::Result<String>) -> Response {
     match rendered {
         Ok(body) => (status, [(CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response(),
@@ -478,9 +522,13 @@ fn render_login(status: StatusCode, page: &LoginPage) -> Response {
 }
 
 /// The one way a page behind the login is rendered: with the token of the session that asked.
-fn render_session<T: SessionPage>(token: Csrf, mut page: T) -> Response {
+fn render_session<T: SessionPage>(token: Csrf, page: T) -> Response {
+    render_session_status(StatusCode::OK, token, page)
+}
+
+fn render_session_status<T: SessionPage>(status: StatusCode, token: Csrf, mut page: T) -> Response {
     *page.csrf_mut() = token;
-    render_html(StatusCode::OK, page.render())
+    render_html(status, page.render())
 }
 
 /// A page behind the login: redirects to /login without a valid session.
@@ -587,7 +635,7 @@ async fn login_submit(
         Ok(Form(form)) => form,
         Err(rejection) => return rejection.into_response(),
     };
-    let ip = client.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |Extension(c)| c.0);
+    let ip = client_ip(client);
     if !s.limiter().reserve(ip, Instant::now()) {
         return render_login(
             StatusCode::TOO_MANY_REQUESTS,
@@ -596,10 +644,13 @@ async fn login_submit(
             },
         );
     }
+    // The permit is held to the end of this function, session creation included: a password
+    // change (which takes the same gate) runs wholly before this check, and then this check
+    // uses the new hash, or wholly after this session exists, and then ends it.
     let Ok(_permit) = s.0.check_gate.acquire().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let hash = s.0.hash.clone();
+    let hash = s.current_hash();
     let ok = tokio::task::spawn_blocking(move || crate::cred::verify(&form.pw, &hash))
         .await
         .unwrap_or(false);
@@ -646,6 +697,154 @@ async fn logout(
         .into_response()
 }
 
+fn client_ip(client: Option<Extension<ClientIp>>) -> IpAddr {
+    client.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |Extension(c)| c.0)
+}
+
+async fn settings(State(s): State<AppState>, h: HeaderMap) -> Response {
+    protected(&s, &h, SettingsPage::default())
+}
+
+/// The password change form. Field names are not `password`: browsers and password managers
+/// tell the fields apart by `autocomplete`.
+#[derive(Deserialize)]
+struct PasswordForm {
+    csrf: Option<String>,
+    #[serde(default)]
+    current: String,
+    #[serde(default)]
+    new: String,
+    #[serde(default)]
+    again: String,
+}
+
+/// The journal lines of a password change. Fixed text, or the error of the hash file write
+/// (its path and the system error): never a password or anything the client sent.
+const LOG_CHANGED: &str = "pfarm: password changed; all other sessions ended";
+const LOG_FAILED: &str = "pfarm: password change failed, the password in force is unchanged";
+
+const MSG_CHANGED: &str = "Password changed. All other sessions have ended.";
+const MSG_WRONG: &str = "Wrong current password. The password was not changed.";
+const MSG_LIMITED: &str = "Too many failed attempts. Wait a minute and try again.";
+const MSG_FAILED: &str = "The change failed: the new password could not be saved, so the \
+                          password in force is unchanged. The console log gives the reason.";
+
+/// Outcome of the Argon2 work of a password change, done off the async threads.
+enum Change {
+    WrongCurrent,
+    Failed(String),
+    Done(String),
+}
+
+/// Checks the current password, hashes the new one and writes the hash file. Blocking.
+fn change_password(
+    current: &str,
+    new: &str,
+    hash_in_force: &str,
+    hash_file: Option<&std::path::Path>,
+) -> Change {
+    if !crate::cred::verify(current, hash_in_force) {
+        return Change::WrongCurrent;
+    }
+    let phc = match crate::cred::hash(new) {
+        Ok(phc) => phc,
+        Err(e) => return Change::Failed(e),
+    };
+    let Some(path) = hash_file else {
+        return Change::Failed("no hash file is configured".to_string());
+    };
+    match crate::cred::replace_hash_file(path, &phc) {
+        Ok(()) => Change::Done(phc),
+        Err(e) => Change::Failed(e),
+    }
+}
+
+/// POST /settings/password. Order: session and CSRF token (`check_post`), the new password's
+/// rules (`cred::check_new`, no Argon2 work), the limiter (a wrong current password counts as
+/// a failed login for the client), then under the one-at-a-time gate: the current password
+/// against the hash in force, the new hash, the hash file replaced, and only when the write
+/// succeeded the new hash put in force and every other session ended. A failure leaves the
+/// hash in force, the file and the sessions as they were.
+async fn settings_password(
+    State(s): State<AppState>,
+    client: Option<Extension<ClientIp>>,
+    headers: HeaderMap,
+    form: Result<Form<PasswordForm>, FormRejection>,
+) -> Response {
+    let form = form.ok().map(|Form(f)| f);
+    let token = form.as_ref().and_then(|f| f.csrf.as_deref());
+    let id = match s.check_post(&headers, token) {
+        Ok(id) => id,
+        Err(refused) => return refused,
+    };
+    // check_post refuses a request without a token, so a form that did not parse is gone.
+    let Some(form) = form else {
+        return forbidden();
+    };
+    let reply =
+        |status: StatusCode, page: SettingsPage| match s.sessions().token(&id, Instant::now()) {
+            Some(token) => render_session_status(status, token, page),
+            None => Redirect::to("/login").into_response(),
+        };
+    let refused = |status: StatusCode, msg: String| {
+        reply(
+            status,
+            SettingsPage {
+                error: Some(msg),
+                ..SettingsPage::default()
+            },
+        )
+    };
+    if let Err(why) = crate::cred::check_new(&form.new, &form.again) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("The new password was refused: {why}. The password was not changed."),
+        );
+    }
+    let ip = client_ip(client);
+    if !s.limiter().reserve(ip, Instant::now()) {
+        return refused(StatusCode::TOO_MANY_REQUESTS, MSG_LIMITED.to_string());
+    }
+    // Held to the end: no login is checked while the hash changes (see login_submit).
+    let Ok(_permit) = s.0.check_gate.acquire().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let hash_in_force = s.current_hash();
+    let hash_file = s.0.hash_file.clone();
+    let PasswordForm { current, new, .. } = form;
+    let outcome = tokio::task::spawn_blocking(move || {
+        change_password(&current, &new, &hash_in_force, hash_file.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| Change::Failed("internal: the change task failed".to_string()));
+    match outcome {
+        Change::WrongCurrent => refused(StatusCode::UNAUTHORIZED, MSG_WRONG.to_string()),
+        Change::Failed(e) => {
+            s.limiter().release(ip);
+            eprintln!("{LOG_FAILED}: {e}");
+            refused(StatusCode::INTERNAL_SERVER_ERROR, MSG_FAILED.to_string())
+        }
+        Change::Done(phc) => {
+            s.limiter().release(ip);
+            {
+                // Both under the sessions lock: no request sees the new hash with the old
+                // sessions still open.
+                let mut sessions = s.sessions();
+                *s.hash() = phc;
+                sessions.end_others(&id);
+            }
+            eprintln!("{LOG_CHANGED}");
+            reply(
+                StatusCode::OK,
+                SettingsPage {
+                    done: Some(MSG_CHANGED),
+                    ..SettingsPage::default()
+                },
+            )
+        }
+    }
+}
+
 /// 256 random bits as 64 hex characters: session ids and CSRF tokens.
 fn new_session_id() -> Option<String> {
     let mut bytes = [0u8; 32];
@@ -676,11 +875,15 @@ mod tests {
     const SECRET_FORM: &str = "correct%20horse%20battery";
     const FIELD: &str = concat!("pass", "word");
 
-    fn app() -> Router {
-        // One hash for all tests keeps them fast.
+    /// One hash of SECRET for all tests keeps them fast.
+    fn secret_hash() -> String {
         static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let hash = HASH.get_or_init(|| crate::cred::hash(SECRET).unwrap());
-        router(AppState::new(hash.clone()))
+        HASH.get_or_init(|| crate::cred::hash(SECRET).unwrap())
+            .clone()
+    }
+
+    fn app() -> Router {
+        router(AppState::new(secret_hash()))
     }
 
     fn login_req(entry: &str, ip: Option<IpAddr>) -> Request<Body> {
@@ -1200,12 +1403,13 @@ mod tests {
     }
 
     /// Every page behind the login, with the template it renders.
-    const SESSION_PAGES: [(&str, &str); 5] = [
+    const SESSION_PAGES: [(&str, &str); 6] = [
         ("/health", "health.html"),
         ("/rules", "rules.html"),
         ("/devices", "devices.html"),
         ("/traffic", "traffic.html"),
         ("/trends", "trends.html"),
+        ("/settings", "settings.html"),
     ];
 
     #[tokio::test]
@@ -1284,6 +1488,7 @@ mod tests {
             "/traffic",
             "/trends",
             "/trends?device=192.0.2.10",
+            "/settings",
         ] {
             let res = send(&app, get_with(path, None)).await;
             assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
@@ -1298,13 +1503,21 @@ mod tests {
             ("/devices", "Devices"),
             ("/traffic", "Traffic"),
             ("/trends", "Trends"),
+            ("/settings", "Settings"),
         ] {
             let res = send(&app, get_with(path, Some(&cookie))).await;
             assert_eq!(res.status(), StatusCode::OK, "{path}");
             let text = text_of(res).await;
             assert!(text.contains(&format!("<h1>{title}</h1>")));
             // base.html: nav and footer.
-            for link in ["/health", "/rules", "/devices", "/traffic", "/trends"] {
+            for link in [
+                "/health",
+                "/rules",
+                "/devices",
+                "/traffic",
+                "/trends",
+                "/settings",
+            ] {
                 assert!(text.contains(&format!("href=\"{link}\"")));
             }
             assert!(text.contains("pfArm comes with ABSOLUTELY NO WARRANTY"));
@@ -1433,6 +1646,447 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers()[CONTENT_TYPE], "text/css; charset=utf-8");
         assert_eq!(text_of(res).await, STYLE);
+    }
+
+    // Password change (R040-1 R4). Test strings only.
+    const NEW: &str = "a new test secret";
+    const NEW_FORM: &str = "a%20new%20test%20secret";
+    const WRONG: &str = "not the current one";
+    const WRONG_FORM: &str = "not%20the%20current%20one";
+
+    /// An app whose hash file holds SECRET's hash, in a temporary directory.
+    fn app_with_file() -> (Router, tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("admin.hash");
+        crate::cred::write_hash_file(&file, &secret_hash()).unwrap();
+        let state = AppState::new(secret_hash())
+            .with_hash_file(file.clone())
+            .unwrap();
+        (router(state), dir, file)
+    }
+
+    fn change_req(
+        cookie: Option<&str>,
+        token: &str,
+        fields: (&str, &str, &str),
+        ip: Option<IpAddr>,
+    ) -> Request<Body> {
+        let (current, new, again) = fields;
+        let mut b = Request::post("/settings/password")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(c) = cookie {
+            b = b.header(COOKIE, c);
+        }
+        let mut req = b
+            .body(Body::from(format!(
+                "csrf={token}&current={current}&new={new}&again={again}"
+            )))
+            .unwrap();
+        if let Some(ip) = ip {
+            req.extensions_mut().insert(ClientIp(ip));
+        }
+        req
+    }
+
+    fn file_hash(file: &std::path::Path) -> String {
+        crate::cred::read_hash_file(file).unwrap()
+    }
+
+    async fn login_status(app: &Router, entry: &str, ip: IpAddr) -> StatusCode {
+        send(app, login_req(entry, Some(ip))).await.status()
+    }
+
+    fn ip4(n: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, n))
+    }
+
+    #[tokio::test]
+    async fn settings_page_has_the_password_form() {
+        let app = app();
+        let res = send(&app, get_with("/settings", None)).await;
+        assert_eq!(res.headers()[LOCATION], "/login");
+        let cookie = logged_in(&app).await;
+        let token = token_of(&app, &cookie).await;
+        let res = send(&app, get_with("/settings", Some(&cookie))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[CONTENT_SECURITY_POLICY], CSP);
+        let text = text_of(res).await;
+        assert!(text.contains(&format!(
+            "<form method=\"post\" action=\"/settings/password\">{HIDDEN_PREFIX}{token}\">"
+        )));
+        for field in [
+            "<input type=\"password\" name=\"current\" autocomplete=\"current-password\" required>",
+            "<input type=\"password\" name=\"new\" autocomplete=\"new-password\" required>",
+            "<input type=\"password\" name=\"again\" autocomplete=\"new-password\" required>",
+        ] {
+            assert!(text.contains(field), "{field}");
+        }
+        assert_eq!(text.matches("type=\"password\"").count(), 3);
+        assert!(!text.contains(" style="));
+        assert!(!text.to_lowercase().contains("<script"));
+    }
+
+    #[tokio::test]
+    async fn password_change_needs_the_session_and_the_token() {
+        let (app, _dir, file) = app_with_file();
+        let a = logged_in(&app).await;
+        let b = logged_in(&app).await;
+        let ta = token_of(&app, &a).await;
+        let tb = token_of(&app, &b).await;
+        let fields = (SECRET_FORM, NEW_FORM, NEW_FORM);
+        // No session: to the login page.
+        for cookie in [None, Some("pfarm_session=bogus")] {
+            let res = send(&app, change_req(cookie, &ta, fields, None)).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(res.headers()[LOCATION], "/login");
+        }
+        // Wrong, missing or another session's token: refused.
+        for token in ["", "0", &tb] {
+            let res = send(&app, change_req(Some(&a), token, fields, None)).await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{token}");
+        }
+        // Cross-site, even with the right token.
+        let mut req = change_req(Some(&a), &ta, fields, None);
+        req.headers_mut()
+            .insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(send(&app, req).await.status(), StatusCode::FORBIDDEN);
+        // Nothing changed: file, password and sessions.
+        assert_eq!(file_hash(&file), secret_hash());
+        assert!(still_logged_in(&app, &a).await && still_logged_in(&app, &b).await);
+        assert_eq!(
+            login_status(&app, SECRET_FORM, ip4(40)).await,
+            StatusCode::SEE_OTHER
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_current_password_counts_as_a_failed_login() {
+        let (app, _dir, file) = app_with_file();
+        let cookie = logged_in(&app).await;
+        let token = token_of(&app, &cookie).await;
+        let a = Some(ip4(41));
+        for _ in 0..MAX_FAILURES {
+            let res = send(
+                &app,
+                change_req(Some(&cookie), &token, (WRONG_FORM, NEW_FORM, NEW_FORM), a),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert!(text_of(res).await.contains(MSG_WRONG));
+        }
+        // Over the limit: 429 and no check, even with the right current password.
+        let res = send(
+            &app,
+            change_req(Some(&cookie), &token, (SECRET_FORM, NEW_FORM, NEW_FORM), a),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(text_of(res).await.contains(MSG_LIMITED));
+        // The same limiter as the login: this client cannot log in either.
+        assert_eq!(
+            login_status(&app, SECRET_FORM, ip4(41)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(file_hash(&file), secret_hash());
+        assert!(still_logged_in(&app, &cookie).await);
+        // Login failures count against a change too.
+        let b = ip4(42);
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(
+                login_status(&app, "nope", b).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let res = send(
+            &app,
+            change_req(
+                Some(&cookie),
+                &token,
+                (SECRET_FORM, NEW_FORM, NEW_FORM),
+                Some(b),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(file_hash(&file), secret_hash());
+    }
+
+    #[tokio::test]
+    async fn new_password_follows_the_rules_of_pfarm_passwd() {
+        let (app, _dir, file) = app_with_file();
+        let cookie = logged_in(&app).await;
+        let token = token_of(&app, &cookie).await;
+        let a = Some(ip4(43));
+        let cases = [
+            (
+                (SECRET_FORM, NEW_FORM, "a%20new%20test%20secreT"),
+                "do not match",
+            ),
+            ((SECRET_FORM, "short", "short"), "at least 12 characters"),
+            (
+                (SECRET_FORM, "elevenchars", "elevenchars"),
+                "at least 12 characters",
+            ),
+            ((SECRET_FORM, "", ""), "at least 12 characters"),
+        ];
+        for (fields, why) in cases {
+            let res = send(&app, change_req(Some(&cookie), &token, fields, a)).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{why}");
+            let text = text_of(res).await;
+            assert!(text.contains(why), "{why}");
+            assert!(text.contains("The password was not changed."));
+        }
+        assert_eq!(file_hash(&file), secret_hash());
+        // A refused new password is not a failed attempt: the client still has them all.
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(
+                login_status(&app, "nope", ip4(43)).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_password_is_in_force_at_once_and_ends_other_sessions() {
+        let (app, dir, file) = app_with_file();
+        let mine = logged_in(&app).await;
+        let other = logged_in(&app).await;
+        let third = logged_in(&app).await;
+        let token = token_of(&app, &mine).await;
+        let res = send(
+            &app,
+            change_req(
+                Some(&mine),
+                &token,
+                (SECRET_FORM, NEW_FORM, NEW_FORM),
+                Some(ip4(44)),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(SET_COOKIE).is_none());
+        let text = text_of(res).await;
+        assert!(text.contains(MSG_CHANGED));
+        // The session that made the change stays, with its token; the others are gone.
+        assert!(still_logged_in(&app, &mine).await);
+        assert_eq!(token_of(&app, &mine).await, token);
+        assert!(!still_logged_in(&app, &other).await);
+        assert!(!still_logged_in(&app, &third).await);
+        // In force without a restart: the old password fails, the new one works.
+        assert_eq!(
+            login_status(&app, SECRET_FORM, ip4(45)).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            login_status(&app, NEW_FORM, ip4(45)).await,
+            StatusCode::SEE_OTHER
+        );
+        // On disk: the new hash only, through a temporary file that is gone.
+        let stored = file_hash(&file);
+        assert!(stored.starts_with("$argon2id$"));
+        assert!(crate::cred::verify(NEW, &stored));
+        assert!(!crate::cred::verify(SECRET, &stored));
+        let on_disk = std::fs::read_to_string(&file).unwrap();
+        assert!(!on_disk.contains(NEW) && !on_disk.contains(SECRET));
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["admin.hash"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // A second change from the same session, back again, works the same way.
+        let res = send(
+            &app,
+            change_req(
+                Some(&mine),
+                &token,
+                (NEW_FORM, SECRET_FORM, SECRET_FORM),
+                Some(ip4(44)),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(crate::cred::verify(SECRET, &file_hash(&file)));
+    }
+
+    #[tokio::test]
+    async fn failed_write_changes_nothing() {
+        // A hash file path that cannot be written (its parent is a regular file), and no
+        // hash file at all.
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, "x").unwrap();
+        let unwritable = AppState::new(secret_hash())
+            .with_hash_file(blocker.join("admin.hash"))
+            .unwrap();
+        for app in [router(unwritable), app()] {
+            let mine = logged_in(&app).await;
+            let other = logged_in(&app).await;
+            let token = token_of(&app, &mine).await;
+            let res = send(
+                &app,
+                change_req(
+                    Some(&mine),
+                    &token,
+                    (SECRET_FORM, NEW_FORM, NEW_FORM),
+                    Some(ip4(46)),
+                ),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let text = text_of(res).await;
+            assert!(text.contains(MSG_FAILED));
+            assert!(text.contains("<h1>Settings</h1>"));
+            // The password in force is the old one, and no session ended.
+            assert_eq!(
+                login_status(&app, NEW_FORM, ip4(47)).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                login_status(&app, SECRET_FORM, ip4(47)).await,
+                StatusCode::SEE_OTHER
+            );
+            assert!(still_logged_in(&app, &mine).await);
+            assert!(still_logged_in(&app, &other).await);
+        }
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "x");
+    }
+
+    #[tokio::test]
+    async fn no_password_appears_in_a_response() {
+        let (app, _dir, _file) = app_with_file();
+        let cookie = logged_in(&app).await;
+        let token = token_of(&app, &cookie).await;
+        let mismatch = "another test secret";
+        let cases = [
+            (WRONG_FORM, NEW_FORM, NEW_FORM),
+            (SECRET_FORM, NEW_FORM, "another%20test%20secret"),
+            (SECRET_FORM, "short", "short"),
+            (SECRET_FORM, NEW_FORM, NEW_FORM),
+        ];
+        let mut responses = Vec::new();
+        for fields in cases {
+            responses.push(send(&app, change_req(Some(&cookie), &token, fields, None)).await);
+        }
+        // Over the limit (429) after failures from one client.
+        let ip = Some(ip4(48));
+        for _ in 0..=MAX_FAILURES {
+            responses.push(
+                send(
+                    &app,
+                    change_req(Some(&cookie), &token, (WRONG_FORM, NEW_FORM, NEW_FORM), ip),
+                )
+                .await,
+            );
+        }
+        let statuses: Vec<_> = responses.iter().map(|r| r.status().as_u16()).collect();
+        assert_eq!(&statuses[..4], [401, 400, 400, 200]);
+        assert_eq!(statuses.last(), Some(&429));
+        for res in responses {
+            for (name, value) in res.headers() {
+                let value = value.to_str().unwrap_or_default();
+                for pw in [SECRET, NEW, WRONG, mismatch, "short"] {
+                    assert!(!value.contains(pw), "{name}");
+                }
+            }
+            let text = text_of(res).await;
+            for pw in [SECRET, NEW, WRONG, mismatch, "short"] {
+                assert!(!text.contains(pw), "{pw} in a page");
+            }
+            for pw in [SECRET_FORM, NEW_FORM, WRONG_FORM] {
+                assert!(!text.contains(pw));
+            }
+        }
+        // The journal lines are fixed text.
+        for line in [LOG_CHANGED, LOG_FAILED] {
+            assert!(line.starts_with("pfarm: password change"));
+            for pw in [SECRET, NEW, WRONG] {
+                assert!(!line.contains(pw));
+            }
+        }
+    }
+
+    /// Logins with the old password racing a change: each one either ran wholly before the
+    /// change (its session is then ended by it) or after it (and fails). No session made with
+    /// the old password survives, whatever the order.
+    #[tokio::test]
+    async fn login_racing_a_change_gets_no_lasting_session() {
+        let (app, _dir, file) = app_with_file();
+        let mine = logged_in(&app).await;
+        let token = token_of(&app, &mine).await;
+        let mut logins = Vec::new();
+        for n in 0..6u8 {
+            let app = app.clone();
+            logins.push(tokio::spawn(async move {
+                send(&app, login_req(SECRET_FORM, Some(ip4(60 + n)))).await
+            }));
+        }
+        let change = {
+            let app = app.clone();
+            let mine = mine.clone();
+            tokio::spawn(async move {
+                send(
+                    &app,
+                    change_req(
+                        Some(&mine),
+                        &token,
+                        (SECRET_FORM, NEW_FORM, NEW_FORM),
+                        Some(ip4(59)),
+                    ),
+                )
+                .await
+                .status()
+            })
+        };
+        for n in 6..12u8 {
+            let app = app.clone();
+            logins.push(tokio::spawn(async move {
+                send(&app, login_req(SECRET_FORM, Some(ip4(60 + n)))).await
+            }));
+        }
+        assert_eq!(change.await.unwrap(), StatusCode::OK);
+        for login in logins {
+            let res = login.await.unwrap();
+            match res.status() {
+                StatusCode::SEE_OTHER => {
+                    let cookie = cookie_of(&res);
+                    assert!(
+                        !still_logged_in(&app, &cookie).await,
+                        "old session survived"
+                    );
+                }
+                StatusCode::UNAUTHORIZED => {}
+                other => panic!("unexpected {other}"),
+            }
+        }
+        assert!(still_logged_in(&app, &mine).await);
+        assert!(crate::cred::verify(NEW, &file_hash(&file)));
+    }
+
+    #[test]
+    fn end_others_keeps_one_session() {
+        let t0 = Instant::now();
+        let mut s = Sessions::default();
+        for id in ["a", "b", "c"] {
+            s.create(id.into(), format!("tok-{id}"), t0);
+        }
+        s.end_others("b");
+        assert!(s.is_valid("b", t0));
+        assert_eq!(s.check_token("b", Some("tok-b"), t0), TokenCheck::Ok);
+        assert!(!s.is_valid("a", t0) && !s.is_valid("c", t0));
+        assert_eq!(s.entries.len(), 1);
+    }
+
+    #[test]
+    fn with_hash_file_refuses_a_shared_state() {
+        let state = AppState::new(String::new());
+        assert!(state.clone().with_hash_file("x".into()).is_err());
+        assert!(state.with_hash_file("x".into()).is_ok());
     }
 
     fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

@@ -160,13 +160,58 @@ fn console_unit_carries_the_required_directives() {
         );
         assert_eq!(section_of(&text, key), ["[Unit]", "[Unit]"], "{u}: {key}");
     }
-    has_one(&d, "ConditionFileNotEmpty", "/etc/pfarm/admin.hash", u);
+    has_one(&d, "ConditionFileNotEmpty", "/var/lib/pfarm/admin.hash", u);
     has_one(
         &d,
         "ExecStart",
         "/usr/local/bin/pfarm serve --config /etc/pfarm/pfarm.toml",
         u,
     );
+}
+
+const HASH_FILE: &str = "/var/lib/pfarm/admin.hash";
+
+/// The default hash file is one path in the config default, the packaged config, the
+/// console unit, install.sh and the READMEs.
+#[test]
+fn hash_file_path_agrees_everywhere() {
+    let config_rs = std::fs::read_to_string(repo().join("crates/pfarm/src/config.rs")).unwrap();
+    assert!(config_rs.contains(&format!(
+        "pub const DEFAULT_HASH_FILE: &str = \"{HASH_FILE}\";"
+    )));
+    assert!(read("pfarm.toml").contains(&format!("# hash_file = \"{HASH_FILE}\"")));
+    let d = directives(&read("systemd/pfarm.service"));
+    assert_eq!(values(&d, "ConditionFileNotEmpty"), [HASH_FILE]);
+    // The console writes in its state directory, which is the folder of the hash file.
+    has_one(&d, "StateDirectory", "pfarm", "pfarm.service");
+    let install = read("install.sh");
+    assert!(install.contains("HASH=$ROOT/var/lib/pfarm/admin.hash"));
+    let readme = read("README.md");
+    assert!(readme.contains(&format!(
+        "`{HASH_FILE}` (the password hash), only when absent"
+    )));
+    assert!(readme.contains(&format!("ConditionFileNotEmpty={HASH_FILE}")));
+    // The old path appears only where the move from it is described.
+    for (name, text) in [
+        ("config.rs", config_rs.as_str()),
+        ("pfarm.toml", read("pfarm.toml").as_str()),
+        ("pfarm.service", read("systemd/pfarm.service").as_str()),
+    ] {
+        assert!(!text.contains("/etc/pfarm/admin.hash"), "{name}");
+    }
+}
+
+/// The helper runs as root but must not read the hash: no capability that bypasses file
+/// permissions, and the hash file is pfarm's, mode 0600 (install test below).
+#[test]
+fn helper_cannot_read_the_hash_file() {
+    let text = read("systemd/pfarm-helper.service");
+    assert!(!text.contains("CAP_DAC_"));
+    assert!(!text.contains("CAP_FOWNER"));
+    assert!(!text.contains("CAP_SYS_ADMIN"));
+    let d = directives(&text);
+    assert!(values(&d, "ReadWritePaths").is_empty());
+    assert!(values(&d, "StateDirectory").is_empty());
 }
 
 #[test]
@@ -447,8 +492,8 @@ mod unix {
         ),
         ("/etc/pfarm", "root:pfarm", 0o750),
         ("/etc/pfarm/pfarm.toml", "root:pfarm", 0o640),
-        ("/etc/pfarm/admin.hash", "pfarm:pfarm", 0o600),
         ("/var/lib/pfarm", "pfarm:pfarm", 0o750),
+        ("/var/lib/pfarm/admin.hash", "pfarm:pfarm", 0o600),
     ];
 
     #[test]
@@ -475,11 +520,16 @@ mod unix {
             read("pfarm.toml")
         );
         assert_eq!(
-            std::fs::metadata(s.root.join("etc/pfarm/admin.hash"))
+            std::fs::metadata(s.root.join("var/lib/pfarm/admin.hash"))
                 .unwrap()
                 .len(),
             0
         );
+        // Nothing at the old path, and no staged file left.
+        assert!(!s.root.join("etc/pfarm/admin.hash").exists());
+        assert!(!s.root.join("etc/pfarm/admin.hash.pfarm-new").exists());
+        assert!(!text(&out.stdout).contains("moved:"));
+        assert!(!text(&out.stdout).contains("note:"));
         assert!(!s
             .root
             .join("etc/systemd/system/pfarm-helper.service.d")
@@ -546,7 +596,7 @@ mod unix {
         let s = stage();
         install(&s, &[]);
         let config = s.root.join("etc/pfarm/pfarm.toml");
-        let hash = s.root.join("etc/pfarm/admin.hash");
+        let hash = s.root.join("var/lib/pfarm/admin.hash");
         std::fs::write(&config, "listen = \"192.0.2.1:8443\"\n").unwrap();
         std::fs::write(&hash, "$argon2id$placeholder\n").unwrap();
         std::fs::write(s.bin.join("pfarm"), "fake pfarm 2\n").unwrap();
@@ -567,16 +617,164 @@ mod unix {
         );
         let o = text(&out.stdout);
         assert!(o.contains("kept: /etc/pfarm/pfarm.toml"));
-        assert!(o.contains("kept: /etc/pfarm/admin.hash"));
+        assert!(o.contains("kept: /var/lib/pfarm/admin.hash"));
         assert!(o.contains("skip: systemctl restart pfarm.service"));
         let own = owners(&out);
-        assert!(!own.contains_key("/etc/pfarm/admin.hash"));
+        assert!(!own.contains_key("/var/lib/pfarm/admin.hash"));
         assert!(!own.contains_key("/etc/pfarm/pfarm.toml"));
         // The config directory's mode and owner are set again on every run.
         assert_eq!(
             own.get("/etc/pfarm"),
             Some(&("root:pfarm".to_string(), "0750".to_string()))
         );
+    }
+
+    const OLD: &str = "etc/pfarm/admin.hash";
+    const NEW: &str = "var/lib/pfarm/admin.hash";
+    const PHC: &str = "$argon2id$placeholder-old\n";
+
+    /// A v0.4.0 layout: config and a set hash file in /etc/pfarm, no /var/lib/pfarm/admin.hash.
+    fn old_layout(s: &Stage, config: Option<&str>) {
+        install(s, &[]);
+        std::fs::remove_file(s.root.join(NEW)).unwrap();
+        std::fs::write(s.root.join(OLD), PHC).unwrap();
+        std::fs::set_permissions(s.root.join(OLD), std::fs::Permissions::from_mode(0o600)).unwrap();
+        if let Some(c) = config {
+            std::fs::write(s.root.join("etc/pfarm/pfarm.toml"), c).unwrap();
+        }
+    }
+
+    #[test]
+    fn old_hash_file_is_moved_once() {
+        for new_empty in [false, true] {
+            let s = stage();
+            old_layout(&s, None);
+            if new_empty {
+                // An empty file at the new path (a run of a newer install.sh before passwd).
+                std::fs::write(s.root.join(NEW), "").unwrap();
+            }
+            let out = install(&s, &[]);
+            let o = text(&out.stdout);
+            assert!(
+                o.contains("moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash"),
+                "{o}"
+            );
+            assert!(!s.root.join(OLD).exists());
+            assert!(!s.root.join("etc/pfarm/admin.hash.pfarm-new").exists());
+            assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
+            assert_eq!(mode(&s.root.join(NEW)), 0o600);
+            assert_eq!(
+                owners(&out).get("/var/lib/pfarm/admin.hash"),
+                Some(&("pfarm:pfarm".to_string(), "0600".to_string()))
+            );
+            assert!(o.contains("skip: systemctl restart pfarm.service"));
+            assert!(!o.contains("note:"));
+            // The second run changes nothing.
+            let out = install(&s, &[]);
+            let o = text(&out.stdout);
+            assert!(!o.contains("moved:"));
+            assert!(o.contains("kept: /var/lib/pfarm/admin.hash"));
+            assert!(!owners(&out).contains_key("/var/lib/pfarm/admin.hash"));
+            assert!(!s.root.join(OLD).exists());
+            assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
+            assert_eq!(mode(&s.root.join(NEW)), 0o600);
+        }
+    }
+
+    #[test]
+    fn a_set_new_hash_file_is_never_overwritten_by_the_old_one() {
+        let s = stage();
+        old_layout(&s, None);
+        std::fs::write(s.root.join(NEW), "$argon2id$placeholder-new\n").unwrap();
+        let o = text(&install(&s, &[]).stdout);
+        assert!(!o.contains("moved:"));
+        assert!(o.contains("kept: /var/lib/pfarm/admin.hash"));
+        assert!(o.contains("note: /etc/pfarm/admin.hash is not used any more"));
+        assert_eq!(
+            std::fs::read_to_string(s.root.join(NEW)).unwrap(),
+            "$argon2id$placeholder-new\n"
+        );
+        assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
+    }
+
+    /// A config that still names the old path: install.sh does not edit it, keeps the old file
+    /// (the console reads it) and puts a copy at the new path, so the unit's condition holds.
+    #[test]
+    fn config_naming_the_old_path_keeps_it() {
+        let config = "listen = \"192.0.2.1:8443\"\nhash_file = \"/etc/pfarm/admin.hash\"\n";
+        let s = stage();
+        old_layout(&s, Some(config));
+        let out = install(&s, &[]);
+        let o = text(&out.stdout);
+        assert!(o.contains("copied: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash"));
+        assert!(!o.contains("moved:"));
+        let notes: Vec<_> = o.lines().filter(|l| l.starts_with("note:")).collect();
+        assert_eq!(notes.len(), 1, "{o}");
+        assert!(notes[0].contains("sets hash_file to /etc/pfarm/admin.hash"));
+        assert_eq!(
+            std::fs::read_to_string(s.root.join("etc/pfarm/pfarm.toml")).unwrap(),
+            config
+        );
+        assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
+        assert_eq!(mode(&s.root.join(OLD)), 0o600);
+        assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
+        assert_eq!(mode(&s.root.join(NEW)), 0o600);
+        assert!(o.contains("skip: systemctl restart pfarm.service"));
+        // The second run changes nothing and says the same note.
+        let o = text(&install(&s, &[]).stdout);
+        assert!(!o.contains("copied:"));
+        assert!(o.contains("kept: /var/lib/pfarm/admin.hash"));
+        assert_eq!(o.lines().filter(|l| l.starts_with("note:")).count(), 1);
+        assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
+        assert_eq!(std::fs::read_to_string(s.root.join(NEW)).unwrap(), PHC);
+        // A commented line is not a setting.
+        let s = stage();
+        old_layout(&s, Some("# hash_file = \"/etc/pfarm/admin.hash\"\n"));
+        let o = text(&install(&s, &[]).stdout);
+        assert!(o.contains("moved:"));
+        assert!(!o.contains("note:"));
+    }
+
+    /// pfarm may write in /var/lib/pfarm: a link or a non-file there is refused, and nothing
+    /// is written through it.
+    #[test]
+    fn a_link_at_the_new_hash_path_is_refused() {
+        let s = stage();
+        install(&s, &[]);
+        let target = s._dir.path().join("target");
+        std::fs::write(&target, "untouched\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::remove_file(s.root.join(NEW)).unwrap();
+        std::os::unix::fs::symlink(&target, s.root.join(NEW)).unwrap();
+        std::fs::write(s.root.join(OLD), PHC).unwrap();
+        let out = sh(
+            "install.sh",
+            &[
+                "--bin-dir",
+                s.bin.to_str().unwrap(),
+                "--root",
+                s.root.to_str().unwrap(),
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("not a regular file"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+        assert_eq!(mode(&target), 0o644);
+        assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
+        // A directory there is refused the same way.
+        std::fs::remove_file(s.root.join(NEW)).unwrap();
+        std::fs::create_dir(s.root.join(NEW)).unwrap();
+        let out = sh(
+            "install.sh",
+            &[
+                "--bin-dir",
+                s.bin.to_str().unwrap(),
+                "--root",
+                s.root.to_str().unwrap(),
+            ],
+        );
+        assert!(!out.status.success());
+        assert_eq!(std::fs::read_to_string(s.root.join(OLD)).unwrap(), PHC);
     }
 
     /// Every path under the staging root is an allowed install path or one of its parents.
@@ -624,7 +822,7 @@ mod unix {
         }
         for kept in [
             "etc/pfarm/pfarm.toml",
-            "etc/pfarm/admin.hash",
+            "var/lib/pfarm/admin.hash",
             "var/lib/pfarm",
         ] {
             assert!(s.root.join(kept).exists(), "{kept} removed without --purge");

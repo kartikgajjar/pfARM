@@ -4,10 +4,11 @@
 # Usage: install.sh [--bin-dir DIR] [--capture-if IF] [--root DIR]
 #
 # Installs /usr/local/bin/pfarm and /usr/local/bin/pfarm-helper, the two units in
-# /etc/systemd/system, /etc/pfarm/pfarm.toml and an empty /etc/pfarm/admin.hash (both only
+# /etc/systemd/system, /etc/pfarm/pfarm.toml and an empty /var/lib/pfarm/admin.hash (both only
 # when absent), creates the system user and group pfarm, enables both units, starts the
 # helper, and starts the console when the hash file is not empty. Run again, it is the
-# upgrade: new binaries and units, restart. It never touches the firewall, DHCP or DNS.
+# upgrade: new binaries and units, restart. A hash file in /etc/pfarm (v0.4.0 and before) is
+# moved to /var/lib/pfarm once. It never touches the firewall, DHCP or DNS.
 #
 #   --bin-dir DIR     where pfarm and pfarm-helper are (default: this script's folder)
 #   --capture-if IF   write the capture drop-in for interface IF (CAP_NET_RAW, AF_PACKET)
@@ -128,11 +129,13 @@ run() {
     fi
 }
 
-# own USER:GROUP MODE PATH: sets the mode, and the owner (printed with --root).
+# own USER:GROUP MODE PATH [FINAL]: sets the mode, and the owner (printed with --root). FINAL
+# is the path a staged file is then renamed to; the printed line names it.
 own() {
     chmod "$2" "$3"
     if [ -n "$ROOT" ]; then
-        printf 'owner %s %s %s\n' "$1" "$2" "${3#"$ROOT"}"
+        OWN_SHOWN=${4:-$3}
+        printf 'owner %s %s %s\n' "$1" "$2" "${OWN_SHOWN#"$ROOT"}"
     else
         chown "$1" "$3"
     fi
@@ -206,18 +209,51 @@ if [ -e "$ROOT/etc/pfarm/pfarm.toml" ]; then
 else
     put "$HERE/pfarm.toml" "$ROOT/etc/pfarm/pfarm.toml" root:pfarm 0640
 fi
-HASH=$ROOT/etc/pfarm/admin.hash
-if [ -e "$HASH" ]; then
-    printf 'kept: /etc/pfarm/admin.hash\n'
-else
-    : >"$HASH"
-    own pfarm:pfarm 0600 "$HASH"
-fi
 
 # /var/lib/pfarm: made here when absent; the console unit (StateDirectory) keeps it.
 if [ ! -d "$ROOT/var/lib/pfarm" ]; then
     mkdir "$ROOT/var/lib/pfarm"
     own pfarm:pfarm 0750 "$ROOT/var/lib/pfarm"
+fi
+
+# The hash file /var/lib/pfarm/admin.hash, pfarm:pfarm 0600, which the console replaces when
+# the admin secret changes. pfarm may write in /var/lib/pfarm, so this script never writes,
+# chmods or chowns through a name there. The file is made in /etc/pfarm (root's), given its
+# owner and mode, then renamed into place. A hash file in /etc/pfarm is moved once; while the
+# config still names it, it is copied and kept, so the console keeps reading it.
+HASH=$ROOT/var/lib/pfarm/admin.hash
+OLD_HASH=$ROOT/etc/pfarm/admin.hash
+STAGED=$ROOT/etc/pfarm/admin.hash.pfarm-new
+if [ -L "$HASH" ] || { [ -e "$HASH" ] && [ ! -f "$HASH" ]; }; then
+    die "/var/lib/pfarm/admin.hash is not a regular file; remove it, then run install.sh again"
+fi
+OLD_IN_CONFIG=no
+TAB=$(printf '\t')
+if grep -q "^[ $TAB]*hash_file[ $TAB]*=.*/etc/pfarm/admin\\.hash" "$ROOT/etc/pfarm/pfarm.toml"; then
+    OLD_IN_CONFIG=yes
+fi
+rm -f -- "$STAGED"
+if [ -f "$OLD_HASH" ] && [ -s "$OLD_HASH" ] && [ ! -s "$HASH" ]; then
+    cp -- "$OLD_HASH" "$STAGED"
+    own pfarm:pfarm 0600 "$STAGED" "$HASH"
+    mv -f -- "$STAGED" "$HASH"
+    if [ "$OLD_IN_CONFIG" = yes ]; then
+        printf 'copied: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash (kept the old file, the config names it)\n'
+    else
+        rm -f -- "$OLD_HASH"
+        printf 'moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash\n'
+    fi
+elif [ -e "$HASH" ]; then
+    printf 'kept: /var/lib/pfarm/admin.hash\n'
+else
+    : >"$STAGED"
+    own pfarm:pfarm 0600 "$STAGED" "$HASH"
+    mv -f -- "$STAGED" "$HASH"
+fi
+if [ "$OLD_IN_CONFIG" = yes ]; then
+    printf 'note: /etc/pfarm/pfarm.toml sets hash_file to /etc/pfarm/admin.hash, which the console cannot replace; remove that line, then restart pfarm.service\n'
+elif [ -e "$OLD_HASH" ]; then
+    printf 'note: /etc/pfarm/admin.hash is not used any more (the hash is in /var/lib/pfarm/admin.hash); remove it\n'
 fi
 
 run systemctl daemon-reload
