@@ -35,8 +35,9 @@ const VIEW_H: f64 = TOP + HEIGHT + BOTTOM;
 /// Label size on the small device charts, in viewBox units (style.css `svg.chart.small text`).
 /// The small chart is at most 30rem = 480 CSS px wide (16 px per rem) for a viewBox `VIEW_W`
 /// wide, so one unit is 480 / 842 = 0.570 px and 20 units render 11.4 px high (at least 11).
-#[cfg(test)]
 const SMALL_LABEL: f64 = 20.0;
+/// Widest a character of a label can be, as a share of the label size (generous for sans-serif).
+const CHAR_EM: f64 = 0.6;
 /// Widest CSS width of a small chart, in px (30rem).
 #[cfg(test)]
 const SMALL_MAX_PX: f64 = 30.0 * 16.0;
@@ -71,9 +72,12 @@ pub struct Frame {
 }
 
 /// `bars`: the legend names the left and right bar; otherwise a solid and a dashed line.
-fn frame(bars: bool) -> Frame {
+/// The legend starts right of the caption (`caption`, at the small label size) whatever its
+/// length, and never left of its usual place.
+fn frame(bars: bool, caption: &str) -> Frame {
     let n = |v: f64| format!("{v:.1}");
-    let key = if bars { 250.0 } else { 310.0 };
+    let after_caption = caption.chars().count() as f64 * SMALL_LABEL * CHAR_EM + 16.0;
+    let key = after_caption.max(if bars { 250.0 } else { 310.0 });
     let (a2, at, b1, b2, bt) = if bars {
         (
             key + 18.0,
@@ -354,6 +358,7 @@ fn chart(
             at(i)
         ));
     }
+    let caption = format!("{} per 10 minutes", bytes(max));
     Chart {
         title: format!("{heading}: download and upload per 10 minutes, last 24 hours"),
         heading,
@@ -364,8 +369,8 @@ fn chart(
         folded: false,
         down: points(&down, max),
         up: points(&up, max),
-        frame: frame(false),
-        caption: format!("{} per 10 minutes", bytes(max)),
+        frame: frame(false, &caption),
+        caption,
         max_text: bytes(max),
         x_labels: [0, BUCKETS / 4, BUCKETS / 2, BUCKETS * 3 / 4, BUCKETS - 1]
             .into_iter()
@@ -554,6 +559,7 @@ fn day_chart(
             bytes(b[1])
         ));
     }
+    let caption = format!("{} per day", bytes(max));
     DayChart {
         title: format!("{heading}: download and upload per day, last 30 days"),
         heading,
@@ -561,8 +567,8 @@ fn day_chart(
         class_name,
         drawn: !bars.is_empty(),
         bars,
-        frame: frame(true),
-        caption: format!("{} per day", bytes(max)),
+        frame: frame(true, &caption),
+        caption,
         max_text: bytes(max),
         x_labels: [0, last / 4, last / 2, last * 3 / 4, last]
             .into_iter()
@@ -1519,7 +1525,7 @@ mod tests {
     fn labels_sit_in_the_margins_and_small_ones_are_readable() {
         let num = |s: &str| s.parse::<f64>().unwrap();
         for bars in [false, true] {
-            let f = frame(bars);
+            let f = frame(bars, "4.0 MB per day");
             assert!(num(&f.caption_y) < TOP, "caption above the plot");
             assert!(num(&f.key_y) < TOP, "legend above the plot");
             assert!(num(&f.x_label_y) > num(&f.base), "times below the plot");
@@ -1532,13 +1538,55 @@ mod tests {
         }
         // 20 units at 30rem (480 px) wide for a 842-unit viewBox: 20 * 480 / 842 = 11.4 px.
         const { assert!(SMALL_LABEL * SMALL_MAX_PX / VIEW_W >= 11.0) };
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let css =
-            std::fs::read_to_string(std::path::Path::new(dir).join("static/style.css")).unwrap();
+        let css = include_str!("../static/style.css");
         assert!(css.contains(&format!(
             "svg.chart.small text {{ font-size: {}px; }}",
             SMALL_LABEL as u32
         )));
+    }
+
+    /// The text of the caption (at x = 0, small label size) ends before the legend starts, and
+    /// the legend ends inside the viewBox, for the longest values.
+    #[test]
+    fn a_large_top_value_does_not_run_into_the_legend() {
+        let num = |s: &str| s.parse::<f64>().unwrap();
+        for caption in [
+            "1023.9 GB per 10 minutes",
+            "18446.7 PB per 10 minutes",
+            "1023.9 GB per day",
+            "18446.7 PB per day",
+        ] {
+            let bars = caption.ends_with("day");
+            let f = frame(bars, caption);
+            let caption_end = caption.chars().count() as f64 * SMALL_LABEL * CHAR_EM;
+            assert!(num(&f.a1) > caption_end, "{caption}");
+            // The last legend text: "Upload, right bar" (17 characters) or "Upload" (6).
+            let last = if bars { 17.0 } else { 6.0 };
+            assert!(
+                num(&f.bt) + last * SMALL_LABEL * CHAR_EM <= VIEW_W,
+                "{caption}"
+            );
+        }
+        // Rendered, with 1023.9 GB in one bucket.
+        let (_d, t) = traffic();
+        let now = T0 + 3600;
+        let html = t
+            .with_core(|core| {
+                core.stats.wan.add(now - 1200, 999_900_000_000, 5);
+                core.stats.wan.add(now - 60, 5, 5);
+                page(&core.stats, now, true, None)
+            })
+            .render()
+            .unwrap();
+        assert!(html.contains(">999.9 GB per 10 minutes</text>"));
+        let key = html
+            .split("<line class=\"key-down\" x1=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(num(key) > "1023.9 GB per 10 minutes".len() as f64 * SMALL_LABEL * CHAR_EM);
     }
 
     #[test]
