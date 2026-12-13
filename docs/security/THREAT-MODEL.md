@@ -41,6 +41,19 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Elevation: the helper keeps only CAP_NET_ADMIN (CAP_NET_RAW only with the capture drop-in); the console has no
   capability; both units are sandboxed.
 
+## R040-1: trend charts, password change, data reset
+- Spoofing: a forged cross-site request to the new POST routes -> per-session CSRF token, Origin check,
+  SameSite=Strict (R3); the current password is asked again for both actions.
+- Tampering: the console now writes its own hash file and deletes its own history files -> only those paths;
+  no write to firewall, DHCP or DNS; the helper keeps no write path.
+- Repudiation: password change and reset are logged to the journal, without secrets.
+- Information disclosure: charts show the same per-device data as the Traffic page, behind the same login;
+  device names in SVG are escaped; no inline style or script, CSP unchanged.
+- Denial of service: charts are computed on request from bounded data; the 30-day read is capped and cached for
+  the hour; the password check stays behind the limiter and the one-at-a-time gate.
+- Elevation: none intended; a compromised console could already read the hash, and with R4 can replace it
+  (accepted with the hash location decision, to confirm).
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).

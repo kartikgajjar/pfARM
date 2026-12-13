@@ -765,6 +765,44 @@
           "brief": "docs/briefs/R030-1-R2.md"
         }
       ]
+    },
+    {
+      "id": "R040-1",
+      "title": "Console: trend charts, password change and data reset (#6)",
+      "status": "in work",
+      "created": "2026-12-12",
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Trends page: last 24 hours",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "GET /trends needs a session exactly like /traffic (no session: the same redirect to /login) and is linked in the navigation of every page behind the login. It shows the last 24 hours in 10-minute buckets (144 points) computed from the in-memory rings: one chart for WAN download and upload, and one small chart for each of the five devices with the most traffic in the last 24 hours. /trends?device=<ip> shows that one device, parsed with the Traffic page's device_param; a device without data gives an empty state, not an error.",
+            "Charts are inline SVG produced by Askama templates: no script element, no style attribute, no external reference (no href, xlink or url()), and the CSP constant is unchanged. A test checks all of that on the rendered page. Colours and strokes come from classes in static/style.css and download and upload differ by more than colour (for example a dashed line).",
+            "Every chart has an SVG title, shows its scale (largest bucket value with a unit from the existing bytes formatting, first and last time in UTC) and has a text line with the 24-hour total and the peak bucket, so the numbers can be read without the picture. With fewer than two buckets holding data the page says it is still collecting instead of drawing.",
+            "A device name containing markup (for example <script> and a double quote) appears escaped everywhere on the page, including inside the SVG; a test renders the page with such a name.",
+            "No new timer, no file read or write, no automatic refresh on this page, and no new state kept between requests. A test renders the page with 64 devices and full rings within the same time bound the existing many-devices Traffic test uses.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R040-1-R1.md"
+        },
+        {
+          "id": "R2",
+          "title": "Trends: last 30 days from the hourly files",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "/trends also shows the last 30 days as daily totals (one bar per UTC day, up to 30): one chart for WAN download and upload and one for each of the five devices with the most traffic in those days, read from <state_dir>/history/YYYY-MM-DD.jsonl as written by HistoryFile. The current day is completed from memory or marked as partial, and the page says which.",
+            "The reader treats the files as untrusted: only names matching YYYY-MM-DD.jsonl within the last 31 days are opened, a file larger than a fixed cap is skipped, a line that is not valid JSON or lacks the expected fields is skipped, numbers are added with saturation, and the page shows how many files and lines were skipped when that is not zero. Tests cover a truncated last line, a huge number, a wrong type, an oversized file and a symbolic link or directory in place of a file; none panics.",
+            "The files are read at most once per hour: the daily totals are cached in memory with the hour they were read in, bounded to 31 days and the device cap of history.rs; a test shows a second request in the same hour does not read the directory again and that the cache cannot exceed its bound. The read runs off the async thread (spawn_blocking), as the password check does.",
+            "The 30-day charts follow the same rules as the 24-hour charts of R1: inline SVG with no script, style attribute or external reference, title, scale and text totals, escaped device names; with no history file yet the section says so instead of drawing.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all); no new crate in Cargo.lock."
+          ],
+          "human_look": false
+        }
+      ]
     }
   ]
 }
