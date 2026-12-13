@@ -732,7 +732,7 @@
     {
       "id": "R030-1",
       "title": "Packaging: systemd units, install and uninstall scripts, default config (#5)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-12",
       "rows": [
         {

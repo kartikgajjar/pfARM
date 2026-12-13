@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0 (2026-12-12)
+
+R030-1: Packaging: systemd units, install and uninstall scripts, default config (#5)
+
+- Units, default config, install and uninstall scripts
+- Version 0.4.0
+
 ## v0.3.0 (2026-12-12)
 
 PF-1: Read-only router console (first milestone) (#3)
