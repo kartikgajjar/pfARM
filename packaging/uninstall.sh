@@ -4,7 +4,7 @@
 # Usage: uninstall.sh [--purge] [--root DIR]
 #
 # Stops and disables both units, removes the units, their drop-ins and the two binaries.
-# Keeps /etc/pfarm (config, password hash) and /var/lib/pfarm (certificate, key, history)
+# Keeps /etc/pfarm (config) and /var/lib/pfarm (password hash, certificate, key, history)
 # unless --purge is given; --purge also removes those and the user and group pfarm.
 #
 #   --root DIR   remove under DIR; no user, group or systemctl command runs. Needs no root.
@@ -110,6 +110,8 @@ rm -f -- "$ROOT/etc/systemd/system/pfarm.service" "$ROOT/etc/systemd/system/pfar
 rm -rf -- "$ROOT/etc/systemd/system/pfarm.service.d" "$ROOT/etc/systemd/system/pfarm-helper.service.d"
 rm -f -- "$ROOT/usr/local/bin/pfarm" "$ROOT/usr/local/bin/pfarm-helper" \
     "$ROOT/usr/local/bin/pfarm.pfarm-new" "$ROOT/usr/local/bin/pfarm-helper.pfarm-new"
+# The root-owned staging directory an interrupted install may have left.
+rm -rf -- "$ROOT/var/lib/pfarm-install"
 run systemctl daemon-reload
 
 if [ "$PURGE" = yes ]; then

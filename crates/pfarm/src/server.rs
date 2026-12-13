@@ -49,7 +49,8 @@ pub fn run(config: &Config) -> Result<(), String> {
             config.leases_file.clone(),
             config.query_log.clone(),
         ))
-        .with_traffic(traffic.clone())?;
+        .with_traffic(traffic.clone())?
+        .with_hash_file(config.hash_file.clone())?;
     state.set_helper_socket(&config.helper_socket);
     let app = web::router(state);
 

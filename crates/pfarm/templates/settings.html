@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+
+<section>
+<h2>Password</h2>
+{% if let Some(msg) = done %}<p>{{ msg }}</p>{% endif %}
+{% if let Some(msg) = error %}<p class="error">{{ msg }}</p>{% endif %}
+<p class="note">At least {{ crate::cred::MIN_LEN }} characters. All other sessions end when the password changes; this one stays.</p>
+<form method="post" action="/settings/password"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+<label>New password <input type="password" name="new" autocomplete="new-password" required></label>
+<label>New password again <input type="password" name="again" autocomplete="new-password" required></label>
+<button type="submit">Change password</button>
+</form>
+</section>
+{% endblock %}

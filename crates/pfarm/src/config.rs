@@ -42,7 +42,8 @@ impl Default for Config {
     }
 }
 
-pub const DEFAULT_HASH_FILE: &str = "/etc/pfarm/admin.hash";
+/// In the console's state directory, so the console can replace it (password change).
+pub const DEFAULT_HASH_FILE: &str = "/var/lib/pfarm/admin.hash";
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
@@ -65,7 +66,7 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c.listen, "127.0.0.1:8443".parse().unwrap());
         assert_eq!(c.state_dir, PathBuf::from("/var/lib/pfarm"));
-        assert_eq!(c.hash_file, PathBuf::from("/etc/pfarm/admin.hash"));
+        assert_eq!(c.hash_file, PathBuf::from("/var/lib/pfarm/admin.hash"));
         assert_eq!(c, Config::default());
         assert_eq!(c.leases_file, PathBuf::from("/etc/pihole/dhcp.leases"));
         assert_eq!(c.query_log, PathBuf::from("/var/log/pihole/pihole.log"));

@@ -33,29 +33,159 @@ pub fn verify(pw: &str, phc: &str) -> bool {
         .is_ok()
 }
 
-/// Writes the hash (and nothing else) to `path`, mode 0600 on unix.
+/// Opens `path` for `write_hash_file`: created when absent (mode 0600), never truncated here.
+/// On unix the open does not follow a symbolic link at the last name (O_NOFOLLOW, so a link
+/// fails with ELOOP) and does not wait on a FIFO (O_NONBLOCK); after it the open file must be
+/// a regular file with one link (a hard link to another file is refused). Nothing is written
+/// before these checks.
+fn open_hash_file(path: &Path) -> Result<std::fs::File, String> {
+    let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(err)?;
+    let opened = file.metadata().map_err(err)?;
+    if !opened.is_file() {
+        return Err(format!(
+            "cannot write {}: it is not a regular file (remove it first)",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.nlink() != 1 {
+            return Err(format!(
+                "cannot write {}: it has {} names (hard links); remove it first",
+                path.display(),
+                opened.nlink()
+            ));
+        }
+    }
+    Ok(file)
+}
+
+/// Writes the hash (and nothing else) to `path`, mode 0600 on unix. `pfarm passwd` uses it:
+/// an existing file is written in place, so its owner stays (root running `pfarm passwd` on
+/// the `pfarm` user's file leaves it to `pfarm`). The file sits in a directory the console's
+/// user may write, so a name that is not a regular file (a symbolic link, a FIFO) or a file
+/// with another name too is refused (`open_hash_file`), and after the open the file is checked
+/// to be the one at `path` before it is truncated.
 pub fn write_hash_file(path: &Path, phc: &str) -> Result<(), String> {
     let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let not_regular = || {
+        format!(
+            "cannot write {}: it is not a regular file (remove it first)",
+            path.display()
+        )
+    };
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(err)?;
         }
     }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_file() => return Err(not_regular()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(err(e)),
+    }
+    let mut file = open_hash_file(path)?;
+    let named = std::fs::symlink_metadata(path).map_err(err)?;
+    if !named.file_type().is_file() {
+        return Err(not_regular());
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().map_err(err)?;
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return Err(format!(
+                "cannot write {}: the file changed while it was opened",
+                path.display()
+            ));
+        }
     }
-    let mut file = opts.open(path).map_err(err)?;
+    file.set_len(0).map_err(err)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(err)?;
     }
-    writeln!(file, "{phc}").map_err(err)
+    writeln!(file, "{phc}").map_err(err)?;
+    file.sync_all().map_err(err)
+}
+
+/// The fixed suffix of the temporary file `replace_hash_file` writes next to the hash file
+/// (the same suffix `install.sh` uses for its temporary names).
+pub const TEMP_SUFFIX: &str = ".pfarm-new";
+
+/// Replaces the hash file atomically, for the console's password change: a temporary file
+/// `<name>.pfarm-new` in the same directory (a leftover is removed first, a symbolic link
+/// included, without following it) is created new with mode 0600, written and synced, then
+/// renamed over `path`; on unix the directory is synced after the rename. On an error before
+/// the rename, `path` is untouched and the temporary file is removed. Errors name the path
+/// and the system error only.
+pub fn replace_hash_file(path: &Path, phc: &str) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let Some(name) = path.file_name() else {
+        return Err(format!("cannot write {}: no file name", path.display()));
+    };
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut temp_name = name.to_os_string();
+    temp_name.push(TEMP_SUFFIX);
+    let temp = dir.join(temp_name);
+    // remove_file removes a link itself, never its target.
+    match std::fs::remove_file(&temp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(err(e)),
+    }
+    let written = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        // create_new: O_CREAT | O_EXCL, which fails on any existing name, a link included.
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&temp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        writeln!(file, "{phc}")?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err(e));
+    }
+    #[cfg(unix)]
+    {
+        // The rename is done and either file is whole; a failed directory sync only puts the
+        // rename's durability across a power cut at risk, so it is reported, not returned.
+        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            eprintln!(
+                "pfarm: hash file replaced; syncing {} failed: {e}",
+                dir.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Reads and validates the stored hash.
@@ -123,6 +253,149 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[cfg(unix)]
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn replace_writes_through_a_temporary_file_and_a_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin.hash");
+        let temp = dir.path().join("admin.hash.pfarm-new");
+        std::fs::write(&path, "old\n").unwrap();
+        // A leftover temporary file of an interrupted change is replaced, not appended to.
+        std::fs::write(&temp, "leftover junk\n").unwrap();
+        replace_hash_file(&path, "$argon2id$new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "$argon2id$new\n");
+        assert!(temp.symlink_metadata().is_err(), "temporary file left");
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(names.len(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(mode_of(&path), 0o600);
+            // A new file, renamed over the old one: another inode.
+            let before = std::fs::metadata(&path).unwrap().ino();
+            replace_hash_file(&path, "$argon2id$newer").unwrap();
+            assert_ne!(std::fs::metadata(&path).unwrap().ino(), before);
+            assert_eq!(mode_of(&path), 0o600);
+        }
+        // An absent file is created.
+        let fresh = dir.path().join("fresh.hash");
+        replace_hash_file(&fresh, "$argon2id$x").unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "$argon2id$x\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_does_not_follow_a_leftover_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "keep\n").unwrap();
+        let sub = dir.path().join("state");
+        std::fs::create_dir(&sub).unwrap();
+        let path = sub.join("admin.hash");
+        std::os::unix::fs::symlink(&outside, sub.join("admin.hash.pfarm-new")).unwrap();
+        replace_hash_file(&path, "$argon2id$new").unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "$argon2id$new\n");
+        assert!(!path.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(sub.join("admin.hash.pfarm-new").symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn failed_replace_leaves_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // The parent is a regular file: nothing can be created there (root included).
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, "x").unwrap();
+        assert!(replace_hash_file(&blocker.join("admin.hash"), "$argon2id$new").is_err());
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "x");
+        // The temporary name is taken by a directory that cannot be removed: the old file
+        // stays as it was.
+        let path = dir.path().join("admin.hash");
+        std::fs::write(&path, "old\n").unwrap();
+        let temp = dir.path().join("admin.hash.pfarm-new");
+        std::fs::create_dir(&temp).unwrap();
+        std::fs::write(temp.join("f"), "x").unwrap();
+        let e = replace_hash_file(&path, "$argon2id$new").unwrap_err();
+        assert!(e.starts_with("cannot write "), "{e}");
+        assert!(!e.contains("$argon2id$new"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passwd_writes_in_place_and_refuses_a_link() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin.hash");
+        std::fs::write(&path, "a much longer old content than the new one\n").unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        write_hash_file(&path, "$argon2id$new").unwrap();
+        let after = std::fs::metadata(&path).unwrap();
+        // The same file (so the same owner): written in place, not replaced.
+        assert_eq!(
+            (before.dev(), before.ino(), before.uid(), before.gid()),
+            (after.dev(), after.ino(), after.uid(), after.gid())
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "$argon2id$new\n");
+        assert_eq!(mode_of(&path), 0o600);
+        // A link at the hash file's name is refused and its target left alone.
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "keep\n").unwrap();
+        let link = dir.path().join("linked.hash");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(write_hash_file(&link, "$argon2id$new").is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        // So is a directory.
+        assert!(write_hash_file(dir.path(), "$argon2id$new").is_err());
+    }
+
+    /// The open itself (R040-S3), past the name check a race could get around: a link is not
+    /// followed, a FIFO does not block, a file with a second name is refused, and nothing is
+    /// truncated or written in any of these cases.
+    #[cfg(unix)]
+    #[test]
+    fn hash_file_open_refuses_link_fifo_and_hard_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "keep\n").unwrap();
+        let link = dir.path().join("link.hash");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let e = open_hash_file(&link).unwrap_err();
+        assert!(e.starts_with("cannot write "), "{e}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        // A dangling link is not followed to create its target either.
+        let dangling = dir.path().join("dangling.hash");
+        std::os::unix::fs::symlink(dir.path().join("made"), &dangling).unwrap();
+        assert!(open_hash_file(&dangling).is_err());
+        assert!(!dir.path().join("made").exists());
+        // A FIFO with no reader: refused at once, not waited on.
+        let fifo = dir.path().join("fifo.hash");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(open_hash_file(&fifo).is_err());
+        assert!(write_hash_file(&fifo, "$argon2id$new").is_err());
+        // A hard link: both names keep the old content.
+        let first = dir.path().join("first.hash");
+        let second = dir.path().join("second.hash");
+        std::fs::write(&first, "old\n").unwrap();
+        std::fs::hard_link(&first, &second).unwrap();
+        let e = write_hash_file(&second, "$argon2id$new").unwrap_err();
+        assert!(e.contains("hard links"), "{e}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "old\n");
+        // One name again: written.
+        std::fs::remove_file(&first).unwrap();
+        write_hash_file(&second, "$argon2id$new").unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "$argon2id$new\n");
     }
 
     #[test]

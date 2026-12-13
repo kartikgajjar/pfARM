@@ -4,10 +4,12 @@
 # Usage: install.sh [--bin-dir DIR] [--capture-if IF] [--root DIR]
 #
 # Installs /usr/local/bin/pfarm and /usr/local/bin/pfarm-helper, the two units in
-# /etc/systemd/system, /etc/pfarm/pfarm.toml and an empty /etc/pfarm/admin.hash (both only
+# /etc/systemd/system, /etc/pfarm/pfarm.toml and an empty /var/lib/pfarm/admin.hash (both only
 # when absent), creates the system user and group pfarm, enables both units, starts the
 # helper, and starts the console when the hash file is not empty. Run again, it is the
-# upgrade: new binaries and units, restart. It never touches the firewall, DHCP or DNS.
+# upgrade: new binaries and units, restart. A hash file in /etc/pfarm (v0.4.0 and before) is
+# moved to /var/lib/pfarm once. It never touches the firewall, DHCP or DNS. It needs an mv
+# with -T (GNU coreutils, or a busybox that has it) and stat -c.
 #
 #   --bin-dir DIR     where pfarm and pfarm-helper are (default: this script's folder)
 #   --capture-if IF   write the capture drop-in for interface IF (CAP_NET_RAW, AF_PACKET)
@@ -128,11 +130,13 @@ run() {
     fi
 }
 
-# own USER:GROUP MODE PATH: sets the mode, and the owner (printed with --root).
+# own USER:GROUP MODE PATH [FINAL]: sets the mode, and the owner (printed with --root). FINAL
+# is the path a staged file is then renamed to; the printed line names it.
 own() {
     chmod "$2" "$3"
     if [ -n "$ROOT" ]; then
-        printf 'owner %s %s %s\n' "$1" "$2" "${3#"$ROOT"}"
+        OWN_SHOWN=${4:-$3}
+        printf 'owner %s %s %s\n' "$1" "$2" "${OWN_SHOWN#"$ROOT"}"
     else
         chown "$1" "$3"
     fi
@@ -206,13 +210,6 @@ if [ -e "$ROOT/etc/pfarm/pfarm.toml" ]; then
 else
     put "$HERE/pfarm.toml" "$ROOT/etc/pfarm/pfarm.toml" root:pfarm 0640
 fi
-HASH=$ROOT/etc/pfarm/admin.hash
-if [ -e "$HASH" ]; then
-    printf 'kept: /etc/pfarm/admin.hash\n'
-else
-    : >"$HASH"
-    own pfarm:pfarm 0600 "$HASH"
-fi
 
 # /var/lib/pfarm: made here when absent; the console unit (StateDirectory) keeps it.
 if [ ! -d "$ROOT/var/lib/pfarm" ]; then
@@ -221,11 +218,77 @@ if [ ! -d "$ROOT/var/lib/pfarm" ]; then
 fi
 
 run systemctl daemon-reload
+
+# The hash file /var/lib/pfarm/admin.hash, pfarm:pfarm 0600, which the console replaces when
+# the admin secret changes. The user pfarm may write in /var/lib/pfarm, so:
+# - the console (the only thing that runs as pfarm) is stopped first, so nothing can swap a
+#   link or a directory in at that name while this section runs; it is started again at the end;
+# - this script never writes, chmods or chowns through a name in /var/lib/pfarm. The file is
+#   made in STAGE, a root-owned 0700 directory in /var/lib (outside /var/lib/pfarm, so on the
+#   same filesystem as long as /var/lib/pfarm is not a mount point of its own, which is
+#   checked), given its owner and mode there, then renamed into place;
+# - the rename is mv -T, which replaces the name itself and never moves into a directory found
+#   there, and the name is checked to be a regular file after it.
+# A hash file in /etc/pfarm (v0.4.0 and before) is moved once. While the config still sets
+# hash_file to it, it is left where it is and nothing is copied: a note says what to do.
+HASH=$ROOT/var/lib/pfarm/admin.hash
+OLD_HASH=$ROOT/etc/pfarm/admin.hash
+STAGE=$ROOT/var/lib/pfarm-install
+run systemctl stop pfarm.service
+not_regular() {
+    [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }
+}
+! not_regular "$HASH" || die "/var/lib/pfarm/admin.hash is not a regular file; remove it, then run install.sh again"
+# STAGE: only root can make a name in /var/lib, so a directory there is a leftover of an
+# interrupted run of this script.
+[ ! -L "$STAGE" ] || die "$STAGE is a symbolic link; remove it, then run install.sh again"
+rm -rf -- "$STAGE"
+mkdir -m 0700 -- "$STAGE"
+[ "$(stat -c %d -- "$STAGE")" = "$(stat -c %d -- "$ROOT/var/lib/pfarm")" ] ||
+    die "/var/lib/pfarm is on another filesystem than /var/lib; the hash file cannot be renamed into it"
+: >"$STAGE/probe"
+mv -fT -- "$STAGE/probe" "$STAGE/probe.moved" 2>/dev/null ||
+    die "this mv has no -T (needed: GNU coreutils mv, or a busybox mv with -T)"
+rm -f -- "$STAGE/probe" "$STAGE/probe.moved"
+# place SRC: SRC (in STAGE) becomes the hash file, pfarm:pfarm 0600.
+place() {
+    own pfarm:pfarm 0600 "$1" "$HASH"
+    mv -fT -- "$1" "$HASH"
+    ! not_regular "$HASH" || die "/var/lib/pfarm/admin.hash is not a regular file after the rename"
+}
+# A config that sets hash_file to exactly the old path, not in a comment.
+OLD_IN_CONFIG=no
+TAB=$(printf '\t')
+if grep -Eq "^[ $TAB]*hash_file[ $TAB]*=[ $TAB]*[\"']/etc/pfarm/admin\\.hash[\"'][ $TAB]*(#.*)?\$" \
+    "$ROOT/etc/pfarm/pfarm.toml"; then
+    OLD_IN_CONFIG=yes
+fi
+if [ "$OLD_IN_CONFIG" = no ] && [ -f "$OLD_HASH" ] && [ ! -L "$OLD_HASH" ] && [ -s "$OLD_HASH" ] &&
+    [ ! -s "$HASH" ]; then
+    cp -- "$OLD_HASH" "$STAGE/admin.hash"
+    place "$STAGE/admin.hash"
+    rm -f -- "$OLD_HASH"
+    printf 'moved: /etc/pfarm/admin.hash to /var/lib/pfarm/admin.hash\n'
+elif [ -e "$HASH" ]; then
+    printf 'kept: /var/lib/pfarm/admin.hash\n'
+else
+    : >"$STAGE/admin.hash"
+    place "$STAGE/admin.hash"
+fi
+rmdir -- "$STAGE"
+if [ "$OLD_IN_CONFIG" = yes ]; then
+    printf 'note: /etc/pfarm/pfarm.toml sets hash_file to /etc/pfarm/admin.hash, the old place, so pfarm.service is left stopped: remove that line, then run install.sh again (it moves the hash file to /var/lib/pfarm/admin.hash)\n'
+elif [ -e "$OLD_HASH" ]; then
+    printf 'note: /etc/pfarm/admin.hash is not used any more (the hash is in /var/lib/pfarm/admin.hash); remove it\n'
+fi
+
 run systemctl enable pfarm-helper.service pfarm.service
 # A unit stopped by its start limit (StartLimitBurst) starts again only after reset-failed.
 run systemctl reset-failed pfarm-helper.service pfarm.service || true
 run systemctl restart pfarm-helper.service
-if [ -s "$HASH" ]; then
+if [ "$OLD_IN_CONFIG" = yes ]; then
+    printf 'The console is not started; see the note above.\n'
+elif [ -s "$HASH" ]; then
     run systemctl restart pfarm.service
 else
     printf 'Set the admin password, then start the console:\n'

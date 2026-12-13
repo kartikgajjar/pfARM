@@ -10,8 +10,9 @@ After=pfarm-helper.service
 # A listen address on the LAN must exist before the console binds it.
 Wants=network-online.target
 After=network-online.target
-# The console does not start until `pfarm passwd` has filled the hash file.
-ConditionFileNotEmpty=/etc/pfarm/admin.hash
+# The console does not start until `pfarm passwd` has filled the hash file. It is in the
+# state directory, where the console replaces it on a password change.
+ConditionFileNotEmpty=/var/lib/pfarm/admin.hash
 # A console that keeps failing stops being restarted: at most 10 starts in 5 minutes.
 StartLimitIntervalSec=300
 StartLimitBurst=10
@@ -26,8 +27,8 @@ RestartSec=5s
 # The Health page runs df and systemctl by name: a fixed PATH.
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-# /var/lib/pfarm: pfarm:pfarm 0750 (certificate, key, history). UMask keeps new files from
-# other local users.
+# /var/lib/pfarm: pfarm:pfarm 0750 (password hash, certificate, key, history). UMask keeps new
+# files from other local users.
 StateDirectory=pfarm
 StateDirectoryMode=0750
 UMask=0027
