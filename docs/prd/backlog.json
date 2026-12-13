@@ -947,7 +947,7 @@
     {
       "id": "R050-1",
       "title": "Console: login from a browser is refused in v0.5.0 (#8)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-13",
       "rows": [
         {

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1 (2026-12-13)
+
+R050-1: Console: login from a browser is refused in v0.5.0 (#8)
+
+- Login from a browser; version 0.5.1
+
 ## v0.5.0 (2026-12-13)
 
 R040-1: Console: trend charts, password change and data reset (#6)
