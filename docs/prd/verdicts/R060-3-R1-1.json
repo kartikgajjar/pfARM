@@ -1,0 +1,66 @@
+{
+  "item": "R060-3",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "e6374db8834875853c7e13b7ee3e080107252acc79f8713502690c66c5c083c4",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/findings.rs": "fc536214d9aa00d508a961ebd111ecb391d44652",
+    "crates/pfarm/src/main.rs": "708566977684efbc71d6dd55ab36d30b32b2146e",
+    "crates/pfarm/src/snapshot.rs": "46b770569575cef655ec5ff8d3a6945bcb65e79d",
+    "crates/pfarm/src/traffic.rs": "b39b3bc54a7bf164da0a162c8fce6cca6ef52db7",
+    "crates/pfarm/src/trends.rs": "8d1d5762e0dacb63bab3488b61d39621eeb8b6a2",
+    "crates/pfarm/src/trends/insights.rs": "255cc20d5e9c9a7a9e9a260728471d97958d0eee",
+    "crates/pfarm/templates/trends.html": "016a0775e4f570b66668f8ff13daa2f10fb1d2dc"
+  },
+  "head": "b9765fa7472e3a4ac831c1b3cb44c2a9ad55539a",
+  "checked": [
+    {
+      "bar": "B1: F1 (change, at least 20 %), F2 (at most 3 devices reach 50 %), F3 (busiest 3-hour window, at least 14 days), F4 (weekend against weekday outside 0.8 to 1.25, 4 of each) and F5 (last 24 h at least 3x the median day of the 7 before and at least 1 GB, U67) are computed in the hourly rebuild and stored in the snapshot; a request only reads them (test).",
+      "result": "met",
+      "evidence": "`snapshot::build` sets `Snapshot.findings = findings::compute(&days, &heat, &daily, today, now, offset)` (crates/pfarm/src/snapshot.rs). crates/pfarm/src/findings.rs implements F1 to F5 with the thresholds in docs/design/R060-3.md:15-23 and U67 (docs/DECISIONS.md:73). In traffic.rs, `trends_with` only calls `trends::findings_view(snap, ...)`, which reads `snap.findings`. The insights.rs test `a_request_reads_the_findings_and_computes_none` checks that the cfg(test) COMPUTES counter stays at 1 after repeated `view()` calls. findings.rs has a test for each of F1 to F5. cargo test --all exit 0; linux_proof 322 passed, 0 failed."
+    },
+    {
+      "bar": "B2: Each finding appears only when its data is complete; tests at each threshold edge, with missing hours, a counter reset and a zero baseline (no F5, no division by zero).",
+      "result": "met",
+      "evidence": "findings.rs tests: `f1_change_at_and_under_20_percent_either_way` (120/119 and 80/81, zero prior), `f1_needs_every_hour_of_both_weeks` (missing hours; today ignored), `a_counter_reset_is_data_not_an_error`, the F2 edge tests (3 devices at 50 % against 49 %, zero traffic), the F3 tests (wrap at 22:00, flat day, 13 against 14 days), the F4 tests (125/126 and 80/79, weekday total 0) and `f4_needs_four_of_every_weekday`, the F5 tests (exactly 3x and just under, the 1 GB edge, median not mean), and `f5_has_no_finding_for_a_zero_baseline_or_missing_data` (zero median, a missing hour in the window, a missing baseline hour). No division by zero: `change()` returns None when prior == 0, F4 returns None when the weekday total is 0, and F5 returns None when the median is 0. All of these tests pass."
+    },
+    {
+      "bar": "B3: At most 5 findings on the overview in the order F5, F1, F2, F3, F4; the drill-down shows that device's F5 and F1; otherwise \"Nothing unusual in the last 7 days\" or \"Not enough history yet for findings (n of 7 days)\"; device names escaped; python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "findings.rs test `a_week_of_a_full_install_has_each_finding_in_order_and_five_at_most` (overview built as F5 sorted, then F1, F2, F3, F4, `take(5)`). `Findings::of(ip)` returns that device's F5 then F1, and insights.rs uses it when `q.device` is set. insights.rs tests: `the_empty_states_and_the_finding_words` (both empty lines; a device name containing `<b>` renders as `&#60;b&#62;`) and `the_nothing_unusual_line_needs_complete_data`. templates/trends.html outputs the name and IP only through `{{ }}` (Askama auto-escape). Proof commands: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0. That is the set `tools/dev.py check` runs."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Two small edits fall outside the brief's file list: a one-line `page.findings = ...` in `trends_with` (crates/pfarm/src/traffic.rs) and `mod findings;` (crates/pfarm/src/main.rs). Both are needed to wire the feature in and contain no other change."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends/insights.rs",
+      "text": "In `a_request_reads_the_findings_and_computes_none`, the `trends_with`/`trends_at` part runs on a fresh Traffic whose snapshot is not loaded, so it does not exercise the read of loaded findings. The direct `view()` calls on a loaded snapshot do prove that a request computes nothing. A later row could add an end-to-end check on a loaded snapshot."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/findings.rs",
+      "text": "Design choices to know about: `history_days` is capped at 6 until F1 and F5 data is complete, so the message never says \"7 of 7\" while incomplete. F4 requires all 28 days complete (8 weekend and 20 weekday days), which is stricter than \"4 of each\" but satisfies it. F2's percent counts \"other\" traffic in the denominator. The F5 ratio is shown with one decimal (\"3.0x\"), where the design example says \"5x\"."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/trends.html",
+      "text": "The Findings section is new UI on both the overview and the drill-down, and the row is marked Look: yes (docs/design/R060-3.md:40). The page still needs the user's look; this verdict does not cover how it appears."
+    }
+  ],
+  "evidence": ".factory/evidence/R060-3-R1-1",
+  "time": "2026-12-13T20:10:15-08:00"
+}
