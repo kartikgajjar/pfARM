@@ -1580,7 +1580,8 @@
             "A bounded queue of 1024 coalesces per MAC (newer facts replace older ones); drops are counted; a test floods past 1024 and shows memory stays bounded.",
             "A source that fails or is missing is reported unavailable on Health with its counters (queue drops, evictions, write errors); devices are kept and no links are made from it (scenario G test); python tools/dev.py check passes."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R070-1-R3.md"
         },
         {
           "id": "R4",
