@@ -1319,7 +1319,8 @@
             "/trends?device=<ip> shows the summary and chart for that device and its top websites over 24 hours; device names are escaped (test with markup in a name).",
             "The page shows \"Last updated <time>\" (the cache read time in the display zone) and a Refresh link to the same URL; no automatic refresh, no <script>, no style= attribute."
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/R060-1-R3.md"
         }
       ]
     },
