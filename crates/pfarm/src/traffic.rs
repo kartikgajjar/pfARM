@@ -49,6 +49,8 @@ pub struct TrafficConfig {
     pub wan_if: Option<String>,
     pub lan_if: Option<String>,
     pub apps_file: PathBuf,
+    /// Time zone of the Trends summary (`display_utc_offset`).
+    pub display_utc_offset: crate::config::UtcOffset,
 }
 
 impl Default for TrafficConfig {
@@ -61,6 +63,7 @@ impl Default for TrafficConfig {
             wan_if: None,
             lan_if: None,
             apps_file: PathBuf::from(apps::DEFAULT_OVERRIDE),
+            display_utc_offset: crate::config::UtcOffset::UTC,
         }
     }
 }
@@ -607,21 +610,40 @@ impl Traffic {
 
     /// The Trends page for now (blocking: may read the history files; the handler runs it in
     /// `spawn_blocking`).
-    pub fn trends(&self, device: Option<IpAddr>) -> crate::trends::TrendsPage {
-        self.trends_at(now_secs(), device)
+    pub fn trends(&self, q: &crate::trends::Query) -> crate::trends::TrendsPage {
+        self.trends_with(now_secs(), q)
     }
 
-    /// The Trends page for a given time: the last 24 hours from the rings, the last 30 days
-    /// from the daily totals. Lock order: the daily cache, then the core; the files are read
-    /// (at most once an hour) before the core is locked, so the sampler is never held up by
-    /// the disk.
+    /// The Trends page for a given time and one device (the other parameters at their defaults).
+    #[cfg(test)]
     pub fn trends_at(&self, now: u64, device: Option<IpAddr>) -> crate::trends::TrendsPage {
+        self.trends_with(
+            now,
+            &crate::trends::Query {
+                device,
+                ..crate::trends::Query::default()
+            },
+        )
+    }
+
+    /// The Trends page for a given time and parameters: the last 24 hours from the rings, the
+    /// 30-day section and the summary from the hourly cache. Lock order: the daily cache, then
+    /// the core; the files are read (at most once an hour, never otherwise) before the core is
+    /// locked, so the sampler is never held up by the disk.
+    pub fn trends_with(&self, now: u64, q: &crate::trends::Query) -> crate::trends::TrendsPage {
         let wan = self.0.cfg.wan_if.is_some();
         let mut cache = self.0.daily.lock().unwrap_or_else(PoisonError::into_inner);
         let daily = cache.get(&self.0.cfg.history_dir, now);
         let core = self.core();
-        let mut page = crate::trends::page(&core.stats, now, wan, device);
-        page.month = crate::trends::month(daily, &core.stats, wan, device);
+        let mut page = crate::trends::page(&core.stats, now, wan, q.device);
+        page.month = crate::trends::month(daily, &core.stats, wan, q.device);
+        page.summary = Some(crate::trends::summary(
+            daily,
+            &core.stats,
+            now,
+            q,
+            self.0.cfg.display_utc_offset,
+        ));
         page
     }
 
@@ -1378,6 +1400,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             wan_if: Some("eth0".into()),
             lan_if: Some("br-lan".into()),
             apps_file,
+            display_utc_offset: Default::default(),
         };
         let traffic = Traffic::new(cfg);
         let mut lookups = Vec::new();

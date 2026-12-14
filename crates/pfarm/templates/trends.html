@@ -33,6 +33,21 @@
 <h1>Trends</h1>
 {% for note in notes %}<p class="error">{{ note }}</p>
 {% endfor %}
+{% if let Some(s) = summary %}<section class="summary">
+<h2>Summary</h2>
+<p>{% for l in s.links %}{% if !loop.first %} | {% endif %}{% if l.current %}<strong>{{ l.label }}</strong>{% else %}<a href="{{ l.href }}">{{ l.label }}</a>{% endif %}{% endfor %}</p>
+<p class="note">{{ s.range_label }}, times in {{ s.zone }}.</p>
+<dl>
+<dt>Total</dt><dd>{{ s.total_text }}</dd>
+<dt>Download</dt><dd>{{ s.down_text }}</dd>
+<dt>Upload</dt><dd>{{ s.up_text }}</dd>
+{% if let Some(a) = s.average %}<dt>Average per day</dt><dd>{{ a }}</dd>
+{% endif %}<dt>{{ s.peak_label }}</dt><dd>{% if let Some(p) = s.peak %}{{ p }}{% else %}no traffic{% endif %}</dd>
+<dt>Change</dt><dd>{{ s.change_text }}</dd>
+<dt>Coverage</dt><dd>{% if s.missing == 0 %}all {{ s.hours }} hours have data{% else %}{{ s.present }} of {{ s.hours }} hours have data; {{ s.missing }} hours have no history line and are not counted{% endif %}</dd>
+</dl>
+</section>
+{% endif %}
 <p class="note">Last 24 hours in 10-minute buckets, times in UTC. Computed when the page is opened; it does not refresh by itself.</p>
 {% if one_device %}
 <p><a href="/trends">All trends</a> | <a href="/traffic">Traffic</a></p>

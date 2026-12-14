@@ -621,9 +621,9 @@ async fn trends(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) -
     if !s.has_session(&h) {
         return Redirect::to("/login").into_response();
     }
-    let device = crate::traffic::device_param(uri.query());
+    let query = crate::trends::Query::parse(uri.query());
     let traffic = s.0.traffic.clone();
-    match tokio::task::spawn_blocking(move || traffic.trends(device)).await {
+    match tokio::task::spawn_blocking(move || traffic.trends(&query)).await {
         Ok(page) => protected(&s, &h, page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -2066,6 +2066,7 @@ mod tests {
             wan_if: Some("eth0".into()),
             lan_if: Some("br-lan".into()),
             apps_file: p("etc/apps.toml"),
+            display_utc_offset: Default::default(),
         });
         let state = AppState::new(secret_hash())
             .with_traffic(traffic.clone())

@@ -1,9 +1,71 @@
 //! Configuration, loaded from a TOML file. Every key has a default.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+/// A fixed offset from UTC for showing times (`display_utc_offset`), in seconds. No daylight-saving
+/// rules: where they apply the admin edits the offset. History stays in UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UtcOffset(i32);
+
+impl UtcOffset {
+    pub const UTC: UtcOffset = UtcOffset(0);
+
+    /// `+HH:MM` or `-HH:MM`, from -12:00 to +14:00, minutes 00, 15, 30 or 45; nothing else.
+    pub fn parse(s: &str) -> Result<UtcOffset, String> {
+        let bad = || {
+            "display_utc_offset must be +HH:MM or -HH:MM from -12:00 to +14:00 with minutes \
+             00, 15, 30 or 45 (for example \"+05:30\")"
+                .to_string()
+        };
+        let b = s.as_bytes();
+        if b.len() != 6 || !(b[0] == b'+' || b[0] == b'-') || b[3] != b':' {
+            return Err(bad());
+        }
+        let digit = |i: usize| b[i].is_ascii_digit().then(|| i32::from(b[i] - b'0'));
+        let (Some(h1), Some(h2), Some(m1), Some(m2)) = (digit(1), digit(2), digit(4), digit(5))
+        else {
+            return Err(bad());
+        };
+        let (h, m) = (h1 * 10 + h2, m1 * 10 + m2);
+        if !matches!(m, 0 | 15 | 30 | 45) {
+            return Err(bad());
+        }
+        let minutes = h * 60 + m;
+        let signed = if b[0] == b'-' { -minutes } else { minutes };
+        if !(-12 * 60..=14 * 60).contains(&signed) {
+            return Err(bad());
+        }
+        Ok(UtcOffset(signed * 60))
+    }
+
+    /// The offset in seconds.
+    pub fn seconds(self) -> i64 {
+        i64::from(self.0)
+    }
+}
+
+impl fmt::Display for UtcOffset {
+    /// "UTC" or "UTC+05:30".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == 0 {
+            return f.write_str("UTC");
+        }
+        let m = self.0.abs() / 60;
+        let sign = if self.0 < 0 { '-' } else { '+' };
+        write!(f, "UTC{sign}{:02}:{:02}", m / 60, m % 60)
+    }
+}
+
+impl<'de> Deserialize<'de> for UtcOffset {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<UtcOffset, D::Error> {
+        let s = String::deserialize(d)?;
+        UtcOffset::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -25,6 +87,8 @@ pub struct Config {
     pub wan_if: Option<String>,
     /// LAN interface for the Traffic page (e.g. `br-lan`).
     pub lan_if: Option<String>,
+    /// Time zone of the Trends page as a fixed offset from UTC, `"+05:30"`; default UTC.
+    pub display_utc_offset: UtcOffset,
 }
 
 impl Default for Config {
@@ -38,6 +102,7 @@ impl Default for Config {
             helper_socket: PathBuf::from(crate::rules::DEFAULT_HELPER_SOCKET),
             wan_if: None,
             lan_if: None,
+            display_utc_offset: UtcOffset::UTC,
         }
     }
 }
@@ -121,8 +186,53 @@ mod tests {
             .filter(|l| l.contains(" = \"") && !l.contains('<'))
             .map(|l| format!("{l}\n"))
             .collect();
-        assert_eq!(shown.lines().count(), 5, "{shown}");
+        assert_eq!(shown.lines().count(), 6, "{shown}");
+        assert!(shown.contains("display_utc_offset = \"+00:00\""));
         assert_eq!(Config::parse(&shown).unwrap(), Config::default());
+    }
+
+    fn offset(s: &str) -> Result<UtcOffset, String> {
+        Config::parse(&format!("display_utc_offset = \"{s}\"")).map(|c| c.display_utc_offset)
+    }
+
+    #[test]
+    fn display_utc_offset_accepts_exactly_the_documented_forms() {
+        assert_eq!(Config::default().display_utc_offset, UtcOffset::UTC);
+        assert_eq!(
+            Config::parse("").unwrap().display_utc_offset.to_string(),
+            "UTC"
+        );
+        for (text, secs, shown) in [
+            ("+05:30", 19_800, "UTC+05:30"),
+            ("-08:00", -28_800, "UTC-08:00"),
+            ("+14:00", 50_400, "UTC+14:00"),
+            ("-12:00", -43_200, "UTC-12:00"),
+            ("+00:00", 0, "UTC"),
+            ("-00:00", 0, "UTC"),
+            ("+05:45", 20_700, "UTC+05:45"),
+            ("-03:15", -11_700, "UTC-03:15"),
+        ] {
+            let o = offset(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(
+                (o.seconds(), o.to_string().as_str()),
+                (secs, shown),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn display_utc_offset_refuses_the_rest_naming_the_key() {
+        for text in [
+            "5:30", "+5:30", "+05:07", "+14:15", "-12:30", "+05:30x", "", "05:30", "+0530",
+            "+15:00", "-13:00", "+05:60", "+ 5:30", "+05:3", "+０5:30", " +05:30",
+        ] {
+            let e = offset(text).expect_err(text);
+            assert!(e.contains("display_utc_offset"), "{text}: {e}");
+        }
+        // Not a string.
+        let e = Config::parse("display_utc_offset = 5").unwrap_err();
+        assert!(e.contains("display_utc_offset"), "{e}");
     }
 
     #[test]
