@@ -2,7 +2,8 @@
 //! (`<state_dir>/history/YYYY-MM-DD.jsonl`, written by `HistoryFile`).
 //!
 //! The files are the console's own, but they are read as untrusted input:
-//! - only the 30 names `YYYY-MM-DD.jsonl` of the last 30 UTC days are built and opened; the
+//! - only the 31 names `YYYY-MM-DD.jsonl` of the last 31 UTC days (30 shown, one more for a display
+//!   zone ahead of UTC) are built and opened; the
 //!   directory is never listed;
 //! - a file is opened only when its metadata, taken without following a symbolic link, says it
 //!   is a regular file of at most `MAX_FILE_BYTES`; on Unix the opened file must be the same
@@ -41,7 +42,7 @@ use crate::history::{self, DAY, HOUR, MAX_DEVICES, OTHER};
 pub const DAYS: i64 = 30;
 /// Days kept in the cache at most (`KEEP_DAYS` plus today); `DAYS` is within it.
 pub const MAX_CACHED_DAYS: usize = history::KEEP_DAYS as usize + 1;
-const _: () = assert!(DAYS > 0 && DAYS as usize <= MAX_CACHED_DAYS);
+const _: () = assert!(DAYS > 0 && DAYS as usize + 1 <= MAX_CACHED_DAYS);
 /// Hours kept in the cache at most.
 pub const MAX_CACHED_HOURS: usize = MAX_CACHED_DAYS * 24;
 /// A history file larger than this is skipped (a full day is a few hundred kB).
@@ -119,7 +120,7 @@ impl Daily {
     /// True when every bound holds (tests check it after hostile input).
     #[cfg(test)]
     pub fn within_bounds(&self) -> bool {
-        let first = (self.today - DAYS + 1) * 24;
+        let first = (self.today - DAYS) * 24;
         let last = (self.today + 1) * 24;
         self.hours.len() <= MAX_CACHED_HOURS
             && self.hours.windows(2).all(|w| w[0].hour < w[1].hour)
@@ -362,7 +363,8 @@ fn open(path: &Path) -> Opened {
     }
 }
 
-/// Reads the files of the last `DAYS` UTC days (today included) from `dir` (blocking).
+/// Reads the files of the `DAYS` + 1 last UTC days (today included) from `dir` (blocking): one day
+/// more than is shown, so a display zone ahead of UTC finds the hours at the start of its first day.
 pub fn read(dir: &Path, now: u64) -> Daily {
     let today = (now / DAY) as i64;
     let mut out = Daily {
@@ -379,7 +381,7 @@ pub fn read(dir: &Path, now: u64) -> Daily {
         }
         Err(_) => return out,
     }
-    for day in (today - DAYS + 1)..=today {
+    for day in (today - DAYS)..=today {
         let Ok(d) = u64::try_from(day) else {
             continue;
         };
@@ -496,7 +498,7 @@ mod tests {
     #[test]
     fn only_the_last_30_days_by_exact_name_are_opened() {
         let (_d, hist) = hist();
-        for back in [0, 29, 30, 40] {
+        for back in [0, 30, 31, 40] {
             put(
                 &hist,
                 back,
@@ -510,7 +512,7 @@ mod tests {
         let d = read(&hist, T0);
         assert_eq!(d.files, 2);
         let hours: Vec<u64> = d.hours.iter().map(|x| x.hour).collect();
-        assert_eq!(hours, vec![nine(29), nine(0)]);
+        assert_eq!(hours, vec![nine(30), nine(0)]);
         assert_eq!(d.skipped_files, 0);
     }
 
@@ -827,7 +829,7 @@ mod tests {
             put(&hist, back, &text);
         }
         let d = read(&hist, T0);
-        assert_eq!(d.hours.len(), DAYS as usize * 3);
+        assert_eq!(d.hours.len(), (DAYS as usize + 1) * 3);
         assert!(d.hours.len() <= MAX_CACHED_HOURS);
         assert!(d.hours.iter().all(|x| x.devices.len() == MAX_DEVICES));
         // 30 x 3 x 64 distinct addresses: the names stop at the cap, each at most MAX_NAME.
@@ -839,7 +841,7 @@ mod tests {
     #[test]
     fn a_full_day_of_hours_with_the_most_devices_stays_within_the_memory_bound() {
         let (_d, hist) = hist();
-        for back in 0..30u64 {
+        for back in 0..31u64 {
             let mut text = String::new();
             for h in 0..24u64 {
                 let addrs: Vec<String> = (0..70u64)
@@ -852,7 +854,7 @@ mod tests {
             put(&hist, back, &text);
         }
         let d = read(&hist, T0);
-        assert_eq!(d.hours.len(), 30 * 24);
+        assert_eq!(d.hours.len(), 31 * 24);
         assert!(d.within_bounds());
         let held: usize = d
             .hours

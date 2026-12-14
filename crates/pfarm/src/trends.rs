@@ -654,6 +654,12 @@ fn busiest_days(values: &[[u64; 2]], first: i64) -> Top {
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Calls of `series` in `month` on this thread (a test counts them).
+    static SERIES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The "Last 30 days" section from the hourly sums, cut at UTC days: the WAN chart and the five
 /// devices with the most traffic in those days, or one device.
 pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAddr>) -> Month {
@@ -710,6 +716,8 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
     }
     // One device's values and the latest name the files gave it.
     let series = |ip: &IpAddr| {
+        #[cfg(test)]
+        SERIES_CALLS.with(|c| c.set(c.get() + 1));
         let mut values = vec![[0u64; 2]; n];
         for hr in &d.hours {
             if let Some(i) = day_index(hr) {
@@ -747,6 +755,10 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
             .cmp(&history::total(a.1))
             .then(a.0.cmp(&b.0))
     });
+    // Work per request is bounded: one pass over the hours for the totals, at most
+    // `TOP_DEVICES` calls of `series` (each one pass over the hours), and headings only for the
+    // entries shown (names come from the per-read map in O(1)). The device list is cut to the
+    // entries shown before anything is built from it.
     let devices = top
         .iter()
         .take(TOP_DEVICES)
@@ -763,11 +775,13 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
         })
         .collect();
     let wan_top = || {
+        // Only the first `TOP_N` rank: `device_top` looks at no more than those.
         let all: Vec<_> = top
             .iter()
+            .take(TOP_N)
             .map(|(ip, t)| {
                 (
-                    heading(ip, series(ip).1),
+                    heading(ip, d.names.get(ip).map(String::as_str)),
                     format!("/trends?device={ip}"),
                     *t,
                 )
@@ -1145,7 +1159,9 @@ fn percent(now: u64, earlier: u64) -> i64 {
 /// such, never as zero. An hour belongs to the display day its start falls in (offsets are
 /// whole quarter hours, so with one that is not a whole hour the edge hour straddles two
 /// days). 24 h is the 24 hours ending with the current one, 7 d and 30 d are 7 and 30 display
-/// days ending with today (partial). The earlier period is the same hours 24 h or 7 d before.
+/// days ending with today (partial). The change compares the last 24 h (or 7 d) of complete
+/// hours with the same number of complete hours before them; the hour just ended is taken from
+/// the rings when the cache was read before its line was written.
 pub fn summary(daily: &Daily, stats: &Stats, now: u64, q: &Query, offset: UtcOffset) -> Summary {
     let off = offset.seconds();
     let h_now = now / history::HOUR;
@@ -1168,8 +1184,21 @@ pub fn summary(daily: &Daily, stats: &Stats, now: u64, q: &Query, offset: UtcOff
     let value = |h: u64| -> Option<[u64; 2]> {
         if h == h_now {
             Some(live_hour(stats, q.device, h))
+        } else if let Some(x) = daily.hour(h) {
+            Some(pick(x))
+        } else if h + 1 == h_now
+            && history::total(
+                stats
+                    .wan
+                    .sum_range(h * history::HOUR, h_now * history::HOUR),
+            ) > 0
+        {
+            // The hour just ended and the cache was read before the sampler wrote its line:
+            // the rings (24 h) still hold it. An hour with no WAN traffic stays missing, as
+            // nothing tells a quiet hour from one that was never counted.
+            Some(live_hour(stats, q.device, h))
         } else {
-            daily.hour(h).map(pick)
+            None
         }
     };
     let slots: Vec<HourSlot> = (first..=h_now)
@@ -1242,25 +1271,27 @@ pub fn summary(daily: &Daily, stats: &Stats, now: u64, q: &Query, offset: UtcOff
         let avg = u128::from(history::total(total)) / days_covered as u128;
         format!("{} per day", bytes(u64::try_from(avg).unwrap_or(u64::MAX)))
     });
+    // The last `shift` complete hours against the `shift` complete hours before them; the hour
+    // in progress is in neither (it would bias the comparison). Every hour of both must be
+    // present. The totals above may still include the hour in progress.
     let change = if shift == 0 {
         Change::NoEarlier
-    } else if first < shift {
+    } else if h_now < 2 * shift {
         Change::Incomplete
     } else {
-        // Every hour of the earlier period must have a line in the files.
-        let earlier: Option<Vec<[u64; 2]>> = (first - shift..=h_now - shift)
-            .map(|h| daily.hour(h).map(pick))
-            .collect();
-        match earlier {
-            Some(e) => {
-                let before = history::total(e.into_iter().fold([0, 0], daily::add));
-                if before == 0 {
-                    Change::New
-                } else {
-                    Change::Percent(percent(history::total(total), before))
-                }
-            }
-            None => Change::Incomplete,
+        let sum_of = |from: u64, to: u64| -> Option<u64> {
+            (from..=to)
+                .map(value)
+                .collect::<Option<Vec<[u64; 2]>>>()
+                .map(|v| history::total(v.into_iter().fold([0, 0], daily::add)))
+        };
+        match (
+            sum_of(h_now - shift, h_now - 1),
+            sum_of(h_now - 2 * shift, h_now - shift - 1),
+        ) {
+            (Some(_), Some(0)) => Change::New,
+            (Some(now_total), Some(before)) => Change::Percent(percent(now_total, before)),
+            _ => Change::Incomplete,
         }
     };
     let link = |range: Range| Query {
@@ -2444,10 +2475,10 @@ mod tests {
     #[test]
     fn the_24_hour_summary_counts_the_live_hour_and_the_cache() {
         let hn = NOW / HOUR;
-        let mut hours = span(hn - 23, hn - 1, [1000, 100]);
+        let mut hours = span(hn - 24, hn - 1, [1000, 100]);
         hours.retain(|(h, _)| *h != hn - 5);
         hours.push((hn - 5, [5000, 500]));
-        hours.extend(span(hn - 47, hn - 24, [500, 0]));
+        hours.extend(span(hn - 48, hn - 25, [500, 0]));
         let d = mk_daily(hours);
         let mut stats = Stats::default();
         live(&mut stats, 200, 20);
@@ -2464,9 +2495,9 @@ mod tests {
         assert_eq!(s.peak_label, "Busiest hour");
         // hn - 5 is 05:00 (10:00 now, hour 10 in progress).
         assert_eq!(s.peak.as_deref(), Some("2026-12-11 05:00, 5.5 kB"));
-        // Earlier 24 hours: 12 000; now 29 920: up 149 %.
-        assert_eq!(s.change, Change::Percent(149));
-        assert_eq!(s.change_text, "up 149% from the earlier period");
+        // Last 24 complete hours: 30 800; the 24 before: 12 000; up 156.67 %, rounded.
+        assert_eq!(s.change, Change::Percent(157));
+        assert_eq!(s.change_text, "up 157% from the earlier period");
         assert!(s.days.is_empty());
         assert_eq!(s.slots.len(), 24);
         assert_eq!(s.slots[23].value, Some([200, 20]));
@@ -2595,8 +2626,8 @@ mod tests {
         let mut stats = Stats::default();
         live(&mut stats, 100, 0);
         let day = |n: u64| {
-            let mut h = span(hn - 23, hn - 1, [100, 0]);
-            h.extend(span(hn - 47, hn - 24, [n, 0]));
+            let mut h = span(hn - 24, hn - 1, [100, 0]);
+            h.extend(span(hn - 48, hn - 25, [n, 0]));
             h
         };
         // Complete: earlier 24 x 50 = 1 200; now 2 300 + 100: up 100 %.
@@ -2610,7 +2641,7 @@ mod tests {
         assert_eq!(s.change, Change::Incomplete);
         assert!(s.change_text.contains("no history line"));
         // The oldest and the newest hour of the earlier period count too.
-        for edge in [hn - 47, hn - 24] {
+        for edge in [hn - 48, hn - 25, hn - 24, hn - 10, hn - 1] {
             let mut gap = day(50);
             gap.retain(|(h, _)| *h != edge);
             let s = sum(&Query::default(), &mk_daily(gap), &stats, "+00:00");
@@ -2619,7 +2650,7 @@ mod tests {
         // The whole earlier period is missing.
         let s = sum(
             &Query::default(),
-            &mk_daily(span(hn - 23, hn - 1, [1, 1])),
+            &mk_daily(span(hn - 24, hn - 1, [1, 1])),
             &stats,
             "+00:00",
         );
@@ -2632,24 +2663,24 @@ mod tests {
         let empty = Stats::default();
         let s = sum(
             &Query::default(),
-            &mk_daily(span(hn - 47, hn - 1, [0, 0])),
+            &mk_daily(span(hn - 48, hn - 1, [0, 0])),
             &empty,
             "+00:00",
         );
         assert_eq!(s.change, Change::New);
         // A counter reset is a smaller hour after a larger one: sums only, no underflow.
-        let mut reset = span(hn - 23, hn - 1, [200, 0]);
-        reset.extend(span(hn - 47, hn - 36, [200, 0]));
-        reset.extend(span(hn - 35, hn - 24, [5, 0]));
+        let mut reset = span(hn - 24, hn - 1, [200, 0]);
+        reset.extend(span(hn - 48, hn - 37, [200, 0]));
+        reset.extend(span(hn - 36, hn - 25, [5, 0]));
         let s = sum(&Query::default(), &mk_daily(reset), &empty, "+00:00");
-        // Earlier 12 x 200 + 12 x 5 = 2 460; now 23 x 200 = 4 600: up 87 %.
-        assert_eq!(s.change, Change::Percent(87));
+        // Earlier 12 x 200 + 12 x 5 = 2 460; now 24 x 200 = 4 800: up 95 %.
+        assert_eq!(s.change, Change::Percent(95));
         // Down, and saturating numbers.
         let s = sum(&Query::default(), &mk_daily(day(1000)), &stats, "+00:00");
         assert_eq!(s.change, Change::Percent(-90));
         let huge = [u64::MAX, u64::MAX];
-        let mut big = span(hn - 23, hn - 1, huge);
-        big.extend(span(hn - 47, hn - 24, huge));
+        let mut big = span(hn - 24, hn - 1, huge);
+        big.extend(span(hn - 48, hn - 25, huge));
         let s = sum(&Query::default(), &mk_daily(big), &stats, "+00:00");
         assert_eq!(s.total, [u64::MAX, u64::MAX]);
         assert_eq!(s.change, Change::Percent(0));
@@ -2666,15 +2697,15 @@ mod tests {
         };
         // 7 days ending today at 10:00Z start at 2026-12-05 00:00Z: first = hn - 6 * 24 - 10.
         let first = hn - 6 * 24 - 10;
-        let mut hours = span(first, hn - 1, [10, 0]);
-        hours.extend(span(first - 168, hn - 168, [5, 0]));
+        let mut hours = span(hn - 168, hn - 1, [10, 0]);
+        hours.extend(span(hn - 336, hn - 169, [5, 0]));
         let s = sum(&q7, &mk_daily(hours.clone()), &stats, "+00:00");
         assert_eq!(s.hours as u64, hn - first + 1);
-        // Now: 154 past hours x 10 + 10 live = 1 550; earlier 155 hours x 5 = 775: up 100 %.
+        // Range total: 154 past hours x 10 + 10 live = 1 550; the change: 168 x 10 against 168 x 5.
         assert_eq!(s.total, [1550, 0]);
         assert_eq!(s.change, Change::Percent(100));
         let mut gap = hours.clone();
-        gap.retain(|(h, _)| *h != first - 168);
+        gap.retain(|(h, _)| *h != hn - 336);
         let s = sum(&q7, &mk_daily(gap), &stats, "+00:00");
         assert_eq!(s.change, Change::Incomplete);
         // Less history than a week and a week: nothing to compare, no panic near the epoch.
@@ -2795,6 +2826,155 @@ mod tests {
         // The next hour reads once more.
         t.trends_with(NOW + HOUR, &Query::default());
         assert_eq!(t.daily_reads(), 2);
+    }
+
+    #[test]
+    fn the_hour_just_ended_comes_from_the_rings_when_the_cache_lacks_it() {
+        let hn = NOW / HOUR;
+        // A cache read before the sampler wrote hour hn - 1.
+        let mut hours = span(hn - 24, hn - 2, [100, 10]);
+        hours.extend(span(hn - 48, hn - 25, [50, 5]));
+        let d = mk_daily(hours);
+        let mut stats = Stats::default();
+        // Traffic counted in the last minutes of hour hn - 1, and some in the hour in progress.
+        stats.wan.add(hn * HOUR - 120, 400, 40);
+        live(&mut stats, 7, 0);
+        let s = sum(&Query::default(), &d, &stats, "+00:00");
+        assert_eq!((s.present, s.missing), (24, 0));
+        assert_eq!(s.slots[22].hour, hn - 1);
+        assert_eq!(s.slots[22].value, Some([400, 40]));
+        assert_eq!(s.total, [22 * 100 + 400 + 7, 22 * 10 + 40]);
+        // The change counts that hour too: 23 x 100 + 400 = 2 700 + 253 against 24 x 55.
+        assert!(matches!(s.change, Change::Percent(_)), "{:?}", s.change);
+        // A device has no WAN-style gap: its ring has nothing, the hour is present as zero.
+        let dev = Query {
+            device: Some(ip("192.0.2.10")),
+            ..Query::default()
+        };
+        let sd = sum(&dev, &d, &stats, "+00:00");
+        assert_eq!(sd.slots[22].value, Some([0, 0]));
+        // No traffic in the rings for that hour: it stays missing, never zero.
+        let s = sum(&Query::default(), &d, &Stats::default(), "+00:00");
+        assert_eq!((s.present, s.missing), (23, 1));
+        assert_eq!(s.slots[22].value, None);
+        assert_eq!(s.change, Change::Incomplete);
+        // An older hour missing from the cache is not taken from the rings.
+        let mut stats = Stats::default();
+        stats.wan.add((hn - 5) * HOUR + 60, 9, 9);
+        let mut gap = span(hn - 24, hn - 1, [100, 10]);
+        gap.retain(|(h, _)| *h != hn - 5);
+        let s = sum(&Query::default(), &mk_daily(gap), &stats, "+00:00");
+        assert_eq!(s.slots[18].value, None);
+    }
+
+    #[test]
+    fn the_change_compares_complete_hours_not_the_hour_in_progress() {
+        let hn = NOW / HOUR;
+        let mut hours = span(hn - 24, hn - 1, [100, 0]);
+        hours.extend(span(hn - 48, hn - 25, [50, 0]));
+        let d = mk_daily(hours);
+        let mut quiet = Stats::default();
+        live(&mut quiet, 1, 0);
+        let mut busy = Stats::default();
+        live(&mut busy, 5_000_000, 0);
+        let a = sum(&Query::default(), &d, &quiet, "+00:00");
+        let b = sum(&Query::default(), &d, &busy, "+00:00");
+        // The totals include the hour in progress, the change does not: 2 400 against 1 200.
+        assert_eq!(a.total, [2300 + 1, 0]);
+        assert_eq!(b.total, [2300 + 5_000_000, 0]);
+        assert_eq!(a.change, Change::Percent(100));
+        assert_eq!(b.change, Change::Percent(100));
+    }
+
+    /// One file a day for 31 days (today up to 09:00), every hour of it.
+    fn write_every_hour(hist: &std::path::Path) {
+        std::fs::create_dir_all(hist).unwrap();
+        for back in 0..=30u64 {
+            let date = history::date_of(T0 - back * DAY);
+            let hours = if back == 0 { 10 } else { 24 };
+            let text: String = (0..hours)
+                .map(|h| {
+                    format!(
+                        "{}\n",
+                        serde_json::json!({
+                            "hour": format!("{date}T{h:02}:00Z"),
+                            "wan": {"in": 10, "out": 1},
+                            "devices": [],
+                        })
+                    )
+                })
+                .collect();
+            std::fs::write(hist.join(format!("{date}.jsonl")), text).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_30_day_range_in_any_zone_finds_its_first_hours_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let hist = dir.path().join("history");
+        write_every_hour(&hist);
+        let d = daily::read(&hist, NOW);
+        assert_eq!(d.files, 31);
+        assert!(d.within_bounds());
+        let q30 = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        for off in ["+00:00", "+05:30", "-08:00", "+14:00", "-12:00", "+05:45"] {
+            let s = sum(&q30, &d, &Stats::default(), off);
+            assert_eq!(s.days.len(), 30, "{off}");
+            assert_eq!(s.missing, 0, "{off}");
+            assert_eq!(s.present, s.hours, "{off}");
+            assert!(s.slots.iter().all(|x| x.value.is_some()), "{off}");
+        }
+        // +05:30: the first display day starts at 18:30Z two UTC days before the 30th file.
+        let s = sum(&q30, &d, &Stats::default(), "+05:30");
+        assert_eq!(
+            s.slots[0].hour,
+            daily::parse_hour("2026-11-11T19:00Z").unwrap()
+        );
+        // The extra file is not shown by the 30-day section by UTC day.
+        let m = month(&d, &Stats::default(), true, None);
+        assert!(!m.no_files);
+    }
+
+    #[test]
+    fn the_wan_top_names_come_from_the_name_map_and_the_work_is_bounded() {
+        // 30 days x 24 hours x 64 devices, every address different: 46 080 devices.
+        let today = (NOW / DAY) as i64;
+        let first_hour = (today as u64 - 29) * 24;
+        let mut hours = Vec::new();
+        let mut n: u128 = 0;
+        for h in 0..720u64 {
+            let mut devices = Vec::new();
+            for _ in 0..history::MAX_DEVICES {
+                n += 1;
+                let addr = IpAddr::V6(std::net::Ipv6Addr::from((0x2001_0db8u128 << 96) | n));
+                devices.push((addr, [n as u64, 0]));
+            }
+            hours.push(daily::Hour {
+                hour: first_hour + h,
+                devices,
+                ..daily::Hour::default()
+            });
+        }
+        let biggest = IpAddr::V6(std::net::Ipv6Addr::from((0x2001_0db8u128 << 96) | n));
+        let mut d = mk_daily(Vec::new());
+        d.hours = hours;
+        d.names.insert(biggest, "host-top".to_string());
+        SERIES_CALLS.with(|c| c.set(0));
+        let m = month(&d, &Stats::default(), true, None);
+        // Only the five charts of the busiest devices read the hours again, none for the names.
+        assert_eq!(SERIES_CALLS.with(|c| c.get()), TOP_DEVICES);
+        assert_eq!(m.devices.len(), TOP_DEVICES);
+        let wan = m.wan.unwrap();
+        assert_eq!(wan.top.entries.len(), TOP_N);
+        assert_eq!(wan.top.entries[0].label, format!("host-top ({biggest})"));
+        assert!(wan.top.entries[1].label.starts_with("- ("));
+        // One device: one pass.
+        SERIES_CALLS.with(|c| c.set(0));
+        month(&d, &Stats::default(), true, Some(biggest));
+        assert_eq!(SERIES_CALLS.with(|c| c.get()), 1);
     }
 
     #[test]
