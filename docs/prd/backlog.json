@@ -1517,16 +1517,17 @@
           "human_look": false,
           "brief": "docs/briefs/R070-1-R1.md",
           "timing": {
-            "wall_s": 379,
+            "wall_s": 394,
             "first": "2026-12-14T00:12:06-08:00",
-            "last": "2026-12-14T00:18:25-08:00",
+            "last": "2026-12-14T00:18:40-08:00",
             "steps": {
               "status.ready": 0.6,
               "start.worktree_add": 0.4,
               "dispatch.start": 1.0,
               "verify.proof": 111.7,
               "verify.verifier_call": 31.1,
-              "dispatch.verify": 143.9
+              "dispatch.verify": 143.9,
+              "integrate.gate": 0.8
             },
             "marks": [
               "lead.brief_ready",
@@ -1547,7 +1548,27 @@
             "Config keys identity_keep_days (default 90) and identity_history_days (default 30) are optional, deny_unknown_fields kept (U72); retention tests; first start seeds one Provisional device per MAC in leases and neighbour tables; the reset-data action also clears the identity files; python tools/dev.py check passes."
           ],
           "human_look": false,
-          "brief": "docs/briefs/R070-1-R2.md"
+          "brief": "docs/briefs/R070-1-R2.md",
+          "timing": {
+            "wall_s": 1390,
+            "first": "2026-12-14T00:21:00-08:00",
+            "last": "2026-12-14T00:44:10-08:00",
+            "steps": {
+              "status.ready": 1.9,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.2,
+              "verify.proof": 114.7,
+              "verify.verifier_call": 122.2,
+              "dispatch.verify": 238.3
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_returned",
+              "lead.dev_spawned",
+              "lead.dev_done"
+            ]
+          }
         },
         {
           "id": "R3",
