@@ -79,6 +79,7 @@ win over older ones; a changed decision gets a new id that names the one it repl
 | U73 | 2026-12-14 | Device identity scale: "Performance limit to 60" means 60 devices as the budget target (added RSS at most 1 MiB, at most 5 ms per 30 s tick, render at most 20 ms, measured on the arm64 lab, never the router); hard caps at about 4x (256 devices, 1024 interfaces), past the cap only unreviewed devices are evicted, oldest first, counted on Health. | "Performance limit to 60." + "60 target, caps 4x (Rec.)" |
 | U74 | 2026-12-14 | Device identity Phase 4, Unknown devices: observe only by default; a config switch (admin's choice) puts Unknown devices into a restricted set (default-deny except DHCP, DNS, ARP, ND and admin access), after which new devices and guests need approval. | "Admin-selectable" |
 | U75 | 2026-12-14 | Device identity accepted as issue #12 (generic text, no home details); backlog item R070-1 is Phase 1 (observe and identify); Phases 3, 2 and 4 follow as their own items, each shipped on its own. | "Open and accept" |
+| U76 | 2026-12-14 | Device identity Phase 3 (R080-1): the Inventory page replaces the IP-keyed /devices list; its lease, ARP and DNS-count details move into each device's Detail page (lead's choice, the user delegated it). | "You decide" (to: "Should the new Inventory replace today's /devices page?") |
 
 Derived: tier T3 (public exposure, auth writes, always on). Max parallel agents: 3.
 Budgets: AGENTS.md 24,000 bytes; 10 minutes per check; 7 days stale; no suite cap.
