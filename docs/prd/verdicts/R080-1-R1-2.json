@@ -1,0 +1,93 @@
+{
+  "item": "R080-1",
+  "row": "R1",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "bcfa184f5fc8b57ec0d552787d56de20cb90227185e36d70876e4838b073c703",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/identity.rs": "6938e1457a2f8ab55c2beba70f56d026971ae96e",
+    "crates/pfarm/src/identity/actions.rs": "a8bb42fe5684f1df49f599dff8424300be733e0d",
+    "crates/pfarm/src/identity/correlate.rs": "6ebb7665dc0f97dfa894eea6d0e3d98369af2f5f",
+    "crates/pfarm/src/identity/registry.rs": "403ef11cc8e6c392e7588db1f3630aa944346225",
+    "crates/pfarm/src/identity/store.rs": "b1b2d9bcf238a8d5077a52c66a2cebe5af86e0fa"
+  },
+  "head": "a2403d6a2de420a6b81cf9f4dec4cd1a2d38dd06",
+  "checked": [
+    {
+      "bar": "Each admin action (rename, approve, ignore, confirm, reject, merge, split, archive, unarchive) has an apply and a revert; a test per action shows apply then revert leaves the registry equal to before (serialised comparison)",
+      "result": "met",
+      "evidence": "actions.rs round_trip helper (serialised compare, next_decision_id zeroed) used by rename_approve_ignore_archive_unarchive_round_trip, confirm_a_suggestion_round_trips_and_clears_what_was_open, confirm_an_interface_already_on_the_device_makes_the_link_admin, reject_round_trips_and_keeps_the_interface_where_it_is, reject_at_the_cap_gives_the_evicted_pair_back, merge_round_trips, split_round_trips_and_marks_the_interface"
+    },
+    {
+      "bar": "Each action appends one Decision with actor Admin to decisions.jsonl before the registry save; a test with a failing save shows no half-applied registry and the decision marked failed",
+      "result": "met",
+      "evidence": "identity.rs act()/commit(): clone, store::append_decision, then store::save, then swap; on failure store::mark_failed and id_floor raised. Test identity.rs a_failing_save_leaves_the_registry_and_marks_the_decision_failed"
+    },
+    {
+      "bar": "F11 (U77): an Auto link into an Approved or Verified device is reported as joined automatically; a test with a spoofed client-id and host name shows the flag, and the link can be confirmed (becomes Admin) and reverted",
+      "result": "met",
+      "evidence": "correlate.rs joined_automatically / joined_automatically_count, IdentitySnapshot.joined_automatically; test correlate.rs f11_a_spoofed_client_id_and_name_joins_an_approved_device_and_is_flagged (flag, confirm -> Admin, revert of confirm -> Auto again, auto_link revert)"
+    },
+    {
+      "bar": "F19: a merge Decision stores the exact moved keys (interfaces, evidence, history spans) within the caps; revert moves exactly those; a test with evidence interleaved after the merge passes; an old merge decision without keys still reverts and is marked approximate",
+      "result": "met",
+      "evidence": "actions.rs Moved{interfaces,evidence,spans} checked by check_move caps; tests merge_stores_the_exact_keys_and_a_revert_moves_exactly_those, merge_leaves_what_does_not_fit_on_the_source, an_oversized_record_is_refused; revert_merge_approximately plus test a_merge_without_a_record_reverts_approximately (actions.rs:1388)"
+    },
+    {
+      "bar": "Link kind AdminSplit exists; correlate never re-links an AdminSplit or Admin interface (test); registry and decision files written by v0.8.0 still load (test)",
+      "result": "met",
+      "evidence": "registry.rs Link::AdminSplit; correlate.rs correlate() early return for Admin|AdminSplit; tests correlate_never_relinks_an_admin_or_admin_split_interface, files_written_by_v0_8_0_still_load, actions.rs decisions_without_the_new_fields_still_parse"
+    },
+    {
+      "bar": "rename takes 1 to 48 printable characters, trimmed, empty clears; no label text reaches a log line (test)",
+      "result": "met",
+      "evidence": "actions.rs valid_label (trim, control/bidi refused, <=48 chars and <=64 bytes, empty -> None); tests rename_takes_one_to_48_printable_characters, no_label_reaches_a_log_line_or_a_decision_text; identity.rs eprintln uses id and log_line only"
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0; linux_proof 452 passed, 0 failed"
+    },
+    {
+      "bar": "Round 2: a test writes a merge decision without an undo record, reverts it, shows interfaces seen at or after `at` moved back and the revert text contains \"approximate revert\"; the refusal test is replaced",
+      "result": "met",
+      "evidence": "actions.rs:1388 a_merge_without_a_record_reverts_approximately (doc(2) seen at 520 moves back, doc(1)/doc(3) stay, rev.after contains \"approximate revert\"); a_revert_that_no_longer_fits_is_an_error_and_changes_nothing (actions.rs:1362) now uses a keyless 'rename' decision, not a merge; a_merge_revert_naming_a_missing_device_is_an_error_and_changes_nothing covers the true no-fit case"
+    },
+    {
+      "bar": "Round 2: a test with a failed admin save followed by an engine revert shows no duplicate decision ids in decisions.jsonl",
+      "result": "met",
+      "evidence": "identity.rs:333 engine revert path raises next_decision_id to id_floor; test identity.rs an_engine_revert_after_a_failed_admin_save_reuses_no_decision_id (would collide on id without the floor)"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "revert_merge_approximately returns a revert Decision with undo: None and action \"revert\", so the approximate revert cannot itself be reverted (actions::revert refuses it). The brief's 'a revert is itself a Decision and can be reverted' holds for record-based reverts only. Acceptable for a legacy-only path (v0.8.0 never wrote merge decisions), but worth noting for the R3/R4 pages, which should not show a Revert button on it."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "commit() ignores a mark_failed error (let _ =). If the save fails and mark_failed also fails, decisions.jsonl keeps an unmarked line for a change that never happened. The id floor still prevents id reuse, but a later revert of that id would try to undo it. Low likelihood (both writes go to the same directory). A later row could log or count this case."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "In the admin revert path, if mark_reverted fails after a successful save, the original stays open and can be reverted again. Record-based Label/Approval/Archived ops would then reapply. This matches the existing engine-path pattern, so it is not a regression."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/correlate.rs",
+      "text": "Unrelated doc-comment change (1536 to 1408 index entries) is still in the diff. Harmless, but outside the row's scope (also noted in run 1)."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, security and privacy checks found nothing else. No web routes, no change to collect.rs, no I/O in actions.rs, no shell or nft calls, no live-router contact. Tests use 00:00:5e:00:53:xx, 192.0.2.x and synthetic 02:00:00:00:xx:xx MACs. 'alice-laptop' is an existing test placeholder (correlate.rs:966). Labels are stored only in the undo record, never in log lines or decision text."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R1-2",
+  "time": "2026-12-14T14:01:42-08:00"
+}
