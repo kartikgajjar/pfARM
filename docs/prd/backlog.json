@@ -1772,13 +1772,17 @@
           "human_look": true,
           "brief": "docs/briefs/R080-1-R3.md",
           "timing": {
-            "wall_s": 931,
+            "wall_s": 1758,
             "first": "2026-12-14T14:00:03-08:00",
-            "last": "2026-12-14T14:15:34-08:00",
+            "last": "2026-12-14T14:29:21-08:00",
             "steps": {
               "status.ready": 3.9,
               "dispatch.start": 2.3,
-              "start.worktree_add": 0.3
+              "start.worktree_add": 0.3,
+              "verify.proof": 228.4,
+              "verify.verifier_call": 121.4,
+              "dispatch.verify": 352.5,
+              "dispatch.integrate": 0.8
             },
             "marks": [
               "lead.brief_ready",
@@ -1833,16 +1837,24 @@
           "human_look": false,
           "brief": "docs/briefs/R080-1-R6.md",
           "timing": {
-            "wall_s": 340,
+            "wall_s": 1328,
             "first": "2026-12-14T14:09:46-08:00",
-            "last": "2026-12-14T14:15:26-08:00",
+            "last": "2026-12-14T14:31:54-08:00",
             "steps": {
               "status.ready": 1.8,
               "start.worktree_add": 0.3,
-              "dispatch.start": 1.4
+              "dispatch.start": 1.4,
+              "verify.proof": 343.0,
+              "verify.verifier_call": 273.9,
+              "dispatch.verify": 619.8,
+              "integrate.gate": 113.9,
+              "dispatch.integrate": 121.6
             },
             "marks": [
               "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned",
               "lead.dev_spawned",
               "lead.dev_done"
             ]
