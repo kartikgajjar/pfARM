@@ -144,6 +144,33 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Elevation: no change in phase 1 (no root helper change, no new route with side effects); the admin actions of a
   later phase are POST with session and CSRF token and are reviewed then.
 
+## R080-1: Device identity phase 3 (inventory, detail page, admin actions)
+- Spoofing / CSRF: the new routes (`GET /devices`, `GET /devices/<id>`, `POST /devices/<id>/<action>`,
+  `POST /devices/decisions/<decision>/revert`) sit behind the session; every POST passes `check_post` (CSRF token,
+  Origin and Sec-Fetch rules) like the password and reset forms. Merge, split and archive show a confirmation page
+  first, so one click never merges. No JavaScript.
+- Spoofing of identity (F11, risk accepted for home use, U77): a forged client-id and host name can still auto-link
+  a new interface into a reviewed device. While pfARM is read-only the effect is a misleading view; such links are
+  flagged "joined automatically" and can be confirmed or reverted. Phase 4 gate: before any allow or policy follows
+  a device, auto-links into reviewed devices become suggestions and INVARIANTS gains "No allow, policy or approval
+  follows an automatic link".
+- Tampering / injection: query strings are parsed leniently (unknown keys ignored, bad values fall back, `q` cut
+  to 64 chars); a label is 1 to 48 printable characters, escaped by Askama and never written to a log (logs carry
+  the decision id and action name only); an unknown device id answers a plain 404. The possible-name hint comes
+  from a built-in table and is shown, never applied without the admin's click.
+- Repudiation / integrity: each action appends one Admin decision before the atomic registry save; a failed save
+  marks the decision failed and leaves no half-applied state. Revert of a merge moves exactly the stored keys
+  (F19); old decisions without keys are shown as an approximate revert. Split interfaces get the link kind
+  AdminSplit and are never re-linked by the engine.
+- Denial of service: at most 16 new interfaces a minute enter the registry (F12), the rest are counted on Health;
+  pages are bounded by the caps (256 devices, 1024 interfaces) and paged at 50 rows; render budgets 20 ms (page)
+  and 50 ms (detail) on the arm64 lab (U73).
+- Collector inputs: WAN, PERMANENT and NOARP neighbours are skipped (F13); `ip` is run from a fixed path, never
+  through PATH (F14); duplicate leases take the newest lease's fields (F16); expired leases are ignored (F17).
+- Information disclosure: the identity key file is created 0600 and refused when group or other can read it (F5).
+- Elevation: actions change pfARM's own state only; no firewall, DHCP or DNS state changes (invariant 5), no root
+  helper change.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
