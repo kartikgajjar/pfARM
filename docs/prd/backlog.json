@@ -1475,22 +1475,24 @@
           "human_look": true,
           "brief": "docs/briefs/R060-3-R1.md",
           "timing": {
-            "wall_s": 784,
+            "wall_s": 11082,
             "first": "2026-12-13T19:58:34-08:00",
-            "last": "2026-12-13T20:11:38-08:00",
+            "last": "2026-12-13T23:03:16-08:00",
             "steps": {
               "status.ready": 0.7,
               "start.worktree_add": 0.3,
               "dispatch.start": 0.9,
               "verify.proof": 115.2,
               "verify.verifier_call": 74.7,
-              "dispatch.verify": 191.1
+              "dispatch.verify": 191.1,
+              "dispatch.look": 0.1
             },
             "marks": [
               "lead.brief_ready",
               "lead.dev_spawned",
               "lead.dev_done",
-              "lead.user_asked"
+              "lead.user_asked",
+              "lead.user_answered"
             ]
           }
         }
