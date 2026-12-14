@@ -31,7 +31,10 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    lines and `Bar:` lines; then `status.py ready <item> <row> --brief <file>`.
    A brief for a row whose tests read a repository file says: `include_str!` or `std::env::var("CARGO_MANIFEST_DIR")`
    with `env!` as fallback (the Linux proof has another path); a brief for a chart or SVG text row asks for a test
-   that every label lies inside the viewBox (R052-1: two verify FAILs on exactly these). A brief for a row that computes on request over cached or
+   that every label lies inside the viewBox (R052-1: two verify FAILs on exactly these).
+   A brief that bounds a size at the caps (file, memory) computes the worst case itself first: every cap x every
+   ring x the largest entry; when it does not fit, add registry-wide budgets before the author starts (R070-1 R2:
+   rings at the caps came to about 6 MB against a 1 MiB bound, the author stopped after 80 s). A brief for a row that computes on request over cached or
    in-memory data carries a Bar line bounding that work (passes over the data, not over devices x data) with a test
    that counts it (R060-1 R1: verify passed a per-request O(devices x hours x devices); the security review found it).
 5. **Start.** `python tools/dispatch.py start <item> <row>` (at most 3 at once), then spawn pf-dev with the worktree
