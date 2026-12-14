@@ -333,6 +333,9 @@ pub struct TrendsPage {
     pub folded: bool,
     /// The busiest devices of the last 24 hours (overview only; row R3 replaces them).
     pub devices: Vec<Chart>,
+    /// The device ranking of the last 24 hours and "other", made once for the request and used
+    /// again by the list under the chart (overview only).
+    pub ranked: Option<Ranked>,
     /// Set by `month` (the page alone has an empty one).
     pub month: Month,
     /// The numbers at the top, set by `Traffic::trends_with` (the page alone has none).
@@ -437,9 +440,12 @@ fn hhmm(secs: u64) -> String {
     format!("{:02}:{:02} UTC", secs % DAY / 3600, secs % 3600 / 60)
 }
 
+/// The ranked devices and the total of "other".
+pub type Ranked = (Vec<(IpAddr, [u64; 2])>, [u64; 2]);
+
 /// Devices with traffic in the last 24 hours, largest first (ties by address), and the total
 /// of the devices counted together as "other".
-fn ranked_devices(stats: &Stats, now: u64) -> (Vec<(IpAddr, [u64; 2])>, [u64; 2]) {
+fn ranked_devices(stats: &Stats, now: u64) -> Ranked {
     let mut other = [0, 0];
     let mut all = Vec::new();
     for (k, t) in stats.devices.totals(now, DAY) {
@@ -480,17 +486,19 @@ pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr
             one_device: true,
             folded: stats.devices.ring(&ip).is_none() && stats.devices.has_other(),
             devices: Vec::new(),
+            ranked: None,
             month: Month::default(),
             summary: None,
             chart: None,
             csrf: crate::web::Csrf::default(),
         };
     }
-    let (ranked, _) = ranked_devices(stats, now);
+    let ranked = ranked_devices(stats, now);
     if !wan_configured {
         notes.push("The WAN interface is not set in the config, so there is no WAN chart.".into());
     }
     let devices = ranked
+        .0
         .iter()
         .take(TOP_DEVICES)
         .map(|(ip, _)| {
@@ -509,6 +517,7 @@ pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr
         one_device: false,
         folded: false,
         devices,
+        ranked: Some(ranked),
         month: Month::default(),
         summary: None,
         chart: None,
@@ -3321,6 +3330,59 @@ mod tests {
                     if range != Range::H24 && off == "+00:00" {
                         assert!(all.iter().any(|t| t.3 == "Wed 30 Sep"), "{all:?}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stack_of_u64_max_values_stays_inside_the_plot_and_the_viewbox() {
+        let hn = NOW / HOUR;
+        let big = [u64::MAX, u64::MAX];
+        let d = mk_daily(span(hn - 24 * 35, hn - 1, big));
+        let mut stats = Stats::default();
+        live(&mut stats, u64::MAX, u64::MAX);
+        for range in Range::ALL {
+            for dir in [Dir::Total, Dir::Down, Dir::Up] {
+                let q = Query {
+                    range,
+                    dir,
+                    ..Query::default()
+                };
+                let s = sum(&q, &d, &stats, "+00:00");
+                let html = page_with(chart_of(&s, &q, 0));
+                let svg = svgs(&html)[0];
+                let mut rects = 0;
+                for r in svg.split("<rect ").skip(1) {
+                    let attr = |n: &str| -> f64 {
+                        let k = format!(" {n}=\"");
+                        let k = if r.starts_with(&k[1..]) {
+                            k[1..].to_string()
+                        } else {
+                            k
+                        };
+                        let at = r.find(&k).unwrap() + k.len();
+                        num(&r[at..at + r[at..].find('"').unwrap()])
+                    };
+                    let (y, h) = (attr("y"), attr("height"));
+                    assert!(h > 0.0, "{range:?} {dir:?}");
+                    // Bars rise no higher than the top of the plot (84); the legend is above it.
+                    if y > 40.0 {
+                        assert!(
+                            y >= 84.0 - 0.1 && y + h <= 194.1,
+                            "{range:?} {dir:?}: {y} {h}"
+                        );
+                    }
+                    assert!(y >= 0.0 && y + h <= chart::C_VIEW_H);
+                    rects += 1;
+                }
+                assert!(rects > 8);
+                for (class, x, y, text) in texts(svg) {
+                    let (a, b, top, bottom) = extent(&class, x, y, &text);
+                    assert!(
+                        a >= 0.0 && b <= chart::C_W && top >= 0.0 && bottom <= chart::C_VIEW_H,
+                        "{range:?} {dir:?} {text:?}: {a}..{b} {top}..{bottom}"
+                    );
                 }
             }
         }

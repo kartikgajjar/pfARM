@@ -639,7 +639,16 @@ impl Traffic {
         page.month = crate::trends::month(daily, &core.stats, q.device);
         let offset = self.0.cfg.display_utc_offset;
         let summary = crate::trends::summary(daily, &core.stats, now, q, offset);
-        page.chart = crate::trends::range_chart(&summary, q, daily, &core.stats, now, offset, wan);
+        page.chart = crate::trends::range_chart(
+            &summary,
+            q,
+            daily,
+            &core.stats,
+            now,
+            offset,
+            wan,
+            page.ranked.as_ref(),
+        );
         page.summary = Some(summary);
         page
     }

@@ -87,6 +87,7 @@ pub struct RangeChart {
     pub view_box: String,
     pub bars: Vec<BarOut>,
     pub grid: Vec<Grid>,
+    pub ylabels: Vec<Tick>,
     pub x_labels: Vec<Tick>,
     pub caption: String,
     pub caption_y: String,
@@ -95,7 +96,6 @@ pub struct RangeChart {
     pub left: String,
     pub right: String,
     pub base: String,
-    pub y_label_x: String,
     pub dir_links: Vec<RangeLink>,
     pub range_opts: Vec<Opt>,
     pub dir_opts: Vec<Opt>,
@@ -279,7 +279,10 @@ pub fn build_chart(
                     (b as f64 * scale).max(1.0)
                 }
             };
-            let (hd, hu) = (height(v[0]), height(v[1]));
+            // Download plus upload can pass u64::MAX (the maximum is a saturating sum): the stack
+            // never rises above the plot.
+            let hd = height(v[0]);
+            let hu = height(v[1]).min((C_H - 2.0 - hd).max(0.0));
             let seg = |class: &'static str, y: f64, h: f64| Seg {
                 class,
                 x: f1(x),
@@ -371,7 +374,7 @@ pub fn build_chart(
     }
     key("nodata", "No data");
     key("bar-down so-far", "So far");
-    let grid = (0..=4u32)
+    let grid: Vec<Grid> = (0..=4u32)
         .map(|k| Grid {
             y: f1(C_BASE - C_H * f64::from(k) / 4.0),
             text: if k == 0 {
@@ -379,6 +382,24 @@ pub fn build_chart(
             } else {
                 bytes((u128::from(max) * u128::from(k) / 4) as u64)
             },
+        })
+        .collect();
+    // Axis values sit right-aligned at the plot; one too wide for the margin (a huge value)
+    // starts at the left edge of the viewBox instead.
+    let ylabels = grid
+        .iter()
+        .map(|g| {
+            let fits = text_w(&g.text) <= C_LEFT - 6.0 - 2.0;
+            Tick {
+                x: f1(if fits { C_LEFT - 6.0 } else { 2.0 }),
+                y: g.y.clone(),
+                text: g.text.clone(),
+                class: if fits {
+                    "ylab t-end central"
+                } else {
+                    "ylab t-start central"
+                },
+            }
         })
         .collect();
     let range_opts = Range::ALL
@@ -437,6 +458,7 @@ pub fn build_chart(
         view_box: format!("0 0 {C_W} {C_VIEW_H}"),
         bars,
         grid,
+        ylabels,
         x_labels: x_ticks(&centers, &texts, &order),
         caption: format!("{} per {unit}", bytes(max)),
         caption_y: f1(50.0),
@@ -445,7 +467,6 @@ pub fn build_chart(
         left: f1(C_LEFT),
         right: f1(C_LEFT + C_PLOT_W),
         base: f1(C_BASE),
-        y_label_x: f1(C_LEFT - 6.0),
         dir_links,
         range_opts,
         dir_opts,
@@ -495,7 +516,14 @@ pub(super) fn devices_top(daily: &Daily, stats: &Stats, from: u64, to: u64, head
 
 /// The list under the chart: top devices of the range (WAN), top websites (one device, 24 h) or
 /// the busiest days of the range (one device, 7 d and 30 d).
-fn range_top(s: &Summary, q: &Query, daily: &Daily, stats: &Stats, now: u64) -> Top {
+fn range_top(
+    s: &Summary,
+    q: &Query,
+    daily: &Daily,
+    stats: &Stats,
+    now: u64,
+    ranked: Option<&Ranked>,
+) -> Top {
     let range = match q.range {
         Range::H24 => "last 24 hours",
         Range::D7 => "last 7 days",
@@ -525,7 +553,15 @@ fn range_top(s: &Summary, q: &Query, daily: &Daily, stats: &Stats, now: u64) -> 
             )
         }
         (None, Range::H24) => {
-            let (ranked, other) = ranked_devices(stats, now);
+            // The ranking `page` made for this request, else made here (one per request).
+            let own;
+            let (ranked, other) = match ranked {
+                Some(r) => (&r.0, r.1),
+                None => {
+                    own = ranked_devices(stats, now);
+                    (&own.0, own.1)
+                }
+            };
             let all: Vec<_> = ranked
                 .iter()
                 .map(|(ip, t)| {
@@ -548,6 +584,8 @@ fn range_top(s: &Summary, q: &Query, daily: &Daily, stats: &Stats, now: u64) -> 
 }
 
 /// The chart under the summary, or `None` for the WAN view when the config has no WAN interface.
+/// `ranked` is the ranking `page` made for this request (see `TrendsPage::ranked`).
+#[allow(clippy::too_many_arguments)]
 pub fn range_chart(
     s: &Summary,
     q: &Query,
@@ -556,6 +594,7 @@ pub fn range_chart(
     now: u64,
     offset: UtcOffset,
     wan_configured: bool,
+    ranked: Option<&Ranked>,
 ) -> Option<RangeChart> {
     let heading = match q.device {
         Some(ip) => {
@@ -574,7 +613,7 @@ pub fn range_chart(
         q,
         offset.seconds(),
         heading,
-        range_top(s, q, daily, stats, now),
+        range_top(s, q, daily, stats, now, ranked),
         device,
     ))
 }
