@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.7.0 (2026-12-13)
+
+R060-1: Trends phase 1, presentation: summary, stacked SVG charts, range and direction, one device section, last updated (#11)
+
+- Display offset config, hourly cache, page parameters and the summary, version 0.7.0
+- One chart per range and direction: stacked bars, one legend, readable dates, peak marked, missing and partial periods drawn apart, labels in the viewBox
+- Device section (ranked list with CSS bars, sorted paged table), device page, last updated and refresh
+
+R060-2: Trends phase 2, cached history: incremental aggregates, previous-period comparison, weekday x hour heatmap, sparklines, device drill-down (#11)
+
+- Incremental snapshot: append the hour at tick, rebuild the aggregates, publish by Arc swap
+- Weekday x hour heatmap on the overview and the device page
+- Sparklines and change column in the device table; device drill-down page
+
+R060-3: Trends phase 3, simple insights: deterministic findings precomputed with the aggregates (#11)
+
+- Findings F1 to F5 computed in the hourly rebuild, shown on the overview and the drill-down
+
 ## v0.6.0 (2026-12-13)
 
 R052-1: Trends: legend and axis labels in every chart, and a top 3 with each chart (#10)
