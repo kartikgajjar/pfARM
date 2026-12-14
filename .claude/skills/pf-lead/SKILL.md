@@ -20,6 +20,10 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    - **Model.** `--model standard` by default. `--model strong` only for rows that parse hostile input (packet or
      protocol parsers), touch auth, the firewall or a root helper, or carry a security finding. (PF-2: strong rows
      took 1080 to 1190 s to write, the standard R4 250 s.)
+   - **One module, one packet at a time.** Rows that change the same module (the same source files or their
+     tests) run one after another or are merged into one packet; never two packets on it at once. A brief that
+     fences a file checks whether that file's tests depend on the behaviour the row changes (R060-2 R1 beside
+     R060-1 R3: the fenced trends.rs tests relied on read-on-request).
    - **High-risk paths** (`config/risk-paths.yaml` high_risk: Cargo files, deny.toml, auth, firewall, lab...) go in a
      packet, never a direct commit, and need an approval record. Ask the user for that approval in the same question
      that proposes the change, and commit `docs/prd/approvals/<item>-<row>-<what>.json` before verify.
