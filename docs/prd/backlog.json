@@ -1497,6 +1497,64 @@
           }
         }
       ]
+    },
+    {
+      "id": "R070-1",
+      "title": "Device identity and private MAC detection (#12)",
+      "status": "in work",
+      "created": "2026-12-14",
+      "rows": [
+        {
+          "id": "R1",
+          "title": "MAC bit classification and lease client-id parsing",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "A pure function classifies a MAC as broadcast, invalid (all zero), multicast (bit 0 of the first octet), local unicast (bit 1) or global unicast; a table test covers every class with MACs from 00:00:5e:00:53:00/24 and edge octets (02, 03, fe, ff).",
+            "parse_leases keeps the dnsmasq client-id field (absent shown as \"*\" gives None); it is never shown, only a keyed hash (per-install random key) is kept; tests with missing, \"*\", over-long and non-hex client-ids; existing lease tests still pass.",
+            "Multicast, broadcast and invalid MACs never become interfaces (test); the page wording for a local unicast MAC is \"Private MAC\", never \"suspicious\"; python tools/dev.py check passes."
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R2",
+          "title": "Identity registry: model, caps, atomic file, .prev, migration and seed, retention",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Device, Interface, MacHistory (64 per device), IpHistory (32 per interface), Evidence (32 per device), Decision and RejectedPair as in design section 5; device ids are 128-bit random from getrandom.",
+            "Caps 256 devices and 1024 interfaces (U73): a test feeds past each cap and shows that only unreviewed, offline, unlabelled entries are evicted, oldest first, approved or labelled devices never, and evictions are counted.",
+            "registry.json carries \"v\": 1, is written at most once a minute (tmp, fsync, rename, previous kept as .prev); decisions.jsonl is appended with fsync; a corrupt or unknown-version file is renamed .bad, .prev is tried, the outcome is reported for Health (tests for each); worst-case size at the caps is asserted under 1 MiB at compile time.",
+            "Config keys identity_keep_days (default 90) and identity_history_days (default 30) are optional, deny_unknown_fields kept (U72); retention tests; first start seeds one Provisional device per MAC in leases and neighbour tables; the reset-data action also clears the identity files; python tools/dev.py check passes."
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R3",
+          "title": "Collectors: leases, ARP, IPv6 neighbours, change detection, coalescing queue, Health counters",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Observations from dnsmasq leases, /proc/net/arp and `ip -j neigh show` (run as an argument vector, no shell, bounded output, timeout) on the 30 s tick; a source is re-read only when its mtime or size changed (lease, ARP) and the ip output is parsed with tests on recorded samples using documentation addresses.",
+            "A bounded queue of 1024 coalesces per MAC (newer facts replace older ones); drops are counted; a test floods past 1024 and shows memory stays bounded.",
+            "A source that fails or is missing is reported unavailable on Health with its counters (queue drops, evictions, write errors); devices are kept and no links are made from it (scenario G test); python tools/dev.py check passes."
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R4",
+          "title": "Correlation engine with the Phase 1 signals; scenarios A to G as tests",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Runs only when an interface without a device appears or on request; candidates come from an (evidence kind, value key) index, not a scan over all devices (test counts the candidates looked at).",
+            "Scoring as design section 6: weights, group rule (largest plus a quarter of the rest, fingerprint group capped at 25), generic names at 0.2, conflicts (client-id -50, service UUID -60), concurrent interfaces give only a \"second interface\" suggestion, rejected pairs excluded, score clamped 0..100; confidence High >= 85, Medium 60..84, Low 30..59, Unknown < 30; Verified only by the admin.",
+            "Auto link needs High, no conflict and a 20-point lead; Suggestion needs Medium and a 10-point lead; otherwise a Provisional device with possible matches; every Auto link writes a Decision and Revert restores the previous state and adds a RejectedPair (tests).",
+            "Scenarios A, B, C, E, F and G from design section 12 are unit tests that pass (D is checked in Phase 4); a 60-device benchmark test shows a tick at most 5 ms on this machine as a guide (the lab figure is U73); python tools/dev.py check passes."
+          ],
+          "human_look": false
+        }
+      ]
     }
   ]
 }
