@@ -589,7 +589,7 @@ async fn health(State(s): State<AppState>, h: HeaderMap) -> Response {
     if !s.has_session(&h) {
         return Redirect::to("/login").into_response();
     }
-    match crate::health::page(&s.0.sysroot).await {
+    match crate::health::page(&s.0.sysroot, s.0.identity.clone()).await {
         Some(page) => protected(&s, &h, page),
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }

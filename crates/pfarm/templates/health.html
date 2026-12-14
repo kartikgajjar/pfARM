@@ -39,4 +39,19 @@
 <tr><th>Unit</th><th>State</th></tr>
 {% for u in units %}<tr><td>{{ u.unit }}</td><td>{{ u.state }}</td></tr>
 {% endfor %}</table>
+
+<h2>Device identity</h2>
+{% if let Some(i) = identity %}<table>
+<tr><th>Registry</th><td>{{ i.load }}</td></tr>
+<tr><th>Devices</th><td>{{ i.devices }}</td></tr>
+<tr><th>Interfaces</th><td>{{ i.interfaces }}</td></tr>
+{% for x in i.sources %}<tr><th>Source {{ x.name }}</th><td>{{ x.state }} ({{ x.failures }} failures)</td></tr>
+{% endfor %}<tr><th>Queue drops</th><td>{{ i.queue_drops }}</td></tr>
+<tr><th>Evicted devices</th><td>{{ i.evicted_devices }}</td></tr>
+<tr><th>Evicted interfaces</th><td>{{ i.evicted_interfaces }}</td></tr>
+<tr><th>Refused devices</th><td>{{ i.refused_devices }}</td></tr>
+<tr><th>Refused interfaces</th><td>{{ i.refused_interfaces }}</td></tr>
+<tr><th>History dropped</th><td>{{ i.history_dropped }}</td></tr>
+<tr><th>Write errors</th><td>{{ i.write_errors }}</td></tr>
+</table>{% else %}<p>not available</p>{% endif %}
 {% endblock %}

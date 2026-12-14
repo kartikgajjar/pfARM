@@ -209,6 +209,59 @@ pub struct UnitRow {
     pub state: &'static str,
 }
 
+/// One identity source on the page.
+pub struct SourceRow {
+    pub name: &'static str,
+    pub state: &'static str,
+    pub failures: u64,
+}
+
+/// The identity registry section: fixed words and counts, never a MAC, address or name.
+pub struct IdentityHealth {
+    pub load: &'static str,
+    pub devices: usize,
+    pub interfaces: usize,
+    pub sources: Vec<SourceRow>,
+    pub queue_drops: u64,
+    pub evicted_devices: u64,
+    pub evicted_interfaces: u64,
+    pub refused_devices: u64,
+    pub refused_interfaces: u64,
+    pub history_dropped: u64,
+    pub write_errors: u64,
+}
+
+impl IdentityHealth {
+    pub fn of(s: &crate::identity::IdentityState) -> IdentityHealth {
+        let n = s.snapshot();
+        IdentityHealth {
+            load: n.outcome.as_str(),
+            devices: n.devices,
+            interfaces: n.interfaces,
+            sources: n
+                .sources
+                .iter()
+                .map(|x| SourceRow {
+                    name: x.name,
+                    state: if x.available {
+                        "available"
+                    } else {
+                        "not available"
+                    },
+                    failures: x.failures,
+                })
+                .collect(),
+            queue_drops: n.queue_drops,
+            evicted_devices: n.evicted_devices,
+            evicted_interfaces: n.evicted_interfaces,
+            refused_devices: n.refused_devices,
+            refused_interfaces: n.refused_interfaces,
+            history_dropped: n.history_dropped,
+            write_errors: n.write_errors,
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "health.html")]
 pub struct HealthPage {
@@ -224,6 +277,8 @@ pub struct HealthPage {
     pub ifaces: Vec<IfaceRow>,
     pub emmc: Vec<EmmcRow>,
     pub units: Vec<UnitRow>,
+    /// None when the console runs without an identity registry.
+    pub identity: Option<IdentityHealth>,
     /// Set by `web.rs` when the page is rendered for a session.
     pub csrf: crate::web::Csrf,
 }
@@ -336,7 +391,12 @@ fn run(_program: &str, _args: &[&str]) -> Option<String> {
 }
 
 /// Reads everything for one request. `run_commands` is false for a fixture root.
-fn collect(root: &Path, run_commands: bool, first_cpu: Option<(u64, u64)>) -> HealthPage {
+fn collect(
+    root: &Path,
+    run_commands: bool,
+    first_cpu: Option<(u64, u64)>,
+    identity: Option<&crate::identity::IdentityState>,
+) -> HealthPage {
     let cpu = match (
         first_cpu,
         read(root, "proc/stat").and_then(|t| parse_cpu(&t)),
@@ -380,13 +440,17 @@ fn collect(root: &Path, run_commands: bool, first_cpu: Option<(u64, u64)>) -> He
                 },
             })
             .collect(),
+        identity: identity.map(IdentityHealth::of),
         csrf: crate::web::Csrf::default(),
     }
 }
 
 /// Builds the page: sample CPU, wait 200 ms, then read the rest. The file reads and the
 /// child processes run on the blocking pool so the server's reactor is not held.
-pub async fn page(root: &Path) -> Option<HealthPage> {
+pub async fn page(
+    root: &Path,
+    identity: Option<crate::identity::IdentityState>,
+) -> Option<HealthPage> {
     let live = root == Path::new("/");
     let first_root = root.to_path_buf();
     let first = tokio::task::spawn_blocking(move || {
@@ -396,7 +460,7 @@ pub async fn page(root: &Path) -> Option<HealthPage> {
     .ok()?;
     tokio::time::sleep(CPU_SAMPLE_GAP).await;
     let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || collect(&root, live, first))
+    tokio::task::spawn_blocking(move || collect(&root, live, first, identity.as_ref()))
         .await
         .ok()
 }
@@ -549,7 +613,7 @@ mod tests {
         let d = fixture();
         let a = parse_cpu("cpu  100 0 50 800 50 0 0 0\n");
         // Second sample read from the same file: no time passed, so no percentage.
-        let p = collect(d.path(), false, a);
+        let p = collect(d.path(), false, a, None);
         assert_eq!(p.uptime, "1d 1h 1m");
         assert_eq!(p.load, "0.50 0.25 0.10");
         assert_eq!(p.cpu, UNAVAILABLE);
@@ -573,17 +637,49 @@ mod tests {
     }
 
     #[test]
+    fn the_identity_section_says_not_available_without_a_registry_and_shows_no_address() {
+        let d = fixture();
+        let p = collect(d.path(), false, None, None);
+        assert!(p.identity.is_none());
+        let html = p.render().unwrap();
+        assert!(html.contains("<h2>Device identity</h2>"));
+        assert!(html.contains("<p>not available</p>"));
+        // With a registry holding devices the page shows counts only.
+        let id_dir = tempfile::tempdir().unwrap();
+        let mut reg = crate::identity::registry::Registry::new();
+        let mac = crate::identity::mac::Mac([0, 0, 0x5e, 0, 0x53, 1]);
+        reg.observe(
+            mac,
+            Some((
+                "192.0.2.10".parse().unwrap(),
+                crate::identity::registry::IpSource::Lease,
+            )),
+            1000,
+        );
+        let s = crate::identity::IdentityState::new(
+            id_dir.path().join("identity"),
+            reg,
+            crate::identity::store::LoadOutcome::Loaded,
+        );
+        let html = collect(d.path(), false, None, Some(&s)).render().unwrap();
+        assert!(html.contains("<th>Devices</th><td>1</td>"));
+        assert!(html.contains("<th>Registry</th><td>loaded</td>"));
+        assert!(html.contains("<th>Source leases</th><td>not available (0 failures)</td>"));
+        assert!(!html.contains("192.0.2.10") && !html.contains("00:00:5e:00:53:01"));
+    }
+
+    #[test]
     fn cpu_with_two_samples() {
         let d = fixture();
         put(d.path(), "proc/stat", "cpu  150 0 50 850 150 0 0 0\n");
-        let p = collect(d.path(), false, Some((1000, 850)));
+        let p = collect(d.path(), false, Some((1000, 850)), None);
         assert_eq!(p.cpu, "25.0%");
     }
 
     #[test]
     fn empty_root_gives_unavailable_everywhere() {
         let d = tempfile::tempdir().unwrap();
-        let p = collect(d.path(), false, None);
+        let p = collect(d.path(), false, None, None);
         for s in [
             &p.uptime,
             &p.load,
@@ -595,7 +691,7 @@ mod tests {
             assert_eq!(s, UNAVAILABLE);
         }
         assert!(p.temps.is_empty() && p.ifaces.is_empty() && p.emmc.is_empty());
-        let p = collect(&d.path().join("missing"), false, None);
+        let p = collect(&d.path().join("missing"), false, None, None);
         assert_eq!(p.uptime, UNAVAILABLE);
     }
 
@@ -608,7 +704,7 @@ mod tests {
         }
         put(r, "sys/class/net/eth-a/operstate", "\n");
         put(r, "sys/block/mmcblk0/device/life_time", "?");
-        let p = collect(r, false, Some((1, 1)));
+        let p = collect(r, false, Some((1, 1)), None);
         assert_eq!(p.uptime, UNAVAILABLE);
         assert_eq!(p.cpu, UNAVAILABLE);
         assert_eq!(p.ifaces[0].state, UNAVAILABLE);
@@ -624,10 +720,31 @@ mod tests {
 
         let d = fixture();
         let hash = crate::cred::hash("fixture secret").unwrap();
-        let app = crate::web::router(crate::web::AppState::with_sysroot(
-            hash,
-            d.path().to_path_buf(),
-        ));
+        // An identity registry whose three sources all fail: Health says so, with no address.
+        let id_dir = tempfile::tempdir().unwrap();
+        let identity = crate::identity::IdentityState::new(
+            id_dir.path().join("identity"),
+            crate::identity::registry::Registry::new(),
+            crate::identity::store::LoadOutcome::Fresh,
+        );
+        let leases = id_dir.path().join("missing.leases");
+        let (arp, neigh) = (
+            || Err(std::io::Error::other("none")),
+            || Err("none".to_string()),
+        );
+        identity.tick_with(
+            &crate::identity::collect::Inputs {
+                leases_file: &leases,
+                arp: &arp,
+                neigh: &neigh,
+            },
+            1000,
+        );
+        let app = crate::web::router(
+            crate::web::AppState::with_sysroot(hash, d.path().to_path_buf())
+                .with_identity(identity)
+                .unwrap(),
+        );
         let login = Request::post("/login")
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
@@ -662,6 +779,26 @@ mod tests {
         assert!(text.contains("eth-a"));
         assert!(text.contains("nftables"));
         assert!(text.contains("pihole-FTL"));
+        assert!(text.contains("<h2>Device identity</h2>"));
+        for name in ["leases", "arp", "neigh"] {
+            assert!(
+                text.contains(&format!(
+                    "<th>Source {name}</th><td>not available (1 failures)</td>"
+                )),
+                "{name}"
+            );
+        }
+        for label in [
+            "Registry",
+            "Queue drops",
+            "Evicted devices",
+            "Refused interfaces",
+            "History dropped",
+            "Write errors",
+        ] {
+            assert!(text.contains(label), "{label}");
+        }
+        assert!(text.contains("<th>Write errors</th><td>0</td>"));
         assert!(!text.to_lowercase().contains("<script"));
     }
 }
