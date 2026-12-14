@@ -217,3 +217,12 @@
 {"time": "2026-12-13T23:03:16-08:00", "item": "R060-3", "kind": "human-look", "row": "R1", "note": "User looked at screenshots of the overview and device Findings sections and answered Integrate"}
 {"time": "2026-12-13T23:03:18-08:00", "item": "R060-3", "kind": "integrate-start", "pid": 105104, "note": "working level A0"}
 {"time": "2026-12-13T23:03:21-08:00", "item": "R060-3", "kind": "merged", "row": "R1"}
+{"time": "2026-12-14T00:08:55-08:00", "item": "R070-1", "kind": "item-added", "note": "Device identity and private MAC detection (#12)"}
+{"time": "2026-12-14T00:09:39-08:00", "item": "R070-1", "kind": "row-added", "row": "R1", "note": "MAC bit classification and lease client-id parsing"}
+{"time": "2026-12-14T00:09:40-08:00", "item": "R070-1", "kind": "row-added", "row": "R2", "note": "Identity registry: model, caps, atomic file, .prev, migration and seed, retention"}
+{"time": "2026-12-14T00:09:40-08:00", "item": "R070-1", "kind": "row-added", "row": "R3", "note": "Collectors: leases, ARP, IPv6 neighbours, change detection, coalescing queue, Health counters"}
+{"time": "2026-12-14T00:09:41-08:00", "item": "R070-1", "kind": "row-added", "row": "R4", "note": "Correlation engine with the Phase 1 signals; scenarios A to G as tests"}
+{"time": "2026-12-14T00:12:13-08:00", "item": "R070-1", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-14T00:18:25-08:00", "item": "R070-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-14T00:18:37-08:00", "item": "R070-1", "kind": "integrate-start", "pid": 94860, "note": "working level A0"}
+{"time": "2026-12-14T00:18:40-08:00", "item": "R070-1", "kind": "merged", "row": "R1"}
