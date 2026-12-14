@@ -1,0 +1,75 @@
+{
+  "item": "R060-1",
+  "row": "R2",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "db53cfc2d200750d37d1260bdf463adccd29480b6b15dbb690b538947280d4bd",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/traffic.rs": "d6c5720fff5c10071131dcd0eb15510c253f54fe",
+    "crates/pfarm/src/trends.rs": "e28d8c10f18c3e1a37e2618c730fbced6224061c",
+    "crates/pfarm/src/trends/chart.rs": "39eae0af14e7dabd988a7f70ab4f3ae0c410b07b",
+    "crates/pfarm/src/web.rs": "761fe58801b8e9ff4fcfc015de65595ac504d42c",
+    "crates/pfarm/static/style.css": "53a8aaee8c414b895773e63e31e4ccf335623cc6",
+    "crates/pfarm/templates/trends.html": "6d3c5227a2bd10d60ace453e7f0d21f31443aa09"
+  },
+  "head": "be83538e501c5bd4a7749fb8eaf3df7f04bf89b7",
+  "checked": [
+    {
+      "bar": "One SVG chart on /trends per range and direction: 24h as 24 hourly bars, 7d and 30d as daily bars in the display zone; download and upload stacked for dir=total, one of them for down or up; one legend inside the svg that does not depend on colour.",
+      "result": "met",
+      "evidence": "crates/pfarm/src/trends/chart.rs build_chart: one bar per summary slot (24h) or day (7d/30d); Dir::shown, download segment on the base and upload stacked above it. Tests the_chart_has_one_bar_per_period_for_every_range_and_direction checks bar counts 24/7/30, segment classes, stacking geometry and legend texts per direction. the_page_draws_that_chart_for_the_wan_and_for_a_device checks exactly one svg.chart.main and the bar count for WAN and device across all ranges and directions. The legend is drawn as rect+text inside the svg (templates/trends.html) and names Download/Upload/No data/So far."
+    },
+    {
+      "bar": "Dates read as \"Mon 14 Dec\" and hours as HH:MM in the display zone; the peak bar is marked in text; every label lies inside the viewBox (test).",
+      "result": "met",
+      "evidence": "chart.rs day_label, local_time(..., off) for the hours. Test labels_are_times_or_dates_in_the_display_zone_with_units_and_a_peak checks 16:30..15:30 at +05:30, 'Sat 5 Dec'..'Fri 11 Dec', 'Peak 1.1 kB', and 30d first/7/14/21/last. Test every_label_of_the_chart_lies_inside_the_viewbox: anchor-aware, 0.6 x font per character, all ranges, directions and offsets +00:00/+05:45/-11:30, with the labels '999.9 GB per day/hour' and 'Wed 30 Sep'. It also checks that labels in one row do not overlap. The u64::MAX test covers the extreme values."
+    },
+    {
+      "bar": "An hour or day with no history line is drawn as an outlined no-data bar and named in the legend, never as a zero bar; the current hour or day is marked \"so far\" (tests).",
+      "result": "met",
+      "evidence": "chart.rs: when value is None, a 'nodata' segment of fixed height C_NODATA_H=14. The CSS rect.nodata has fill none and a dashed stroke. Tests missing_periods_are_outlined_no_data_bars_and_today_is_so_far (all heights >0, no height=\"0\", so-far class and text, so_far_note) and a_day_with_missing_hours_says_how_many_and_a_day_without_any_is_no_data ('5 of 24 hours have no data'). wan_and_device_views_agree_on_which_hours_are_missing covers the presence rule."
+    },
+    {
+      "bar": "Range and direction are chosen by links and one GET form, no JavaScript, no style= attribute; the CSP is unchanged.",
+      "result": "met",
+      "evidence": "templates/trends.html: range links, dir_links, and <form method=\"get\" action=\"/trends\"> with selects, a hidden device field (Askama-escaped) and a submit button. Test the_form_and_links_choose_range_and_direction_without_script checks no <script>, no style=, no on*= attribute, one GET form and the hidden device field. web.rs changes only the tests: the csrf form tests now exempt GET forms. CSP code is untouched."
+    },
+    {
+      "bar": "No horizontal page overflow at 390, 820 and 1280 px wide (the human look checks it).",
+      "result": "human_look",
+      "evidence": "svg.chart width:100%, height:auto, max-width 48rem; viewBox 0 0 460 236 with no fixed width/height (test the_chart_scales_with_the_page_and_its_text_is_readable_at_390_px). Font arithmetic: 15 x 342/460 = 11.15 px, with main padding 1.5rem = 24 px (style.css:7). Overflow at the three widths needs the human look."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "For WAN 7d/30d, the list under the chart (devices_top) makes one bounded pass (partition_point) over the cached hours of the range. That pass is for the top-3 list the brief asked for, not for the chart, which is built from the summary alone. Acceptable, but it is a second pass over the cache per request.",
+      "file": "crates/pfarm/src/trends/chart.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The Y grid labels are bare values ('1.1 kB'). The 'per hour'/'per day' unit is only on the axis caption ('1.1 kB per hour'). This is readable, but the brief's 'Y labels with per hour or per day units' is met through the caption, not on each label.",
+      "file": "crates/pfarm/src/trends/chart.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The 'So far' legend sample always uses class 'bar-down so-far' (blue), even for dir=up where only upload (orange) bars are drawn. The text names it, so it does not depend on colour, but the sample does not match the bars shown.",
+      "file": "crates/pfarm/src/trends/chart.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The folded note hardcodes '64 devices' in the template instead of using history::MAX_DEVICES. This was already there before; the change only moved it.",
+      "file": "crates/pfarm/templates/trends.html"
+    }
+  ],
+  "evidence": ".factory/evidence/R060-1-R2-2",
+  "time": "2026-12-13T18:19:00-08:00"
+}

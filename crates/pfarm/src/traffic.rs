@@ -636,14 +636,20 @@ impl Traffic {
         let daily = cache.get(&self.0.cfg.history_dir, now);
         let core = self.core();
         let mut page = crate::trends::page(&core.stats, now, wan, q.device);
-        page.month = crate::trends::month(daily, &core.stats, wan, q.device);
-        page.summary = Some(crate::trends::summary(
+        page.month = crate::trends::month(daily, &core.stats, q.device);
+        let offset = self.0.cfg.display_utc_offset;
+        let summary = crate::trends::summary(daily, &core.stats, now, q, offset);
+        page.chart = crate::trends::range_chart(
+            &summary,
+            q,
             daily,
             &core.stats,
             now,
-            q,
-            self.0.cfg.display_utc_offset,
-        ));
+            offset,
+            wan,
+            page.ranked.as_ref(),
+        );
+        page.summary = Some(summary);
         page
     }
 
@@ -1775,7 +1781,9 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         assert!(page.collecting);
         assert!(page.render().unwrap().contains("collecting"));
         let trends = f.traffic.trends_at(T0 + 61, None).render().unwrap();
-        assert!(trends.contains("Still collecting"), "{trends}");
+        // The chart under the summary has no data but the live hour; no device has traffic.
+        assert!(trends.contains("class=\"bar no-data\""), "{trends}");
+        assert!(trends.contains("No device traffic in the last 24 hours yet"));
         assert!(trends.contains("No history file yet"), "{trends}");
     }
 
