@@ -1501,7 +1501,7 @@
     {
       "id": "R070-1",
       "title": "Device identity and private MAC detection (#12)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-14",
       "rows": [
         {
