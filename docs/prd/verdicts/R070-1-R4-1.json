@@ -1,0 +1,75 @@
+{
+  "item": "R070-1",
+  "row": "R4",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "65c4cd4a8cc391d7979daf542ec91015bd18d362261e3077abe5b7b3276935ed",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/health.rs": "766395e2ed8c0eafd0dd47cdabf7b530afeaabd8",
+    "crates/pfarm/src/identity.rs": "e98bfb944e9eb02f3a14ad2c154dc827e87e0623",
+    "crates/pfarm/src/identity/collect.rs": "dfd576f90043ca72267e462eb04cf3b4638ccd0e",
+    "crates/pfarm/src/identity/correlate.rs": "a48c485bc5bacd4319bcb13bfa8259b4c9c4fe35",
+    "crates/pfarm/src/identity/registry.rs": "c05c726b19b4f93f0625ff2a22d48b9de1b64133",
+    "crates/pfarm/src/identity/store.rs": "96d03c64d8eff8431993464b99794a1a1131cae5",
+    "crates/pfarm/templates/health.html": "b7ddadf3926dc5592580a1fa010c3dc0ad42b622"
+  },
+  "head": "68e8d775cf75b98a6ec2c84d2b1019246fb646af",
+  "checked": [
+    {
+      "bar": "Correlation runs only when an interface without a device appears, or on request; candidates from an (evidence kind, value key) index, not a scan over all devices; a test counts the candidates looked at.",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity/correlate.rs: tick_with correlates only when is_new; correlate_now covers 'on request'; candidates() draws from reg.index.holders(kind,key) plus a bounded recent queue (RECENT_CAP 64) for timing. Tests: candidates_come_from_the_index_not_from_a_scan_of_all_devices (60 devices, looked_at == 2), a_known_interface_is_not_correlated_again, the_index_follows_added_evidence_removed_devices_and_a_reload. Matches docs/design/R070-1.md:130-132."
+    },
+    {
+      "bar": "Scoring follows design section 6 (weights, group rule largest + 1/4 rest, fingerprint cap 25, generic names 0.2, conflicts client-id -50 / service UUID -60, concurrent interface only 'second interface' suggestion, rejected pairs excluded, clamp 0..100, confidence High>=85 / Medium 60..84 / Low 30..59 / Unknown <30, Verified admin only).",
+      "result": "met",
+      "evidence": "Weights checked against docs/design/R070-1.md:136-148 in the_weight_table_is_the_design_table; group rule a_group_counts_the_largest_plus_a_quarter_of_the_rest (score(): pts[0] + rest/4, fingerprint capped 25, design :150-151); a_generic_name_counts_a_fifth and a_name_held_by_two_active_devices_is_generic (:152-153); a_different_client_id_takes_50_off_and_a_different_service_uuid_60 (:154); a_concurrent_candidate_only_gives_a_second_interface_suggestion (:155-156); rejected pairs dropped in candidates() and checked in scenario_b1 after revert; the_score_is_clamped_to_100; confidence_boundaries (:157-158). The engine never sets Verified: only Link::Auto or Suggest/Provisional, and the scenario tests assert nothing is Verified."
+    },
+    {
+      "bar": "Decision rule: Auto needs High, no conflict and a 20-point lead; Suggest needs Medium and a 10-point lead; else Provisional device with possible matches; every Auto link writes a Decision; Revert restores the previous state and adds a RejectedPair (tests).",
+      "result": "met",
+      "evidence": "decide() in correlate.rs matches design :159-163. Tests: auto_needs_high_no_conflict_and_a_lead_of_20, a_suggestion_needs_medium_and_a_lead_of_10, possible_matches_are_the_best_three_with_30_or_more. scenario_b1 checks Auto, one decision line in the log, revert moving the interface to a new device, a RejectedPair added, and correlate_now not relinking. store mark_reverted has its own test."
+    },
+    {
+      "bar": "Scenarios A, B, C, E, F, G as passing unit tests; 60-device benchmark test shows a tick <= 5 ms as a guide; python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "scenario_a_..., scenario_b1_..., scenario_b2_names_only_give_a_suggestion_not_a_link, scenario_c_two_identical_iphones_are_never_linked, scenario_e_... (second_interface, no rotation), scenario_f_... (possible 35, not Auto), scenario_g_a_failed_source_gives_no_correlation_and_no_decision; benchmark a_tick_with_sixty_devices_and_five_new_interfaces_is_fast (release bound 5 ms, debug 50 ms). Proof: fmt exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof exit 0 with 428 passed and '4 Linux test binaries, 0 failed'."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/correlate.rs",
+      "text": "The benchmark ran only in debug against the 50 ms bound, so the 5 ms release figure is not shown in the proof output. The Bar calls it a guide, and the aarch64 budget (design :224) still needs the lab timing run."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/correlate.rs",
+      "text": "revert picks the evidence to copy back with last_seen >= decision.at, which is a heuristic. Target evidence refreshed after the link (e.g. a shared client-id) can also move to the split-out device, so the 'previous state' restore is close but not exact. Worth tightening when R6 adds the Revert action to the UI."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/correlate.rs",
+      "text": "revert marks the restored interface with Link::Auto{score:100, decision:0}, a placeholder link that does not point at a real decision. Consider a dedicated link kind (e.g. Admin split) before the detail page shows it."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/registry.rs",
+      "text": "EVIDENCE_TOTAL was lowered from 1536 to 1408 to keep the compile-time 1 MiB file-size assert with the new evidence kinds. This behaviour change is justified but is not in the brief's interface list."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/registry.rs",
+      "text": "The new suggestions/possible fields load from older files through a container-level default. The test a_registry_file_from_before_the_engine_still_loads proves this. The fields have no per-field #[serde(default)]."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, security and privacy: the edits to health.rs, health.html and store.rs are the carry-overs the brief asked for. No nft or shell calls were added and no web route was added. Decision text holds only ids and scores. Test data uses documentation MACs and IPs (00:00:5e:00:53:xx, 192.0.2.10). No live router is touched."
+    }
+  ],
+  "evidence": ".factory/evidence/R070-1-R4-1",
+  "time": "2026-12-14T01:28:19-08:00"
+}
