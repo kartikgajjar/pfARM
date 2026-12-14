@@ -1,0 +1,91 @@
+{
+  "item": "R080-1",
+  "row": "R2",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "24a0f90527f50bfce5b5a68147994e6fe5b6b467c5f0777e36427a6d42bff922",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/health.rs": "9f5e63d4c1db930686f580c118854fa67968e3a6",
+    "crates/pfarm/src/identity.rs": "1f7bfb9bca0f48ecb60711c05e05c59c8f376c4d",
+    "crates/pfarm/src/identity/collect.rs": "0f3a3c7624bc0501249b88cc559acaf17b779e99",
+    "crates/pfarm/src/identity/registry.rs": "a79e6b6340af4430065c003fc74a5b9dd5c5d393",
+    "crates/pfarm/src/identity/store.rs": "6174d4caa031f9383f10da7a010af1ee53133bb3",
+    "crates/pfarm/src/server.rs": "b4dd91362c3f044b25605f058c9fc38103c3f813",
+    "crates/pfarm/templates/health.html": "d69f97b1b6ef2eccafa519324e38c09d6a0ec818"
+  },
+  "head": "e501089ae5645d2af7745e7da53585d5f5433e98",
+  "checked": [
+    {
+      "bar": "F12: at most 16 new interfaces a minute enter the registry; a test feeding 1000 new MACs in one minute admits 16 and counts 984 as dropped; IdentityHealth carries the count and the Health page shows 'new interfaces dropped (rate cap)'",
+      "result": "met",
+      "evidence": "collect.rs: NewInterfaceLimiter with NEW_INTERFACES_PER_MINUTE=16, a fixed 60 s window that resets if the clock steps back. identity.rs tick: `if is_new && !limiter.admit(now) { continue; }`, so known interfaces are never limited. Tests: identity.rs a_flood_of_1000_new_macs_admits_16_and_counts_984_known_ones_are_never_limited (16 interfaces, rate_drops 984) and collect.rs a_flood_of_1000_new_macs_in_one_minute_admits_16_and_counts_984. health.rs IdentityHealth has rate_drops and rate_drops_last_hour. templates/health.html has the row; the health.rs test asserts `<th>new interfaces dropped (rate cap)</th><td>4`."
+    },
+    {
+      "bar": "F13: neighbour entries on the WAN interface and PERMANENT/NOARP entries are skipped",
+      "result": "met",
+      "evidence": "collect.rs: parse_ip_neigh_json(text, wan_if) skips entries whose dev is the WAN interface and treats PERMANENT and NOARP as bad states. server.rs:56 calls identity.set_wan_if(config.wan_if.clone()) (config.rs:87). Tests: permanent_and_noarp_entries_are_skipped_and_upper_case_macs_read and entries_on_the_wan_interface_are_skipped."
+    },
+    {
+      "bar": "F14: ip is run only from /usr/sbin/ip, else /sbin/ip, never through PATH",
+      "result": "met",
+      "evidence": "collect.rs: IP_BINARIES=[\"/usr/sbin/ip\",\"/sbin/ip\"]; choose_ip_binary takes an injectable exists check, and read_neigh returns Err when neither path exists. The Health note 'skipped: no ip program at /usr/sbin/ip or /sbin/ip' covers that case. Test: the_ip_program_is_chosen_from_two_fixed_paths_never_through_path."
+    },
+    {
+      "bar": "F16: two leases for one MAC take their fields from the newest lease",
+      "result": "met",
+      "evidence": "collect.rs current_leases ranks expiry 0 (infinite) as newest, and the later line wins a tie. Test: two_leases_for_one_mac_give_the_fields_of_the_newest_one_whole, which also goes through the collector."
+    },
+    {
+      "bar": "F17: an expired lease is not fed to the registry",
+      "result": "met",
+      "evidence": "collect.rs current_leases skips leases where expiry != 0 && expiry < now; it is used by collect_leases and by the fresh-start seed in open_with. Test: an_expired_lease_is_not_fed_to_the_registry."
+    },
+    {
+      "bar": "F20: the doc comments state the real caps 64 and 1408",
+      "result": "met",
+      "evidence": "registry.rs:507 EVIDENCE_TOTAL doc now says 1408. The suggestion and possible-name docs say 64 (MAX_SUGGESTIONS=64), and registry.rs:785 says '64 bytes at most' (MAX_LABEL=64 at registry.rs:27). correlate.rs:207 was out of scope by the brief (see note)."
+    },
+    {
+      "bar": "F5: key file created 0600; a key readable by group or other is refused with an error naming the file mode",
+      "result": "met",
+      "evidence": "store.rs:110 creates the key with o.mode(0o600). store.rs:473-484 read_key, under cfg(unix), refuses mode & 0o077 != 0 with 'identity: identity.key has mode {mode:04o}, which lets group or other read it...', and the file is left unchanged. Test: a_key_file_readable_by_group_or_other_is_refused_with_its_mode checks 0600 on creation, refuses 0640/0604/0644/0660 and accepts 0400. It passed in linux_proof."
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "Proof: fmt exit 0, clippy -D warnings exit 0, cargo test --all exit 0. linux_proof exit 0: 436 passed, 0 failed across 4 Linux test binaries."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "The 1000-MAC flood test builds MACs 00:00:5e:00:0X:YY, outside the 00:00:5e:00:53:00/24 documentation range. A /24 cannot hold 1000 MACs, so this is a brief conflict, not a privacy leak: they are IANA 00:00:5e addresses, not home values. A later brief could allow a wider documented placeholder range for flood tests."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/correlate.rs",
+      "text": "correlate.rs:207 still says 'at most 1536 entries'; the real cap is 1408. F20 in the security review names this file, but the R2 brief kept correlate.rs out of scope because R1 works there in parallel. Fix it in R1 or a follow-up, or F20 stays partly open."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "rate_drops counts refusals on every tick, not distinct interfaces: a MAC refused on two ticks counts twice. The Bar's single-minute test is consistent with this, but the Health label 'new interfaces dropped' can read higher than the number of distinct devices."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/store.rs",
+      "text": "The fresh-start seed in open_with, built from leases and ARP, is not rate-capped; only the per-tick path is. It is bounded by the lease and ARP files and the registry caps, so this is low risk, but it is not covered by the cap."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/store.rs",
+      "text": "The F5 mode check and its test are cfg(unix). They are proven only through linux_proof, not in the Windows cargo test run."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R2-1",
+  "time": "2026-12-14T13:54:50-08:00"
+}

@@ -189,10 +189,54 @@ impl TextStamp {
 // ---------------------------------------------------------------------------------------------
 // ip neigh
 
-/// `ip -j neigh show`: (address, MAC) of every entry that has both. FAILED and INCOMPLETE entries
-/// and entries without `lladdr` are skipped. Anything that is not the expected JSON gives an
-/// empty list.
-pub fn parse_ip_neigh_json(text: &str) -> Vec<(IpAddr, Mac)> {
+/// `ip -j neigh show`: (address, MAC) of every entry that has both. FAILED and INCOMPLETE entries,
+/// entries without `lladdr`, PERMANENT and NOARP entries (set by hand or by the kernel, not
+/// learned from a device) and entries on the interface `wan_if` (F13) are skipped. Anything that
+/// is not the expected JSON gives an empty list.
+pub fn parse_ip_neigh_json(text: &str, wan_if: Option<&str>) -> Vec<(IpAddr, Mac)> {
+    let filter = NeighFilter {
+        wan_if: wan_if.map(str::to_string),
+        lan_if: None,
+    };
+    parse_ip_neigh_filtered(text, &filter)
+}
+
+/// Which interfaces neighbours are taken from, for every source (`ip neigh`, ARP, the first-start
+/// seed): when `lan_if` is set only neighbours on it are kept; else those on `wan_if` are skipped
+/// (F13, G1). With neither set nothing is filtered by interface (Health says so).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeighFilter {
+    pub wan_if: Option<String>,
+    pub lan_if: Option<String>,
+}
+
+impl NeighFilter {
+    /// True when a neighbour seen on `dev` may be used.
+    pub fn allows(&self, dev: Option<&str>) -> bool {
+        if let Some(lan) = self.lan_if.as_deref() {
+            return dev == Some(lan) && dev != self.wan_if.as_deref();
+        }
+        match (self.wan_if.as_deref(), dev) {
+            (Some(wan), Some(d)) => wan != d,
+            _ => true,
+        }
+    }
+}
+
+/// The ARP entries that may be used (G1): not ATF_PERM (0x4, static) and on an interface the
+/// filter allows. Incomplete entries are left to the caller.
+pub fn filter_arp(
+    entries: Vec<crate::devices::ArpEntry>,
+    f: &NeighFilter,
+) -> Vec<crate::devices::ArpEntry> {
+    entries
+        .into_iter()
+        .filter(|a| a.flags & 0x4 == 0 && f.allows(Some(a.device.as_str())))
+        .collect()
+}
+
+/// `parse_ip_neigh_json` with the full interface filter.
+pub fn parse_ip_neigh_filtered(text: &str, filter: &NeighFilter) -> Vec<(IpAddr, Mac)> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return Vec::new();
     };
@@ -206,14 +250,19 @@ pub fn parse_ip_neigh_json(text: &str) -> Vec<(IpAddr, Mac)> {
             let o = e.as_object()?;
             let ip: IpAddr = o.get("dst")?.as_str()?.parse().ok()?;
             let mac = Mac::parse(o.get("lladdr")?.as_str()?)?;
+            let allowed = filter.allows(o.get("dev").and_then(serde_json::Value::as_str));
             let bad_state = o
                 .get("state")
                 .and_then(serde_json::Value::as_array)
                 .is_some_and(|s| {
-                    s.iter()
-                        .any(|v| matches!(v.as_str(), Some("FAILED" | "INCOMPLETE")))
+                    s.iter().any(|v| {
+                        matches!(
+                            v.as_str(),
+                            Some("FAILED" | "INCOMPLETE" | "PERMANENT" | "NOARP")
+                        )
+                    })
                 });
-            (!bad_state).then_some((ip, mac))
+            (!bad_state && allowed).then_some((ip, mac))
         })
         .collect()
 }
@@ -285,10 +334,27 @@ pub fn run_bounded(
     String::from_utf8(buf).map_err(|_| format!("{program} printed bytes that are not text"))
 }
 
+/// Where `ip` may be run from, in order (F14): never found through PATH.
+pub const IP_BINARIES: [&str; 2] = ["/usr/sbin/ip", "/sbin/ip"];
+
+/// The `ip` program to run: the first of `IP_BINARIES` for which `exists` says yes; None when
+/// there is none (the neighbour source is then skipped and Health says so).
+pub fn choose_ip_binary(exists: &dyn Fn(&str) -> bool) -> Option<&'static str> {
+    IP_BINARIES.into_iter().find(|p| exists(p))
+}
+
+/// `choose_ip_binary` against the file system.
+pub fn ip_binary() -> Option<&'static str> {
+    choose_ip_binary(&|p| std::path::Path::new(p).is_file())
+}
+
 /// The neighbour table as `ip` prints it. Only on unix.
 #[cfg(unix)]
 pub fn read_neigh() -> Result<String, String> {
-    run_bounded("ip", &["-j", "neigh", "show"], NEIGH_TIMEOUT, NEIGH_MAX_OUT)
+    let Some(ip) = ip_binary() else {
+        return Err("no ip program at /usr/sbin/ip or /sbin/ip".to_string());
+    };
+    run_bounded(ip, &["-j", "neigh", "show"], NEIGH_TIMEOUT, NEIGH_MAX_OUT)
 }
 
 #[cfg(not(unix))]
@@ -306,12 +372,98 @@ pub struct Inputs<'a> {
     pub neigh: &'a dyn Fn() -> Result<String, String>,
 }
 
+/// Most interfaces not yet in the registry that are admitted in one minute (F12).
+pub const NEW_INTERFACES_PER_MINUTE: u32 = 16;
+
+/// The rate cap on new interfaces (F12): a fixed window of 60 s that starts with the first new
+/// interface; at most `NEW_INTERFACES_PER_MINUTE` are admitted in it, the rest are refused and
+/// counted. The clock is passed in. A clock that steps back starts a new window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NewInterfaceLimiter {
+    window_start: u64,
+    admitted: u32,
+    dropped: u64,
+    last_drop: Option<u64>,
+    /// Test fixtures that load a whole network in one tick switch the cap off; the console never
+    /// does.
+    off: bool,
+}
+
+impl NewInterfaceLimiter {
+    /// A limiter that admits everything (for fixtures only).
+    pub fn unlimited() -> NewInterfaceLimiter {
+        NewInterfaceLimiter {
+            off: true,
+            ..NewInterfaceLimiter::default()
+        }
+    }
+
+    /// True when one more new interface may enter the registry at `now`.
+    pub fn admit(&mut self, now: u64) -> bool {
+        if self.off {
+            return true;
+        }
+        if now < self.window_start || now - self.window_start >= 60 {
+            self.window_start = now;
+            self.admitted = 0;
+        }
+        if self.admitted < NEW_INTERFACES_PER_MINUTE {
+            self.admitted += 1;
+            return true;
+        }
+        self.dropped = self.dropped.saturating_add(1);
+        self.last_drop = Some(now);
+        false
+    }
+
+    /// Interfaces refused since start.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// True when one was refused within the hour up to `now`.
+    pub fn dropped_in_last_hour(&self, now: u64) -> bool {
+        self.last_drop.is_some_and(|t| now.saturating_sub(t) < 3600)
+    }
+}
+
+/// The leases that are current, one per MAC (F16, F17): a lease whose expiry is not 0 and is
+/// at or before `now` is left out; when two leases name one MAC the one with the newest expiry is used
+/// whole (expiry 0, never, is the newest; the later line wins a tie), so its address, name and
+/// client id are never mixed with those of the other. A line with a bad MAC is left out. The
+/// order is that of the first line of each MAC.
+pub fn current_leases(leases: Vec<crate::devices::Lease>, now: u64) -> Vec<crate::devices::Lease> {
+    let rank = |l: &crate::devices::Lease| if l.expiry == 0 { u64::MAX } else { l.expiry };
+    let mut out: Vec<crate::devices::Lease> = Vec::new();
+    let mut at: HashMap<Mac, usize> = HashMap::new();
+    for l in leases {
+        // G11: a lease that expires exactly now is expired.
+        if l.expiry != 0 && l.expiry <= now {
+            continue;
+        }
+        let Some(mac) = Mac::parse(&l.mac) else {
+            continue;
+        };
+        match at.get(&mac) {
+            Some(&i) if rank(&l) >= rank(&out[i]) => out[i] = l,
+            Some(_) => {}
+            None => {
+                at.insert(mac, out.len());
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
 /// The stamps and the queue; only the tick touches it.
 #[derive(Debug, Default)]
 pub struct Collector {
     leases_stamp: Option<FileStamp>,
     arp_stamp: Option<TextStamp>,
     pub queue: ObservationQueue,
+    /// Which interfaces neighbours are taken from (F13, G1).
+    pub filter: NeighFilter,
 }
 
 impl Collector {
@@ -343,7 +495,8 @@ impl Collector {
             return false;
         };
         self.leases_stamp = Some(stamp);
-        for l in crate::devices::parse_leases_keyed(&text, key) {
+        let leases = current_leases(crate::devices::parse_leases_keyed(&text, key), now);
+        for l in leases {
             if let Some(mac) = Mac::parse(&l.mac) {
                 self.queue.push(Observation {
                     mac,
@@ -367,7 +520,7 @@ impl Collector {
             return true;
         }
         self.arp_stamp = Some(stamp);
-        for a in crate::devices::parse_arp(&text) {
+        for a in filter_arp(crate::devices::parse_arp(&text), &self.filter) {
             if !a.complete() {
                 continue;
             }
@@ -388,7 +541,7 @@ impl Collector {
         let Ok(text) = (inp.neigh)() else {
             return false;
         };
-        for (ip, mac) in parse_ip_neigh_json(&text) {
+        for (ip, mac) in parse_ip_neigh_filtered(&text, &self.filter) {
             self.queue.push(Observation {
                 mac,
                 ip: Some((ip, IpSource::Neighbour)),
@@ -405,9 +558,15 @@ impl Collector {
 mod tests {
     use super::*;
 
-    /// A documentation MAC for volume tests: 00:00:5e plus a 24-bit counter.
+    /// A test MAC, distinct for every n. For n < 256 it is inside the documentation block
+    /// 00:00:5e:00:53:00/24; for larger n it is a locally administered address (first octet 02)
+    /// carrying n in its last three octets.
     fn m(n: u32) -> Mac {
-        Mac([0x00, 0x00, 0x5e, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        if n < 256 {
+            Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n as u8])
+        } else {
+            Mac([0x02, 0x00, 0x5e, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        }
     }
 
     fn v4(n: u8) -> IpAddr {
@@ -575,7 +734,7 @@ mod tests {
 
     #[test]
     fn the_first_sample_gives_the_entries_with_an_address_that_answered() {
-        let got = parse_ip_neigh_json(NEIGH_A);
+        let got = parse_ip_neigh_json(NEIGH_A, None);
         let mac = |s: &str| Mac::parse(s).unwrap();
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         assert_eq!(
@@ -592,11 +751,281 @@ mod tests {
     }
 
     #[test]
-    fn the_second_sample_gives_permanent_and_noarp_entries_and_upper_case_macs() {
-        let got = parse_ip_neigh_json(NEIGH_B);
-        assert_eq!(got.len(), 3);
-        assert_eq!(got[2].1, Mac::parse("00:00:5e:00:53:21").unwrap());
-        assert!(got[2].0.is_ipv6());
+    fn permanent_and_noarp_entries_are_skipped_and_upper_case_macs_read() {
+        // F13: of the three entries only the learned one is kept.
+        let got = parse_ip_neigh_json(NEIGH_B, None);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, Mac::parse("00:00:5e:00:53:21").unwrap());
+        assert!(got[0].0.is_ipv6());
+    }
+
+    #[test]
+    fn entries_on_the_wan_interface_are_skipped() {
+        // F13 (made-up interface names).
+        let text = r#"[
+{"dst":"198.51.100.1","dev":"wan0","lladdr":"00:00:5e:00:53:a1","state":["REACHABLE"]},
+{"dst":"192.0.2.10","dev":"lan0","lladdr":"00:00:5e:00:53:a2","state":["REACHABLE"]},
+{"dst":"192.0.2.11","lladdr":"00:00:5e:00:53:a3","state":["STALE"]}]"#;
+        let macs = |wan: Option<&str>| -> Vec<Mac> {
+            parse_ip_neigh_json(text, wan)
+                .into_iter()
+                .map(|e| e.1)
+                .collect()
+        };
+        assert_eq!(
+            macs(None).len(),
+            3,
+            "no WAN interface known: nothing skipped"
+        );
+        assert_eq!(
+            macs(Some("wan0")),
+            vec![
+                Mac::parse("00:00:5e:00:53:a2").unwrap(),
+                Mac::parse("00:00:5e:00:53:a3").unwrap()
+            ]
+        );
+        assert_eq!(macs(Some("other0")).len(), 3);
+        // The collector passes its WAN interface through.
+        let t = tempfile::tempdir().unwrap();
+        let none = t.path().join("none");
+        let arp = || Err(std::io::Error::other("none"));
+        let neigh = || Ok(text.to_string());
+        let mut c = Collector::new();
+        c.filter.wan_if = Some("wan0".to_string());
+        c.collect(&inputs(&none, &arp, &neigh), None, 100);
+        assert_eq!(c.queue.drain().len(), 2);
+    }
+
+    /// An ARP table with a WAN line, a static (ATF_PERM) line, and two LAN lines on two devices.
+    const ARP_WAN: &str =
+        "IP address       HW type     Flags       HW address            Mask     Device\n\
+        198.51.100.1     0x1         0x2         00:00:5e:00:53:b1     *        wan0\n\
+        192.0.2.20       0x1         0x6         00:00:5e:00:53:b2     *        lan0\n\
+        192.0.2.21       0x1         0x2         00:00:5e:00:53:b3     *        lan0\n\
+        192.0.2.22       0x1         0x2         00:00:5e:00:53:b4     *        vpn0\n";
+
+    #[test]
+    fn the_arp_collector_skips_wan_and_static_entries_and_keeps_only_the_lan_when_set() {
+        // G1: made-up interface names.
+        let t = tempfile::tempdir().unwrap();
+        let none = t.path().join("none");
+        let arp = || Ok(ARP_WAN.to_string());
+        let neigh = || Err("none".to_string());
+        let macs = |wan: Option<&str>, lan: Option<&str>| -> Vec<Mac> {
+            let mut c = Collector::new();
+            c.filter = NeighFilter {
+                wan_if: wan.map(str::to_string),
+                lan_if: lan.map(str::to_string),
+            };
+            c.collect(&inputs(&none, &arp, &neigh), None, 100);
+            c.queue.drain().into_iter().map(|o| o.mac).collect()
+        };
+        let mac = |s: &str| Mac::parse(s).unwrap();
+        // WAN set: the WAN line and the static line are not stored.
+        assert_eq!(
+            macs(Some("wan0"), None),
+            vec![mac("00:00:5e:00:53:b3"), mac("00:00:5e:00:53:b4")]
+        );
+        // LAN set: only lan0 (the static line still goes).
+        assert_eq!(macs(None, Some("lan0")), vec![mac("00:00:5e:00:53:b3")]);
+        assert_eq!(
+            macs(Some("wan0"), Some("lan0")),
+            vec![mac("00:00:5e:00:53:b3")]
+        );
+        // Neither: only static entries are skipped.
+        assert_eq!(macs(None, None).len(), 3);
+    }
+
+    #[test]
+    fn the_neighbour_filter_with_a_lan_interface_keeps_only_that_interface() {
+        let text = r#"[
+{"dst":"198.51.100.1","dev":"wan0","lladdr":"00:00:5e:00:53:a1","state":["REACHABLE"]},
+{"dst":"192.0.2.10","dev":"lan0","lladdr":"00:00:5e:00:53:a2","state":["REACHABLE"]},
+{"dst":"192.0.2.11","dev":"vpn0","lladdr":"00:00:5e:00:53:a3","state":["STALE"]},
+{"dst":"192.0.2.12","lladdr":"00:00:5e:00:53:a4","state":["STALE"]}]"#;
+        let f = NeighFilter {
+            wan_if: None,
+            lan_if: Some("lan0".to_string()),
+        };
+        let got = parse_ip_neigh_filtered(text, &f);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, Mac::parse("00:00:5e:00:53:a2").unwrap());
+    }
+
+    #[test]
+    fn the_ip_program_is_chosen_from_two_fixed_paths_never_through_path() {
+        // F14: the exists-check is a parameter, so this runs on any system.
+        let only = |want: &'static str| move |p: &str| p == want;
+        assert_eq!(choose_ip_binary(&|_| true), Some("/usr/sbin/ip"));
+        assert_eq!(
+            choose_ip_binary(&only("/usr/sbin/ip")),
+            Some("/usr/sbin/ip")
+        );
+        assert_eq!(choose_ip_binary(&only("/sbin/ip")), Some("/sbin/ip"));
+        assert_eq!(choose_ip_binary(&|_| false), None);
+        // A bare "ip" (found through PATH) and other places are never asked about or chosen.
+        assert_eq!(choose_ip_binary(&only("ip")), None);
+        assert_eq!(choose_ip_binary(&only("/usr/bin/ip")), None);
+        assert!(IP_BINARIES.iter().all(|p| p.starts_with('/')));
+    }
+
+    // -- the new-interface rate cap (F12) ------------------------------------------------------
+
+    #[test]
+    fn a_flood_of_1000_new_macs_in_one_minute_admits_16_and_counts_984() {
+        let mut l = NewInterfaceLimiter::default();
+        // 1000 distinct MACs spread over the 10 seconds of one tick.
+        let admitted = (0..1000u32)
+            .filter(|&i| l.admit(1_000_000 + u64::from(i / 100)))
+            .count();
+        assert_eq!(admitted, 16);
+        assert_eq!(l.dropped(), 984);
+        assert!(l.dropped_in_last_hour(1_000_100));
+        assert!(!l.dropped_in_last_hour(1_000_009 + 3600));
+    }
+
+    #[test]
+    fn the_limit_starts_again_each_minute_and_after_a_clock_step_back() {
+        let mut l = NewInterfaceLimiter::default();
+        assert_eq!((0..20).filter(|_| l.admit(5000)).count(), 16);
+        assert!(!l.admit(5059));
+        assert!(l.admit(5060), "a new window");
+        assert_eq!((0..20).filter(|_| l.admit(5060)).count(), 15);
+        assert!(l.admit(100), "the clock stepped back");
+        assert_eq!(l.dropped(), 4 + 1 + 5);
+        l.dropped = u64::MAX;
+        l.admitted = NEW_INTERFACES_PER_MINUTE;
+        l.window_start = 100;
+        assert!(!l.admit(100));
+        assert_eq!(l.dropped(), u64::MAX, "saturates");
+    }
+
+    // -- leases (F16, F17) ---------------------------------------------------------------------
+
+    fn lease(
+        expiry: u64,
+        mac: &str,
+        ip: u8,
+        name: Option<&str>,
+        cid: Option<u64>,
+    ) -> crate::devices::Lease {
+        crate::devices::Lease {
+            expiry,
+            mac: mac.to_string(),
+            ip: v4(ip),
+            name: name.map(str::to_string),
+            client_id: cid.map(ValueKey),
+        }
+    }
+
+    #[test]
+    fn two_leases_for_one_mac_give_the_fields_of_the_newest_one_whole() {
+        let a = "00:00:5e:00:53:01";
+        // The older lease has a name and a client id; the newer has neither: nothing is mixed in.
+        let got = current_leases(
+            vec![
+                lease(2000, a, 10, Some("old-name"), Some(1)),
+                lease(3000, a, 11, None, None),
+            ],
+            1000,
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].ip, v4(11));
+        assert_eq!(
+            (got[0].name.clone(), got[0].client_id, got[0].expiry),
+            (None, None, 3000)
+        );
+        // The same in the other line order.
+        let got = current_leases(
+            vec![
+                lease(3000, a, 11, None, None),
+                lease(2000, a, 10, Some("old-name"), Some(1)),
+            ],
+            1000,
+        );
+        assert_eq!((got[0].ip, got[0].name.clone()), (v4(11), None));
+        // A tie: the later line. Never-expires (0) is the newest.
+        let got = current_leases(
+            vec![
+                lease(2000, a, 10, Some("x"), None),
+                lease(2000, a, 12, Some("y"), None),
+            ],
+            1000,
+        );
+        assert_eq!(
+            (got[0].ip, got[0].name.clone()),
+            (v4(12), Some("y".to_string()))
+        );
+        let got = current_leases(
+            vec![
+                lease(0, a, 13, None, None),
+                lease(9_000_000_000, a, 14, None, None),
+            ],
+            1000,
+        );
+        assert_eq!(got[0].ip, v4(13));
+        // Through the collector: one observation with the newest lease's address.
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("dhcp.leases");
+        std::fs::write(
+            &f,
+            "4102444800 00:00:5e:00:53:01 192.0.2.10 host-a *\n\
+             4102444900 00:00:5E:00:53:01 192.0.2.11 * *\n",
+        )
+        .unwrap();
+        let arp = || Err(std::io::Error::other("none"));
+        let neigh = || Err("none".to_string());
+        let mut c = Collector::new();
+        c.collect(
+            &inputs(&f, &arp, &neigh),
+            Some(&Key::from_bytes([7; 16])),
+            100,
+        );
+        let all = c.queue.drain();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].ip, Some((v4(11), IpSource::Lease)));
+        assert_eq!(all[0].host_name, None);
+    }
+
+    #[test]
+    fn an_expired_lease_is_not_fed_to_the_registry() {
+        let (a, b, c) = (
+            "00:00:5e:00:53:01",
+            "00:00:5e:00:53:02",
+            "00:00:5e:00:53:03",
+        );
+        let got = current_leases(
+            vec![
+                lease(999, a, 10, None, None),
+                lease(1001, b, 11, None, None),
+                lease(0, c, 12, None, None),
+                // G11: an expiry equal to now is expired.
+                lease(1000, "00:00:5e:00:53:04", 13, None, None),
+            ],
+            1000,
+        );
+        let macs: Vec<&str> = got.iter().map(|l| l.mac.as_str()).collect();
+        assert_eq!(
+            macs,
+            vec![b, c],
+            "before now and at now are out; after now and never are in"
+        );
+        // Through the collector.
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("dhcp.leases");
+        std::fs::write(
+            &f,
+            "999 00:00:5e:00:53:01 192.0.2.10 host-a *\n\
+             0 00:00:5e:00:53:02 192.0.2.11 host-b *\n",
+        )
+        .unwrap();
+        let arp = || Err(std::io::Error::other("none"));
+        let neigh = || Err("none".to_string());
+        let mut col = Collector::new();
+        col.collect(&inputs(&f, &arp, &neigh), None, 1000);
+        let all = col.queue.drain();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].mac, Mac::parse("00:00:5e:00:53:02").unwrap());
     }
 
     #[test]
@@ -618,20 +1047,20 @@ mod tests {
             "[{\"dst\":",
             "\u{0}\u{ff}",
         ] {
-            let got = parse_ip_neigh_json(text);
+            let got = parse_ip_neigh_json(text, None);
             // The one case with a wrong-typed state still has an address and a MAC.
             assert!(got.len() <= 1, "{text}");
         }
         // Deep nesting is refused by the parser, not recursed into.
         let deep = "[".repeat(100_000);
-        assert!(parse_ip_neigh_json(&deep).is_empty());
+        assert!(parse_ip_neigh_json(&deep, None).is_empty());
         // A huge array is cut.
         let one = r#"{"dst":"192.0.2.1","lladdr":"00:00:5e:00:53:01"},"#;
         let huge = format!(
             "[{}]",
             one.repeat(MAX_NEIGH_ENTRIES + 500).trim_end_matches(',')
         );
-        assert_eq!(parse_ip_neigh_json(&huge).len(), MAX_NEIGH_ENTRIES);
+        assert_eq!(parse_ip_neigh_json(&huge, None).len(), MAX_NEIGH_ENTRIES);
     }
 
     // -- the bounded runner (unix) -------------------------------------------------------------

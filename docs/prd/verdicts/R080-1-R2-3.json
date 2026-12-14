@@ -1,0 +1,145 @@
+{
+  "item": "R080-1",
+  "row": "R2",
+  "run": "3",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "46318913c43bb87972924231c2e9af6834cecea222fd640ce185d1bfdbeba604",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/health.rs": "7a4c79df83fec29a90e1400f4d414655fc3f00f7",
+    "crates/pfarm/src/identity.rs": "cca7eff17fd2491eb0f925da05f333cfa957c867",
+    "crates/pfarm/src/identity/collect.rs": "5077abdda47baf3e1f90c3357bcdee939118054c",
+    "crates/pfarm/src/identity/registry.rs": "a79e6b6340af4430065c003fc74a5b9dd5c5d393",
+    "crates/pfarm/src/identity/store.rs": "81ab736b9c48bae5cfb728d48ac6f1db7f5739de",
+    "crates/pfarm/src/server.rs": "822ccaa5b2f6aec9133459dbad56d81f69171ce0",
+    "crates/pfarm/templates/health.html": "5975ffe27a466740be9a0043360a2554e9d7d793"
+  },
+  "head": "37d1f55c3b844d40a0521cdcc01991880a5fc563",
+  "checked": [
+    {
+      "bar": "F12: at most 16 new interfaces a minute; 1000 new MACs admit 16 and count 984 dropped; IdentityHealth carries the count; Health shows the row",
+      "result": "met",
+      "evidence": "collect.rs NEW_INTERFACES_PER_MINUTE = 16 and NewInterfaceLimiter; tests a_flood_of_1000_new_macs_in_one_minute_admits_16_and_counts_984 (collect.rs) and a_flood_of_1000_new_macs_admits_16_and_counts_984_known_ones_are_never_limited (identity.rs); health.rs IdentityHealth.rate_drops and rate_drops_last_hour; the templates/health.html row is asserted in the health page test"
+    },
+    {
+      "bar": "F13: WAN-interface and PERMANENT/NOARP neighbour entries are skipped (test)",
+      "result": "met",
+      "evidence": "parse_ip_neigh_filtered treats FAILED, INCOMPLETE, PERMANENT and NOARP as bad states, and NeighFilter skips wan_if; tests permanent_and_noarp_entries_are_skipped_and_upper_case_macs_read and entries_on_the_wan_interface_are_skipped"
+    },
+    {
+      "bar": "F14: ip is run from /usr/sbin/ip, else /sbin/ip, never through PATH (test)",
+      "result": "met",
+      "evidence": "collect.rs IP_BINARIES = [\"/usr/sbin/ip\", \"/sbin/ip\"]; choose_ip_binary takes an exists-check, and read_neigh returns Err when neither exists; test the_ip_program_is_chosen_from_two_fixed_paths_never_through_path"
+    },
+    {
+      "bar": "F16: when two leases name one MAC, the fields come from the newest lease (test)",
+      "result": "met",
+      "evidence": "current_leases keeps one lease per MAC by newest expiry (0 counts as newest; on a tie the later line wins); test two_leases_for_one_mac_give_the_fields_of_the_newest_one_whole"
+    },
+    {
+      "bar": "F17: a lease with expiry not 0 and before now is not fed to the registry (test)",
+      "result": "met",
+      "evidence": "current_leases skips leases with expiry != 0 && expiry <= now; collect_leases (collect.rs:498) and the seed both go through current_leases; test an_expired_lease_is_not_fed_to_the_registry"
+    },
+    {
+      "bar": "F20: the doc comments state 64 and 1408",
+      "result": "met",
+      "evidence": "registry.rs changes only doc comments: the suggestion and possible caps say 64 and EVIDENCE_TOTAL says 1408; the constants are unchanged"
+    },
+    {
+      "bar": "F5: the key file is created 0600; a key readable by group or other is refused with the mode in the error (cfg(unix) test)",
+      "result": "met",
+      "evidence": "store.rs:104-113 create_opts sets mode(0o600) with create_new; read_key refuses mode & 0o077 with an error naming {mode:04o}; test a_key_file_readable_by_group_or_other_is_refused_with_its_mode, run under linux_proof"
+    },
+    {
+      "bar": "G1: collect_arp and the seed skip wan_if and ATF_PERM (0x4) entries; with lan_if set, every source keeps only lan_if neighbours; an ARP fixture test covers collector and seed",
+      "result": "met",
+      "evidence": "filter_arp drops flags & 0x4 and entries NeighFilter.allows rejects; collect.rs:523 (collector) and the open_with seed use it, and collect_neigh uses the same filter (collect.rs:544); server.rs passes NeighFilter{wan_if, lan_if}; tests the_arp_collector_skips_wan_and_static_entries_and_keeps_only_the_lan_when_set and the_first_start_seed_skips_wan_and_static_arp_entries_and_keeps_only_the_lan"
+    },
+    {
+      "bar": "G1: when wan_if is unset, Health shows a fixed note (test)",
+      "result": "met",
+      "evidence": "health.rs WAN_NOT_FILTERED = \"wan_if is not set: WAN neighbours are not filtered\"; IdentityHealth.wan_note; test health_says_when_wan_neighbours_are_not_filtered, and the page test asserts the note"
+    },
+    {
+      "bar": "G3: leased MACs are offered to the rate cap before ARP-only and neighbour-only MACs; 100 ARP-only plus one leased MAC admits the leased one",
+      "result": "met",
+      "evidence": "identity.rs:269 stable sort_by_key puts Lease-sourced observations first; collect.rs:478-481 pushes leases last, so a lease wins the queue coalescing; test a_leased_new_mac_is_offered_to_the_rate_cap_before_a_flood_of_arp_only_macs (16 admitted, 85 dropped, leased MAC admitted)"
+    },
+    {
+      "bar": "G5: the Health row reads \"new-interface observations dropped (rate cap)\"",
+      "result": "met",
+      "evidence": "templates/health.html row; the health page test asserts \"<th>new-interface observations dropped (rate cap)</th><td>4\""
+    },
+    {
+      "bar": "G8: on unix, read_key opens with O_NOFOLLOW via custom_flags, then checks the open file's metadata (regular file, length 16, no group/other bits, uid == euid), no new crate; a link is refused (test)",
+      "result": "met",
+      "evidence": "store.rs read_key under cfg(unix): custom_flags(libc::O_NOFOLLOW) (ELOOP → refused), then file.metadata() checks is_file, len 16, mode & 0o077 and uid == geteuid; libc was already in crates/pfarm/Cargo.toml:33; test a_link_at_the_key_path_is_refused"
+    },
+    {
+      "bar": "G11: a lease with expiry == now is expired (test)",
+      "result": "met",
+      "evidence": "the condition is expiry <= now; an_expired_lease_is_not_fed_to_the_registry includes the expiry == now case"
+    },
+    {
+      "bar": "G12: flood-test MACs are locally administered 02:00:5e:... or inside 00:00:5e:00:53:00/24",
+      "result": "met",
+      "evidence": "collect.rs test helper m(n): n < 256 gives 00:00:5e:00:53:nn, otherwise 02:00:5e:...; the identity.rs flood tests use 02:00:5e MACs"
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "proof: fmt exit 0, clippy -D warnings exit 0, cargo test --all exit 0; linux_proof exit 0 (442 passed, 0 failed, 4 Linux binaries)"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/store.rs",
+      "text": "read_key now opens the path (O_NOFOLLOW, no O_NONBLOCK) before checking the file type. A FIFO at the key path would block the open, where the old symlink_metadata-first order refused it. The key directory is private, so the risk is low; adding O_NONBLOCK to custom_flags would close it."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/collect.rs",
+      "text": "Leases are pushed only when the lease file's stamp changes (collect.rs:490). If a leased new MAC is refused by the cap (more than 16 new leased MACs in one minute), it is not offered again as a Lease until the file changes; later it arrives only as ARP or neighbour. Lease-first ordering holds within a tick but not across ticks."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "rate_drops counts refusals per observation per tick, not distinct MACs, so a MAC refused in several ticks is counted more than once. The row label says 'observations', which fits, but the 1000/984 figure is per tick."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/health.rs",
+      "text": "The WAN note shows whenever wan_if is unset, even when lan_if is set and already keeps out WAN neighbours. The note could also check lan_if."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/collect.rs",
+      "text": "With lan_if set, ip neigh entries without a dev field are dropped. This is safe, but it is a silent loss to keep in mind if the ip output format varies."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/correlate.rs",
+      "text": "correlate.rs was outside this row's scope (R1 works there in parallel). Check that no 1536 doc text is left there, so F20 is fully closed after R1 merges."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "ip_missing stats /usr/sbin/ip and /sbin/ip on every snapshot (each Health render). This is cheap but could be cached per tick."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "The first-start seed is not rate-capped. That is by design (it is the start state), but a large ARP table at first start fills the registry without the limiter."
+    },
+    {
+      "severity": "note",
+      "text": "identity.rs and server.rs are outside the brief's listed files. The changes there are the minimal wiring (tick limiter, filter, snapshot fields, NeighFilter from config) and are in scope. correlate.rs, actions and the registry action code are untouched. The unix-only store tests are proven only through linux_proof, not on the Windows host run. The stale docs/prd/verdicts/R080-1-R2-1.json is factory output from run 1."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R2-3",
+  "time": "2026-12-14T14:09:47-08:00"
+}

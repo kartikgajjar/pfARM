@@ -216,6 +216,9 @@ pub struct SourceRow {
     pub failures: u64,
 }
 
+/// Shown when `wan_if` is not set (G1).
+pub const WAN_NOT_FILTERED: &str = "wan_if is not set: WAN neighbours are not filtered";
+
 /// The identity registry section: fixed words and counts, never a MAC, address or name.
 pub struct IdentityHealth {
     pub load: &'static str,
@@ -229,6 +232,13 @@ pub struct IdentityHealth {
     pub refused_interfaces: u64,
     pub history_dropped: u64,
     pub write_errors: u64,
+    /// New interfaces refused by the rate cap since start (F12), and whether any in the last hour.
+    pub rate_drops: u64,
+    pub rate_drops_last_hour: bool,
+    /// A fixed note when the neighbour source is skipped because no `ip` program was found (F14).
+    pub neigh_note: Option<&'static str>,
+    /// A fixed note when no `wan_if` is configured (G1).
+    pub wan_note: Option<&'static str>,
 }
 
 impl IdentityHealth {
@@ -258,6 +268,12 @@ impl IdentityHealth {
             refused_interfaces: n.refused_interfaces,
             history_dropped: n.history_dropped,
             write_errors: n.write_errors,
+            rate_drops: n.rate_drops,
+            rate_drops_last_hour: n.rate_drops_last_hour,
+            neigh_note: n
+                .ip_missing
+                .then_some("skipped: no ip program at /usr/sbin/ip or /sbin/ip"),
+            wan_note: n.wan_unset.then_some(WAN_NOT_FILTERED),
         }
     }
 }
@@ -728,10 +744,18 @@ mod tests {
             crate::identity::store::LoadOutcome::Fresh,
         );
         let leases = id_dir.path().join("missing.leases");
-        let (arp, neigh) = (
-            || Err(std::io::Error::other("none")),
-            || Err("none".to_string()),
+        // The neighbour table lists 20 new interfaces (documentation MACs): 4 are over the cap.
+        let table = format!(
+            "[{}]",
+            (1..=20u32)
+                .map(|n| format!(
+                    r#"{{"dst":"192.0.2.{n}","dev":"lan0","lladdr":"00:00:5e:00:53:{n:02x}","state":["REACHABLE"]}}"#
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
         );
+        let arp = || Err(std::io::Error::other("none"));
+        let neigh = || Ok(table.clone());
         identity.tick_with(
             &crate::identity::collect::Inputs {
                 leases_file: &leases,
@@ -780,7 +804,7 @@ mod tests {
         assert!(text.contains("nftables"));
         assert!(text.contains("pihole-FTL"));
         assert!(text.contains("<h2>Device identity</h2>"));
-        for name in ["leases", "arp", "neigh"] {
+        for name in ["leases", "arp"] {
             assert!(
                 text.contains(&format!(
                     "<th>Source {name}</th><td>not available (1 failure)</td>"
@@ -788,6 +812,14 @@ mod tests {
                 "{name}"
             );
         }
+        assert!(text.contains("<th>Source neigh</th><td>available (0 failures)</td>"));
+        // F12: the count of new interfaces over the rate cap, with its fixed words.
+        assert!(
+            text.contains("<th>new-interface observations dropped (rate cap)</th><td>4"),
+            "{text}"
+        );
+        // G1: the page was built without a WAN interface: the fixed note shows.
+        assert!(text.contains(WAN_NOT_FILTERED), "{text}");
         for label in [
             "Registry",
             "Queue drops",
