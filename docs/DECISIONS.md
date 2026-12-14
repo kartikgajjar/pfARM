@@ -67,6 +67,11 @@ win over older ones; a changed decision gets a new id that names the one it repl
 | U61 | 2026-12-14 | R060-1 ranges are 24 h, 7 d and 30 d; history stays 30 days (KEEP_DAYS unchanged), no 90-day range. | "Keep 30 days" |
 | U62 | 2026-12-14 | R060-1 display time zone is a fixed UTC offset in the config (display_utc_offset, default UTC), no daylight-saving rules; history stays UTC and daily totals in the display zone are recomputed from the hourly data. | "Fixed offset" |
 | U63 | 2026-12-14 | The nine lead proposals of docs/design/R060-1.md (offset syntax, hourly cache, parameters, summary, chart, devices, device page, freshness, width) and its three rows are accepted. | "Agree to all" |
+| U64 | 2026-12-14 | R060-2 and R060-3 are designed and built together (docs/design/R060-2.md, R060-3.md), beside R060-1 R3. | "buid R060-2 and R060-3 togather." |
+| U65 | 2026-12-14 | R060-1, R060-2 and R060-3 ship together in one release, v0.7.0; v0.7.0 is held until all three are built. | "All in one" |
+| U66 | 2026-12-14 | The weekday x hour heatmap covers the last 28 complete days (4 of each weekday), display zone. | "28 days" |
+| U67 | 2026-12-14 | Insight F5 (device above its baseline) is the lead's rule: a device's last 24 h is at least 3x its median day of the 7 days before and at least 1 GB. | "you decide" |
+| U68 | 2026-12-14 | The proposals of docs/design/R060-2.md and R060-3.md (hourly snapshot built by the sampler and swapped in whole, heatmap, sparklines and change column, drill-down page, findings F1 to F4) and their rows are accepted. | "Agree to all" |
 
 Derived: tier T3 (public exposure, auth writes, always on). Max parallel agents: 3.
 Budgets: AGENTS.md 24,000 bytes; 10 minutes per check; 7 days stale; no suite cap.

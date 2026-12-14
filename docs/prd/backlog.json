@@ -1327,16 +1327,68 @@
     {
       "id": "R060-2",
       "title": "Trends phase 2, cached history: incremental aggregates, previous-period comparison, weekday x hour heatmap, sparklines, device drill-down (#11)",
-      "status": "decided",
+      "status": "in work",
       "created": "2026-12-13",
-      "rows": []
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Incremental snapshot: append the hour at tick, rebuild the aggregates, publish by Arc swap",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "At start the history files are read once; each hour, after the history line is written, that hour is appended to the cache (oldest dropped past MAX_CACHED_HOURS) and one Snapshot is rebuilt and published whole behind an Arc; a page request clones the Arc and never opens a file or rebuilds (test: a request after the hour reads no file and starts no rebuild).",
+            "While a rebuild has not run or has failed, requests use the previous snapshot (test).",
+            "The snapshot holds per display day the WAN and per-device download and upload with present-hour counts, the 168 weekday x hour cells of the last 28 complete days (U66) with sample counts, and per-device 7-day series; tests compare them with the hourly files, covering missing hours, partial periods and a counter reset.",
+            "The Trends page takes its hourly data from the snapshot instead of Cache::get on the request path; the summary, chart and device section give the same output as before on the same data (test).",
+            "A compile-time worst-case snapshot size under 1 MiB with a test; the rebuild is one pass over at most MAX_CACHED_HOURS hours; no new collection, no new file, no version change; python tools/dev.py check passes."
+          ],
+          "human_look": false
+        },
+        {
+          "id": "R2",
+          "title": "Weekday x hour heatmap on the overview and the device page",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "The overview shows a weekday x hour table of 168 cells in the display zone over the last 28 complete days: each cell the average WAN bytes per hour over its present samples, the sample count in its title, one of 6 shade classes and the value as text; a cell without a present sample is hatched and says no data, never 0 (tests).",
+            "/trends?device=<ip> shows the same table for that device (test).",
+            "The table is read from the snapshot only, scrolls in its own box, and the page has no horizontal overflow at 390, 820 and 1280 px; no <script>, no on* attribute, no style= attribute; python tools/dev.py check passes."
+          ],
+          "human_look": true
+        },
+        {
+          "id": "R3",
+          "title": "Sparklines and change column in the device table; device drill-down page",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Each device table row has an inline aria-hidden SVG sparkline of the last 7 display days (a missing day is a gap) and a change column against the previous period of the selected range, shown only when that period is complete; a zero earlier total gives new (tests).",
+            "/trends?device=<ip> is the drill-down: summary and chart, the device heatmap, its 30 daily totals with the change against its own 7-day median, and its top websites over 24 hours; device names are escaped (test with markup in a name).",
+            "Everything is read from the snapshot; per-request work is bounded and a test counts it; no horizontal overflow at 390, 820 and 1280 px; python tools/dev.py check passes."
+          ],
+          "human_look": true
+        }
+      ]
     },
     {
       "id": "R060-3",
       "title": "Trends phase 3, simple insights: deterministic findings precomputed with the aggregates (#11)",
-      "status": "decided",
+      "status": "in work",
       "created": "2026-12-13",
-      "rows": []
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Findings F1 to F5 computed in the hourly rebuild, shown on the overview and the drill-down",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Findings F1 (change, at least 20 %), F2 (at most 3 devices reach 50 %), F3 (busiest 3-hour window, at least 14 days), F4 (weekend against weekday outside 0.8 to 1.25, 4 of each) and F5 (last 24 h at least 3x the median day of the 7 before and at least 1 GB, U67) are computed in the hourly rebuild and stored in the snapshot; a request only reads them (test).",
+            "Each finding appears only when its data is complete; tests at each threshold edge, with missing hours, a counter reset and a zero baseline (no F5, no division by zero).",
+            "At most 5 findings on the overview in the order F5, F1, F2, F3, F4; the drill-down shows that device's F5 and F1; otherwise \"Nothing unusual in the last 7 days\" or \"Not enough history yet for findings (n of 7 days)\"; device names escaped; python tools/dev.py check passes."
+          ],
+          "human_look": true
+        }
+      ]
     }
   ]
 }
