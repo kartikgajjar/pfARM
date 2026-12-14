@@ -1398,9 +1398,9 @@
           "human_look": true,
           "brief": "docs/briefs/R060-2-R2.md",
           "timing": {
-            "wall_s": 828,
+            "wall_s": 836,
             "first": "2026-12-13T19:12:26-08:00",
-            "last": "2026-12-13T19:26:14-08:00",
+            "last": "2026-12-13T19:26:22-08:00",
             "steps": {
               "status.ready": 1.1,
               "start.worktree_add": 0.2,
@@ -1408,7 +1408,8 @@
               "verify.proof": 125.4,
               "verify.verifier_call": 54.5,
               "dispatch.verify": 181.2,
-              "dispatch.look": 0.1
+              "dispatch.look": 0.1,
+              "integrate.gate": 0.9
             },
             "marks": [
               "lead.brief_ready",
@@ -1429,7 +1430,29 @@
             "/trends?device=<ip> is the drill-down: summary and chart, the device heatmap, its 30 daily totals with the change against its own 7-day median, and its top websites over 24 hours; device names are escaped (test with markup in a name).",
             "Everything is read from the snapshot; per-request work is bounded and a test counts it; no horizontal overflow at 390, 820 and 1280 px; python tools/dev.py check passes."
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/R060-2-R3.md",
+          "timing": {
+            "wall_s": 1855,
+            "first": "2026-12-13T19:27:02-08:00",
+            "last": "2026-12-13T19:57:57-08:00",
+            "steps": {
+              "status.ready": 0.9,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 0.9,
+              "verify.proof": 124.5,
+              "verify.verifier_call": 62.0,
+              "dispatch.verify": 187.8,
+              "dispatch.look": 0.1
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_asked",
+              "lead.user_answered"
+            ]
+          }
         }
       ]
     },
