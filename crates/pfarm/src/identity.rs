@@ -1,10 +1,12 @@
 //! Device identity: MAC address bits, keyed hashes of identifying values, and the registry of
 //! devices and interfaces with its files.
 //!
-//! The collectors (`collect`) tick the registry every 30 s; there is no scoring and no page yet.
+//! The collectors (`collect`) tick the registry every 30 s; an interface that appears without a
+//! device is correlated once by the engine (`correlate`). There is no page yet.
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod collect;
+pub mod correlate;
 pub mod keyed;
 pub mod mac;
 pub mod registry;
@@ -16,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use collect::{Collector, Inputs, SourceStatus, SOURCE_NAMES};
 use keyed::Key;
-use registry::{EvidenceKind, Registry};
+use registry::{Decision, EvidenceKind, Registry};
 use store::{Cleared, LoadOutcome, SaveThrottle};
 
 /// How often the collectors run.
@@ -227,14 +229,36 @@ impl IdentityState {
                 }
             }
         }
-        self.with_registry(|reg| {
+        let decisions = self.with_registry(|reg| {
+            let mut decisions = Vec::new();
             for o in &observations {
-                let id = reg.observe(o.mac, o.ip, o.at);
-                if let (Some(id), Some(key)) = (id, o.client_id) {
+                // Only an interface that had no device is correlated, once, after its evidence
+                // (client-id, host name) is in; a known interface is not looked at again.
+                let is_new = reg.interface(&o.mac).is_none();
+                let Some(id) = reg.observe(o.mac, o.ip, o.at) else {
+                    continue;
+                };
+                if let Some(key) = o.client_id {
                     reg.add_evidence(&id, EvidenceKind::ClientId, key, None, o.at);
                 }
+                if let Some((key, text)) = &o.host_name {
+                    let generic = correlate::is_generic_name(text);
+                    reg.add_evidence_generic(
+                        &id,
+                        EvidenceKind::HostName,
+                        *key,
+                        Some(text),
+                        generic,
+                        o.at,
+                    );
+                }
+                if is_new {
+                    decisions.extend(correlate::correlate(reg, o.mac, o.at));
+                }
             }
+            decisions
         });
+        self.write_decisions(&decisions);
         let saved = self.save_if_due(now);
         let mut stats = lock(&self.0.stats);
         match saved {
@@ -248,6 +272,46 @@ impl IdentityState {
                 stats.write_failing = true;
             }
         }
+    }
+
+    /// Appends the decisions to decisions.jsonl. A failed write is counted and logged in fixed
+    /// words (the error may name a path); the link itself stays, and Health shows the count.
+    fn write_decisions(&self, decisions: &[Decision]) {
+        for d in decisions {
+            match store::append_decision(&self.0.dir, d) {
+                Ok(()) => eprintln!("pfarm: identity made automatic link, decision {}", d.id),
+                Err(_) => {
+                    let mut stats = lock(&self.0.stats);
+                    stats.write_errors = stats.write_errors.saturating_add(1);
+                    eprintln!("pfarm: identity decision {} could not be written", d.id);
+                }
+            }
+        }
+    }
+
+    /// Runs the engine once for an interface, on request (a re-check). Returns the Decision when
+    /// it linked the interface automatically; a suggestion or possible matches are stored in
+    /// the registry.
+    pub fn correlate_now(&self, mac: mac::Mac, now: u64) -> Option<Decision> {
+        let d = self.with_registry(|reg| correlate::correlate(reg, mac, now));
+        self.write_decisions(d.as_slice());
+        d
+    }
+
+    /// Reverts an automatic link by the id of its Decision: the interface goes back to a device
+    /// of its own and the pair is not offered again. Appends the revert Decision and marks the
+    /// original as reverted.
+    pub fn revert(&self, decision_id: u64, now: u64) -> Result<Decision, String> {
+        let original = store::load_decisions(&self.0.dir)
+            .into_iter()
+            .find(|d| d.id == decision_id)
+            .ok_or_else(|| "no such decision".to_string())?;
+        let done = self.with_registry(|reg| correlate::revert(reg, &original, now))?;
+        store::append_decision(&self.0.dir, &done)
+            .map_err(|_| "reverted, but the record could not be written".to_string())?;
+        store::mark_reverted(&self.0.dir, original.id, done.id)
+            .map_err(|_| "reverted, but the old record could not be marked".to_string())?;
+        Ok(done)
     }
 
     /// Counts and states for the Health page.
@@ -406,8 +470,11 @@ mod tests {
             let one = r.interface(&doc(1)).unwrap();
             assert_eq!(one.last_seen, 6000);
             let d = r.device(&one.device).unwrap();
-            assert_eq!(d.evidence.len(), 1);
+            // The client-id and the host name of the lease.
+            assert_eq!(d.evidence.len(), 2);
             assert_eq!(d.evidence[0].kind, EvidenceKind::ClientId);
+            assert_eq!(d.evidence[1].kind, EvidenceKind::HostName);
+            assert_eq!(d.evidence[1].display.as_deref(), Some("host-a"));
             assert!(r.interface(&doc(0x50)).is_some());
         });
         let snap = s.snapshot();
