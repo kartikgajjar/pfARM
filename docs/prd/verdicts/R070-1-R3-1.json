@@ -1,0 +1,66 @@
+{
+  "item": "R070-1",
+  "row": "R3",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "82d32bb4ff7ff5ecd8c8e48db08fa9449e7b20107626cd6e89e2a264db80ad31",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/health.rs": "343bf94f8a2a815a88c52b564ad5211bd2e58642",
+    "crates/pfarm/src/identity.rs": "f493f5b042efdc376d1e91c096088c464b3ec88e",
+    "crates/pfarm/src/identity/collect.rs": "b763cd92b8ee070fd9ec88148a3a716d1871b9f6",
+    "crates/pfarm/src/identity/registry.rs": "1f22814b9958fda5adc9d3b4bc97fdc77558fe42",
+    "crates/pfarm/src/identity/store.rs": "3b271c6fd87d2e5605d1c46db1e88177078113e5",
+    "crates/pfarm/src/server.rs": "bb48efd041098b5b7caec331a8c80a3a74af25c5",
+    "crates/pfarm/src/web.rs": "3a967ead407de77f2498ed0814d6e212c8d36ea5",
+    "crates/pfarm/templates/health.html": "e140c6cb118a8fadc8496ed12b3873061df3d3e5"
+  },
+  "head": "37b36aa2d628ef407e4243ccf380390bbd673fd9",
+  "checked": [
+    {
+      "bar": "Observations from dnsmasq leases, /proc/net/arp and `ip -j neigh show` (argument vector, no shell, bounded output, timeout) on the 30 s tick; leases and ARP re-read only when their mtime or size changed; the ip output parsed with tests on recorded samples using documentation addresses",
+      "result": "met",
+      "evidence": "collect.rs run_bounded uses Command::new(program).args(args) with stdin and stderr null, reads at most max_out+1 bytes, and on a timeout or the cap kills and waits for the child. read_neigh = run_bounded(\"ip\", [\"-j\",\"neigh\",\"show\"], 5 s, 256 KiB). server.rs spawns traffic::every(IDENTITY_TICK = 30 s, identity.tick), and every() runs f in spawn_blocking (traffic.rs:1071-1078). The leases FileStamp (mtime, len) gates the read; ARP uses a TextStamp (len, hash), with the comment the brief asked for. Tests: a_leases_file_with_the_same_stamp_is_not_read_and_a_changed_one_is, the_same_arp_text_twice_gives_observations_once..., the_first_sample.../the_second_sample... (NEIGH_A and NEIGH_B use only 192.0.2/24, 198.51.100/24, 2001:db8::, fe80::1 and 00:00:5e:00:53:xx), hostile_ip_output_gives_nothing_and_never_panics. The unix runner tests (cap, timeout, missing program) pass in linux_proof: 396 passed, a_program_that_sleeps_past_the_timeout... ok."
+    },
+    {
+      "bar": "Bounded queue of 1024 coalesces per MAC (newer facts replace older ones); drops counted; a flood test shows memory stays bounded",
+      "result": "met",
+      "evidence": "collect.rs ObservationQueue: QUEUE_CAP = 1024. A queued MAC is replaced in place, keeping its slot. A new MAC when full is refused, with drops counted by saturating_add. Tests: a_flood_stays_inside_the_cap_and_counts_what_it_drops (5000 pushes over 2000 MACs, len <= 1024 after every push, drops >= 976), a_queued_mac_is_replaced_by_the_newer_fact_in_the_same_slot (the newer ip wins), a_full_queue_still_updates_a_queued_mac_and_drops_only_new_ones, the_drop_counter_saturates."
+    },
+    {
+      "bar": "A failing or missing source is reported unavailable on Health with counters (queue drops, evictions, write errors); devices kept, no links made from it (scenario G test); python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "health.rs IdentityHealth and health.html show load outcome, devices, interfaces, each source as available / not available with its failure count, queue drops, evicted and refused devices and interfaces, history dropped and write errors. Only counts and fixed words appear. Test identity.rs scenario_g_failed_sources_are_not_available_devices_stay_and_nothing_is_decided: leases and neigh not available, failures 2/2, device and interface counts unchanged, no decisions.jsonl written, and every source available again when it comes back. The health route test asserts 'not available (1 failures)' for all three sources, the counter labels, and that no address appears. Proof: fmt, clippy -D warnings and cargo test all exit 0; linux_proof 4 binaries, 0 failed."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/store.rs",
+      "text": "The set_aside doc comment has a missing word: 'the error is returned;  reports it and goes on with registry.json.prev' (double space, no subject). Cosmetic."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/collect.rs",
+      "text": "run_bounded: if a program forks a grandchild that inherits stdout, the detached reader thread can outlive the timeout until the grandchild closes the pipe. The child itself is always killed and reaped, so there is no zombie. This does not matter for `ip`; worth knowing if R4 reuses the runner for other programs."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/collect.rs",
+      "text": "ARP is read every tick and only parsed when its (len, hash) stamp changes. This follows the lead's reading in the brief, because /proc/net/arp reports size 0. The Bar wording says 're-read only when mtime or size changed'; the lead may want to align the design text."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/health.html",
+      "text": "The page shows '(1 failures)' with a fixed plural. Cosmetic."
+    },
+    {
+      "severity": "note",
+      "text": "Optional security item F5 (tighten existing files to 0600) was not done. F3 O_NOFOLLOW was added using the existing unix-only libc dependency (Cargo.toml:32-33, unchanged). Security findings F1, F2, F4 and F6 and the R2 verifier notes (refused count after an eviction, set_aside keeping the file, ensure_dir tightening to 0700, a seed test with an ARP fixture, an R2-shaped registry loading) each have a test. There is no scope creep, no shell, no home-network values, and nothing touches the router."
+    }
+  ],
+  "evidence": ".factory/evidence/R070-1-R3-1",
+  "time": "2026-12-14T01:00:14-08:00"
+}
