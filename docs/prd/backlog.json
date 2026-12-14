@@ -1346,7 +1346,7 @@
     {
       "id": "R060-2",
       "title": "Trends phase 2, cached history: incremental aggregates, previous-period comparison, weekday x hour heatmap, sparklines, device drill-down (#11)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-13",
       "rows": [
         {
@@ -1472,7 +1472,27 @@
             "Each finding appears only when its data is complete; tests at each threshold edge, with missing hours, a counter reset and a zero baseline (no F5, no division by zero).",
             "At most 5 findings on the overview in the order F5, F1, F2, F3, F4; the drill-down shows that device's F5 and F1; otherwise \"Nothing unusual in the last 7 days\" or \"Not enough history yet for findings (n of 7 days)\"; device names escaped; python tools/dev.py check passes."
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/R060-3-R1.md",
+          "timing": {
+            "wall_s": 784,
+            "first": "2026-12-13T19:58:34-08:00",
+            "last": "2026-12-13T20:11:38-08:00",
+            "steps": {
+              "status.ready": 0.7,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 0.9,
+              "verify.proof": 115.2,
+              "verify.verifier_call": 74.7,
+              "dispatch.verify": 191.1
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_asked"
+            ]
+          }
         }
       ]
     }
