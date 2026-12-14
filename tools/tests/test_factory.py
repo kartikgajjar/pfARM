@@ -231,6 +231,9 @@ class TestGuard(Base):
         self.assertEqual(w("docs/x.md", "mac 00:00:5e:00:53:01"), "none")
         self.assertEqual(w("docs/x.md", "token ghp_" + "a" * 36), "deny")
         self.assertEqual(w("docs/x.md", KEY_HDR), "deny")
+        for v in ("word=", "wd: ", " = "):
+            self.assertEqual(w("docs/x.md", "pass" + v + "hunter2x"), "deny", v)
+        self.assertEqual(w("docs/x.md", "The proofs pass" + ": fmt, clippy and tests"), "none")  # R060-1 R2 verdict
         self.assertEqual(w("background/notes.md", "router at 10.9.8.7"), "none")
         self.assertEqual(w("docs/prd/verdicts/PF-1-R1-1.json", "{}"), "deny")
         self.assertEqual(w(".factory/state/rows.json", "{}"), "deny")

@@ -1,0 +1,10 @@
+{
+  "approved_by": "user",
+  "date": "2026-12-14",
+  "decision": "The guard's 'password value' pattern no longer fires on a bare 'pass' followed by a colon (verifier prose such as 'The proofs pass: fmt, clippy' blocked the R060-1 R2 verdict commit). 'password' and 'passwd' with '=' or ':', and 'pass' with '=', still deny; a self-test covers both sides.",
+  "user_words": "Approve",
+  "paths": [
+    "tools/hooks/guard.py",
+    "tools/tests/test_factory.py"
+  ]
+}
