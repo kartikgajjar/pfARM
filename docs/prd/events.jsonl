@@ -264,3 +264,12 @@
 {"time": "2026-12-14T14:15:32-08:00", "item": "R080-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "4"}
 {"time": "2026-12-14T14:16:39-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 117340, "note": "working level A0"}
 {"time": "2026-12-14T14:16:42-08:00", "item": "R080-1", "kind": "merged", "row": "R2"}
+{"time": "2026-12-14T14:18:39-08:00", "item": "R080-1", "kind": "verdict", "row": "R3", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-14T14:19:38-08:00", "item": "R080-1", "kind": "verdict", "row": "R6", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-14T14:20:17-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 124584, "note": "working level A0"}
+{"time": "2026-12-14T14:20:24-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 131016, "note": "working level A0"}
+{"time": "2026-12-14T14:25:59-08:00", "item": "R080-1", "kind": "verdict", "row": "R6", "verdict": "FAIL", "cause": "bar-gap", "run": "2"}
+{"time": "2026-12-14T14:29:20-08:00", "item": "R080-1", "kind": "verdict", "row": "R3", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-14T14:31:43-08:00", "item": "R080-1", "kind": "verdict", "row": "R6", "verdict": "PASS+NOTES", "run": "3"}
+{"time": "2026-12-14T14:31:47-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 104908, "note": "working level A0"}
+{"time": "2026-12-14T14:31:50-08:00", "item": "R080-1", "kind": "merged", "row": "R6"}
