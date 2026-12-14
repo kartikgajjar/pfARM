@@ -1669,9 +1669,88 @@
     {
       "id": "R080-1",
       "title": "Device identity Phase 3: inventory and detail pages, admin actions (#12)",
-      "status": "decided",
+      "status": "in work",
       "created": "2026-12-14",
-      "rows": []
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Engine: admin actions with apply and revert, F11 flag, F19 exact merge keys, AdminSplit",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "Each admin action (rename, approve, ignore, confirm, reject, merge, split, archive, unarchive) has an apply and a revert; a test per action shows apply then revert leaves the registry equal to before (serialised comparison)",
+            "Each action appends one Decision with actor Admin to decisions.jsonl before the registry save; a test with a failing save shows no half-applied registry and the decision marked failed",
+            "F11 (U77): an Auto link into an Approved or Verified device is reported as joined automatically; a test with a spoofed client-id and host name shows the flag, and the link can be confirmed (becomes Admin) and reverted",
+            "F19: a merge Decision stores the exact moved keys (interfaces, evidence, history spans) within the caps; revert moves exactly those; a test with evidence interleaved after the merge passes; an old merge decision without keys still reverts and is marked approximate",
+            "Link kind AdminSplit exists; correlate never re-links an AdminSplit or Admin interface (test); registry and decision files written by v0.8.0 still load (test)",
+            "rename takes 1 to 48 printable characters, trimmed, empty clears; no label text reaches a log line (test)",
+            "python tools/dev.py check passes"
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R080-1-R1.md"
+        },
+        {
+          "id": "R2",
+          "title": "Collector hardening: F12 rate cap, F13, F14, F16, F17, F20, F5",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "F12: at most 16 new interfaces a minute enter the registry; a test feeding 1000 new MACs in one minute admits 16 and counts 984 as dropped; IdentityHealth carries the count and the Health page shows 'new interfaces dropped (rate cap)'",
+            "F13: neighbour entries on the WAN interface and entries in state PERMANENT or NOARP are skipped (test)",
+            "F14: ip is run from /usr/sbin/ip, else /sbin/ip, never through PATH (test on the path choice)",
+            "F16: when two leases name one MAC, the fields come from the newest lease (test)",
+            "F17: a lease whose expiry is not 0 and is before now is not fed to the registry (test)",
+            "F20: the doc comments state the real caps 64 and 1408",
+            "F5: the identity key file is created 0600 and a key file readable by group or other is refused with an error naming the file mode (cfg(unix) test)",
+            "python tools/dev.py check passes"
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R080-1-R2.md"
+        },
+        {
+          "id": "R3",
+          "title": "Inventory page replacing /devices, filters and pages; labels on Traffic and Trends",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "GET /devices shows the inventory of design R080-1 section 3: summary line, columns, 50 rows a page; filters conn, mac, approval, archived, q (cut to 64 chars) and page; unknown filter values are ignored (tests)",
+            "Auto links into reviewed devices are flagged 'joined automatically' on their row and counted in the summary line (U77, test)",
+            "Device labels appear on Traffic and Trends where a device has one, escaped by Askama (test with a label holding markup)",
+            "The page is behind the session; without one it redirects to the login (test)",
+            "A render test builds a page of 50 rows within 20 ms at 60 and at 256 devices",
+            "python tools/dev.py check passes"
+          ],
+          "human_look": true
+        },
+        {
+          "id": "R4",
+          "title": "Detail page, action forms with CSRF and confirmations, possible-name hint, browser steps",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "GET /devices/<id> shows the sections of design R080-1 section 4, each bounded by the registry caps; an unknown id answers 404; render within 50 ms at the caps (test)",
+            "POST /devices/<id>/<action> and POST /devices/decisions/<decision>/revert need a session and the CSRF token; a missing or wrong token answers 403 on every POST route (test per route); success answers 303",
+            "Merge, split and archive show a confirmation page before the action is applied",
+            "A revert of an old merge decision is labelled 'approximate revert'",
+            "Possible name (U78): a built-in table of at most 64 suffixes; the hint is the maker with most queries in 24 hours, shown with its basis only when the device has no label; 'Use this name' posts the rename action and nothing is applied without the click (tests)",
+            "The browser-check steps (inventory, detail, rename round trip, revert) pass against a scratch console on 127.0.0.1",
+            "python tools/dev.py check passes"
+          ],
+          "human_look": true
+        },
+        {
+          "id": "R5",
+          "title": "Version 0.9.0, changelog, row timing",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "The workspace version is 0.9.0 and the changelog has a 0.9.0 entry naming the Phase 3 changes",
+            "python tools/release_check.py R080-1 --version 0.9.0 reports no failure other than steps that wait for ship",
+            "python tools/dev.py check passes"
+          ],
+          "human_look": false
+        }
+      ]
     }
   ]
 }
