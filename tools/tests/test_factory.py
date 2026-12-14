@@ -714,12 +714,14 @@ class LifecycleTest(unittest.TestCase):
             rec = Path(d) / "docs/prd/browser/v0.5.1.md"
             rec.parent.mkdir(parents=True)
             good = {"login_page": "/login | Password", "after_login": "/health | Health", "password_form": "/settings | wrong",
-                    "after_logout": "/login | Password"}
+                    "trends_form": "/trends?range=28d&dir=both | Trends", "after_logout": "/login | Password"}
             refused = good | {"after_login": "/login | Request refused."}
             self.assertEqual(bc.judge(good), [])
             self.assertTrue(bc.judge(refused), "the v0.5.0 failure must be a fail")
             self.assertTrue(bc.judge(good | {"password_form": "/settings/password | Request refused."}))
             self.assertTrue(bc.judge({}))
+            self.assertTrue(bc.judge(good | {"trends_form": "no trends form"}), "a missing Trends GET form must be a fail")
+            self.assertTrue(bc.judge(good | {"trends_form": "/login | Password"}))
             rec.write_text(bc.record(refused, bc.judge(refused), "0.5.1"), encoding="utf-8")
             self.assertIn("not a pass", ship.browser_gap(d, ["crates/pfarm/src/web.rs"], "0.5.1"))
             rec.write_text(bc.record(good, [], "0.5.1"), encoding="utf-8")

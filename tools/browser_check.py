@@ -108,6 +108,9 @@ def judge(res: dict) -> list[str]:
     pw = str(res.get("password_form", ""))
     if "refused" in pw.lower():
         bad.append("the password form was refused before its own checks")
+    trends = str(res.get("trends_form", ""))
+    if not trends.startswith("/trends?") or "refused" in trends.lower():
+        bad.append("the Trends GET form (range and direction) did not load its page")
     if not str(res.get("after_logout", "")).startswith("/login"):
         bad.append("logout did not return to the login page")
     return bad
@@ -150,6 +153,16 @@ def drive(exe, url, password, port=19333):
         if res["password_form"] == "submitted":
             time.sleep(4)
             res["password_form"] = t.js(where)
+        # the Trends range/direction form is a GET form: it must reach /trends with its query, behind the login
+        t.call("Page.navigate", url=url + "/trends")
+        time.sleep(2)
+        res["trends_form"] = t.js(
+            "(function(){var f=[...document.forms].find(f=>f.method=='get'&&/trends/.test(f.action)); if(!f) return 'no trends form';"
+            "var s=f.querySelector('select[name=range]'); if(s&&s.options.length>1) s.selectedIndex=s.options.length-1;"
+            "f.submit(); return 'submitted';})()")
+        if res["trends_form"] == "submitted":
+            time.sleep(2.5)
+            res["trends_form"] = t.js("location.pathname + location.search + ' | ' + document.body.innerText.slice(0, 120).replace(/\\s+/g, ' ')")
         res["logout"] = t.js(
             "(function(){var f=[...document.forms].find(f=>/logout/.test(f.action)); if(!f) return 'no logout form';"
             "f.submit(); return 'submitted';})()")
