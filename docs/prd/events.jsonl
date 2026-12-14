@@ -256,3 +256,11 @@
 {"time": "2026-12-14T14:01:43-08:00", "item": "R080-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "2"}
 {"time": "2026-12-14T14:05:31-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 121868, "note": "working level A0"}
 {"time": "2026-12-14T14:05:34-08:00", "item": "R080-1", "kind": "merged", "row": "R1"}
+{"time": "2026-12-14T14:06:47-08:00", "item": "R080-1", "kind": "packet-start", "row": "R3", "note": "open"}
+{"time": "2026-12-14T14:09:40-08:00", "item": "R080-1", "kind": "row-added", "row": "R6", "note": "Revert hardening (security review H1-H7)"}
+{"time": "2026-12-14T14:09:47-08:00", "item": "R080-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "3"}
+{"time": "2026-12-14T14:09:57-08:00", "item": "R080-1", "kind": "packet-start", "row": "R6", "note": "open"}
+{"time": "2026-12-14T14:10:09-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 115560, "note": "working level A0"}
+{"time": "2026-12-14T14:15:32-08:00", "item": "R080-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "4"}
+{"time": "2026-12-14T14:16:39-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 117340, "note": "working level A0"}
+{"time": "2026-12-14T14:16:42-08:00", "item": "R080-1", "kind": "merged", "row": "R2"}
