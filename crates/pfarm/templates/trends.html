@@ -5,33 +5,13 @@
 {% else %}<ol class="top">{% for e in t.entries %}<li>{% if e.link.is_empty() %}{{ e.label }}{% else %}<a href="{{ e.link }}">{{ e.label }}</a>{% endif %}: {{ e.down }} down, {{ e.up }} up</li>{% endfor %}</ol>
 {% endif %}{% if !t.other.is_empty() %}<p class="note">{{ t.other }}</p>
 {% endif %}{% endmacro %}
-{% macro hours(c) %}
-<section>
-<h3>{% if c.link.is_empty() %}{{ c.heading }}{% else %}<a href="{{ c.link }}">{{ c.heading }}</a>{% endif %}</h3>
-{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="{{ c.frame.view_box }}" role="img"><title>{{ c.title }}</title>{% for g in c.grid %}<line class="grid" x1="{{ c.frame.left }}" y1="{{ g.y }}" x2="{{ c.frame.right }}" y2="{{ g.y }}"/>{% endfor %}<line class="axis" x1="{{ c.frame.left }}" y1="{{ c.frame.base }}" x2="{{ c.frame.right }}" y2="{{ c.frame.base }}"/><polyline class="down" points="{{ c.down }}"/><polyline class="up" points="{{ c.up }}"/><text class="caption" x="0" y="{{ c.frame.caption_y }}">{{ c.caption }}</text><rect class="keybox" x="{{ c.frame.box_x }}" y="{{ c.frame.box_y }}" width="{{ c.frame.box_w }}" height="{{ c.frame.box_h }}"/><line class="key-down" x1="{{ c.frame.a1 }}" y1="{{ c.frame.key_y }}" x2="{{ c.frame.a2 }}" y2="{{ c.frame.key_y }}"/><text class="key" x="{{ c.frame.at }}" y="{{ c.frame.key_y }}">Download</text><line class="key-up" x1="{{ c.frame.b1 }}" y1="{{ c.frame.key_y }}" x2="{{ c.frame.b2 }}" y2="{{ c.frame.key_y }}"/><text class="key" x="{{ c.frame.bt }}" y="{{ c.frame.key_y }}">Upload</text>{% for g in c.grid %}<text class="yl" x="{{ c.frame.y_label_x }}" y="{{ g.y }}">{{ g.text }}</text>{% endfor %}{% for l in c.x_labels %}<text class="{{ l.class }}" x="{{ l.x }}" y="{{ c.frame.x_label_y }}">{{ l.text }}</text>{% endfor %}</svg>
-{% else %}<p class="note">Still collecting: a chart shows once two 10-minute buckets hold data.</p>
-{% endif %}
-<p>{{ c.summary }}</p>
-{% if c.drawn %}{% call top(c.top) %}{% endcall %}{% endif %}
-</section>
-{% endmacro %}
-{% macro days(c) %}
-<section>
-<h3>{% if c.link.is_empty() %}{{ c.heading }}{% else %}<a href="{{ c.link }}">{{ c.heading }}</a>{% endif %}</h3>
-{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="{{ c.frame.view_box }}" role="img"><title>{{ c.title }}</title>{% for g in c.grid %}<line class="grid" x1="{{ c.frame.left }}" y1="{{ g.y }}" x2="{{ c.frame.right }}" y2="{{ g.y }}"/>{% endfor %}<line class="axis" x1="{{ c.frame.left }}" y1="{{ c.frame.base }}" x2="{{ c.frame.right }}" y2="{{ c.frame.base }}"/>{% for b in c.bars %}<rect class="{{ b.class_down }}" x="{{ b.x_down }}" y="{{ b.y_down }}" width="9" height="{{ b.h_down }}"/><rect class="{{ b.class_up }}" x="{{ b.x_up }}" y="{{ b.y_up }}" width="9" height="{{ b.h_up }}"/>{% endfor %}<text class="caption" x="0" y="{{ c.frame.caption_y }}">{{ c.caption }}</text><rect class="keybox" x="{{ c.frame.box_x }}" y="{{ c.frame.box_y }}" width="{{ c.frame.box_w }}" height="{{ c.frame.box_h }}"/><rect class="key-down" x="{{ c.frame.a1 }}" y="{{ c.frame.key_rect_y }}" width="30" height="14"/><text class="key" x="{{ c.frame.at }}" y="{{ c.frame.key_y }}">Download, left bar</text><rect class="key-up" x="{{ c.frame.b1 }}" y="{{ c.frame.key_rect_y }}" width="30" height="14"/><text class="key" x="{{ c.frame.bt }}" y="{{ c.frame.key_y }}">Upload, right bar</text>{% for g in c.grid %}<text class="yl" x="{{ c.frame.y_label_x }}" y="{{ g.y }}">{{ g.text }}</text>{% endfor %}{% for l in c.x_labels %}<text class="{{ l.class }}" x="{{ l.x }}" y="{{ c.frame.x_label_y }}">{{ l.text }}</text>{% endfor %}</svg>
-{% else %}<p class="note">No traffic in the history files of the last 30 days.</p>
-{% endif %}
-<p>{{ c.summary }}</p>
-{% if c.drawn %}{% call top(c.top) %}{% endcall %}{% endif %}
-</section>
-{% endmacro %}
 {% block title %}Trends{% endblock %}
 {% block content %}
 <h1>Trends</h1>
 {% for note in notes %}<p class="error">{{ note }}</p>
 {% endfor %}
-{% if one_device %}{% for note in month.notes %}<p class="error">{{ note }}</p>
-{% endfor %}{% endif %}
+{% if !updated.is_empty() %}<p class="note">Last updated {{ updated }}. <a href="{{ refresh }}">Refresh</a></p>
+{% endif %}
 {% if let Some(s) = summary %}<section class="summary">
 <h2>Summary</h2>
 <p>{% for l in s.links %}{% if !loop.first %} | {% endif %}{% if l.current %}<strong>{{ l.label }}</strong>{% else %}<a href="{{ l.href }}">{{ l.label }}</a>{% endif %}{% endfor %}</p>
@@ -54,26 +34,24 @@
 <svg class="chart main" viewBox="{{ c.view_box }}" role="img"><title>{{ c.title }}</title>{% for g in c.grid %}<line class="grid" x1="{{ c.left }}" y1="{{ g.y }}" x2="{{ c.right }}" y2="{{ g.y }}"/>{% endfor %}<line class="axis" x1="{{ c.left }}" y1="{{ c.base }}" x2="{{ c.right }}" y2="{{ c.base }}"/>{% for b in c.bars %}<g class="bar{% if b.no_data %} no-data{% endif %}{% if b.so_far %} so-far{% endif %}"><title>{{ b.title }}</title>{% for r in b.segs %}<rect class="{{ r.class }}" x="{{ r.x }}" y="{{ r.y }}" width="{{ r.w }}" height="{{ r.h }}"/>{% endfor %}</g>{% endfor %}{% for k in c.keys %}<rect class="{{ k.class }}" x="{{ k.sx }}" y="{{ k.sy }}" width="16" height="12"/><text class="lkey t-start central" x="{{ k.tx }}" y="{{ k.ty }}">{{ k.text }}</text>{% endfor %}<text class="cap t-start" x="{{ c.left }}" y="{{ c.caption_y }}">{{ c.caption }}</text>{% for l in c.ylabels %}<text class="{{ l.class }}" x="{{ l.x }}" y="{{ l.y }}">{{ l.text }}</text>{% endfor %}{% for l in c.x_labels %}<text class="{{ l.class }}" x="{{ l.x }}" y="{{ l.y }}">{{ l.text }}</text>{% endfor %}{% if let Some(p) = c.peak %}<text class="{{ p.class }}" x="{{ p.x }}" y="{{ p.y }}">{{ p.text }}</text>{% endif %}</svg>
 <p class="note">{{ c.so_far_note }}</p>
 {% if one_device && folded %}<p class="note">This device has no 24-hour history of its own: the console keeps one for at most 64 devices and counts the others together as "other".</p>
-{% endif %}{% call top(c.top) %}{% endcall %}
+{% endif %}{% if !c.top.heading.is_empty() %}{% call top(c.top) %}{% endcall %}{% endif %}
 </section>
 {% endif %}
 {% if one_device %}
 <p><a href="/trends">All trends</a> | <a href="/traffic">Traffic</a></p>
-{% else %}
-<h2>Busiest devices</h2>
-{% if devices.is_empty() %}<p class="note">No device traffic in the last 24 hours yet.</p>
-{% else %}{% for c in devices %}{% call hours(c) %}{% endcall %}
-{% endfor %}{% endif %}
-<h2>Last 30 days</h2>
-{% for note in month.notes %}<p class="error">{{ note }}</p>
-{% endfor %}
-<p class="note">{{ month.intro }}</p>
-{% if month.no_files %}<p class="note">No history file yet: the console writes one line per hour to its history files, so the 30-day charts show once the first hour has been written.</p>
-{% else %}
-<h2>Busiest devices, last 30 days</h2>
-{% if month.devices.is_empty() %}<p class="note">No device traffic in the history files of the last 30 days.</p>
-{% else %}{% for c in month.devices %}{% call days(c) %}{% endcall %}
-{% endfor %}{% endif %}
-{% endif %}
-{% endif %}
+{% else %}{% if let Some(d) = devices %}<section class="devices">
+<h2>{{ d.heading }}</h2>
+{% if !d.empty.is_empty() %}<p class="note">{{ d.empty }}</p>
+{% else %}<ol class="devtop">{% for r in d.top %}<li><span class="who">{{ r.name }} (<a href="{{ r.link }}">{{ r.ip }}</a>)</span> <span class="amount">{{ r.total }} ({{ r.down }} down, {{ r.up }} up), {{ r.share }}</span><span class="barbox"><span class="bar {{ r.class }}"></span></span></li>
+{% endfor %}{% if let Some(r) = d.other %}<li class="other"><span class="who">{{ r.name }}</span> <span class="amount">{{ r.total }} ({{ r.down }} down, {{ r.up }} up), {{ r.share }}</span><span class="barbox"><span class="bar {{ r.class }}"></span></span></li>
+{% endif %}</ol>
+<h3>All devices</h3>
+<div class="scroll"><table class="devices"><thead><tr>{% for h in d.heads %}{% if loop.index == 2 %}<th>IP</th>{% endif %}<th>{% if h.current %}<strong>{{ h.label }}</strong>{% else %}<a href="{{ h.href }}">{{ h.label }}</a>{% endif %}</th>{% endfor %}</tr></thead>
+<tbody>{% for r in d.rows %}<tr><td>{{ r.name }}</td><td>{% if r.link.is_empty() %}{{ r.ip }}{% else %}<a href="{{ r.link }}">{{ r.ip }}</a>{% endif %}</td><td>{{ r.down }}</td><td>{{ r.up }}</td><td>{{ r.total }}</td></tr>
+{% endfor %}</tbody></table></div>
+<p class="note">{{ d.rows_text }}</p>
+{% if !d.page_links.is_empty() %}<p>Page {% for l in d.page_links %}{% if !loop.first %} | {% endif %}{% if l.current %}<strong>{{ l.label }}</strong>{% else %}<a href="{{ l.href }}">{{ l.label }}</a>{% endif %}{% endfor %}</p>
+{% endif %}{% endif %}</section>
+<p><a href="/traffic">Traffic</a></p>
+{% endif %}{% endif %}
 {% endblock %}

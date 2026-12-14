@@ -476,54 +476,10 @@ pub fn build_chart(
     }
 }
 
-/// The top 3 devices of `[from, to)` (epoch hours) from the hourly cache: one bounded pass over
-/// the hours of the range (the cache is sorted by hour), names from the console or the files.
-pub(super) fn devices_top(daily: &Daily, stats: &Stats, from: u64, to: u64, heading: &str) -> Top {
-    let lo = daily.hours.partition_point(|h| h.hour < from);
-    let hi = daily.hours.partition_point(|h| h.hour < to).max(lo);
-    let mut totals: HashMap<IpAddr, [u64; 2]> = HashMap::new();
-    let mut other = [0u64; 2];
-    for hr in &daily.hours[lo..hi] {
-        other = daily::add(other, hr.other);
-        for (ip, t) in &hr.devices {
-            let e = totals.entry(*ip).or_default();
-            *e = daily::add(*e, *t);
-        }
-    }
-    let mut ranked: Vec<(IpAddr, [u64; 2])> = totals
-        .into_iter()
-        .filter(|(_, t)| history::total(*t) > 0)
-        .collect();
-    ranked.sort_by(|a, b| {
-        history::total(b.1)
-            .cmp(&history::total(a.1))
-            .then(a.0.cmp(&b.0))
-    });
-    // Only the first `TOP_N` rank: `device_top` looks at no more than those.
-    let all: Vec<_> = ranked
-        .iter()
-        .take(TOP_N)
-        .map(|(ip, t)| {
-            let name = stats
-                .name_of(ip)
-                .or(daily.names.get(ip).map(String::as_str))
-                .unwrap_or("-");
-            (format!("{name} ({ip})"), format!("/trends?device={ip}"), *t)
-        })
-        .collect();
-    device_top(heading, &all, other)
-}
-
-/// The list under the chart: top devices of the range (WAN), top websites (one device, 24 h) or
-/// the busiest days of the range (one device, 7 d and 30 d).
-fn range_top(
-    s: &Summary,
-    q: &Query,
-    daily: &Daily,
-    stats: &Stats,
-    now: u64,
-    ranked: Option<&Ranked>,
-) -> Top {
+/// The list under the chart: top websites (one device, 24 h) or the busiest days of the range (one
+/// device, 7 d and 30 d). The WAN view has none: the device section has the device ranking, and
+/// one ranking is shown once (an empty `Top` with no heading, which the template does not draw).
+fn range_top(s: &Summary, q: &Query, stats: &Stats, now: u64) -> Top {
     let range = match q.range {
         Range::H24 => "last 24 hours",
         Range::D7 => "last 7 days",
@@ -552,40 +508,11 @@ fn range_top(
                     .collect(),
             )
         }
-        (None, Range::H24) => {
-            // The ranking `page` made for this request, else made here (one per request).
-            let own;
-            let (ranked, other) = match ranked {
-                Some(r) => (&r.0, r.1),
-                None => {
-                    own = ranked_devices(stats, now);
-                    (&own.0, own.1)
-                }
-            };
-            let all: Vec<_> = ranked
-                .iter()
-                .map(|(ip, t)| {
-                    (
-                        format!("{} ({ip})", stats.name_of(ip).unwrap_or("-")),
-                        format!("/trends?device={ip}"),
-                        *t,
-                    )
-                })
-                .collect();
-            device_top(&format!("Top 3 devices, {range}"), &all, other)
-        }
-        (None, _) => {
-            // The hour in progress is not in the cache: the hours before it.
-            let from = s.slots.first().map_or(0, |x| x.hour);
-            let to = s.slots.last().map_or(0, |x| x.hour);
-            devices_top(daily, stats, from, to, &format!("Top 3 devices, {range}"))
-        }
+        (None, _) => plain_top("", Vec::new()),
     }
 }
 
 /// The chart under the summary, or `None` for the WAN view when the config has no WAN interface.
-/// `ranked` is the ranking `page` made for this request (see `TrendsPage::ranked`).
-#[allow(clippy::too_many_arguments)]
 pub fn range_chart(
     s: &Summary,
     q: &Query,
@@ -594,7 +521,6 @@ pub fn range_chart(
     now: u64,
     offset: UtcOffset,
     wan_configured: bool,
-    ranked: Option<&Ranked>,
 ) -> Option<RangeChart> {
     let heading = match q.device {
         Some(ip) => {
@@ -613,7 +539,7 @@ pub fn range_chart(
         q,
         offset.seconds(),
         heading,
-        range_top(s, q, daily, stats, now, ranked),
+        range_top(s, q, stats, now),
         device,
     ))
 }

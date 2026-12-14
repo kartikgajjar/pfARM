@@ -191,6 +191,17 @@ impl<K: Eq + Hash + Clone> Series<K> {
         out
     }
 
+    /// Non-zero sums per key (None is "other") of the buckets from `from` up to `to` seconds,
+    /// in no order: one pass over the rings, no sort.
+    pub fn sums(&self, from: u64, to: u64) -> Vec<(Option<&K>, [u64; 2])> {
+        self.map
+            .iter()
+            .map(|(k, r)| (Some(k), r.sum_range(from, to)))
+            .chain(self.other.iter().map(|r| (None, r.sum_range(from, to))))
+            .filter(|(_, t)| t[0] > 0 || t[1] > 0)
+            .collect()
+    }
+
     /// Totals over the last `span` seconds.
     pub fn totals(&self, now: u64, span: u64) -> Vec<(Option<&K>, [u64; 2])> {
         self.totals_by(|r| r.sum(now, span))
