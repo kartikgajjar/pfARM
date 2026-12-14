@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use collect::{Collector, Inputs, NewInterfaceLimiter, SourceStatus, SOURCE_NAMES};
+use collect::{Collector, Inputs, NeighFilter, NewInterfaceLimiter, SourceStatus, SOURCE_NAMES};
 use keyed::Key;
 use registry::{Decision, EvidenceKind, Registry};
 use store::{Cleared, LoadOutcome, SaveThrottle};
@@ -55,6 +55,8 @@ struct Stats {
     write_failing: bool,
     /// F12: the cap on interfaces new to the registry.
     limiter: NewInterfaceLimiter,
+    /// G1: no WAN interface is configured, so WAN neighbours are not filtered out.
+    wan_unset: bool,
 }
 
 impl Stats {
@@ -65,6 +67,7 @@ impl Stats {
             write_errors: 0,
             write_failing: false,
             limiter: NewInterfaceLimiter::default(),
+            wan_unset: true,
         }
     }
 }
@@ -88,6 +91,8 @@ pub struct IdentitySnapshot {
     pub rate_drops_last_hour: bool,
     /// No `ip` program at its fixed paths: the neighbour source is skipped (F14).
     pub ip_missing: bool,
+    /// No WAN interface is configured: WAN neighbours are not filtered (G1).
+    pub wan_unset: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -146,6 +151,7 @@ impl IdentityState {
         keep_days: u32,
         history_days: u32,
         now: u64,
+        filter: &NeighFilter,
     ) -> IdentityState {
         IdentityState::open_with(
             dir,
@@ -153,6 +159,7 @@ impl IdentityState {
             keep_days,
             history_days,
             now,
+            filter,
             &crate::devices::read_arp,
         )
     }
@@ -164,6 +171,7 @@ impl IdentityState {
         keep_days: u32,
         history_days: u32,
         now: u64,
+        filter: &NeighFilter,
         read_arp: &dyn Fn() -> std::io::Result<String>,
     ) -> IdentityState {
         let key = match store::load_or_create_key(&dir) {
@@ -187,7 +195,7 @@ impl IdentityState {
                     })
                     .unwrap_or_default();
                 let arp = read_arp()
-                    .map(|t| crate::devices::parse_arp(&t))
+                    .map(|t| collect::filter_arp(crate::devices::parse_arp(&t), filter))
                     .unwrap_or_default();
                 Registry::seed(&leases, &arp, now)
             }
@@ -195,6 +203,7 @@ impl IdentityState {
         };
         reg.retain(now, keep_days, history_days);
         let state = IdentityState::build(dir, reg, outcome, key, NewInterfaceLimiter::default());
+        state.set_filter(filter.clone());
         if fresh {
             if let Err(e) = state.save_if_due(now) {
                 eprintln!("{e}");
@@ -227,9 +236,10 @@ impl IdentityState {
         lock(&self.0.throttle).save_if_due(&self.0.dir, &reg, now)
     }
 
-    /// The WAN interface name: neighbour entries on it are not read (F13). Set once at start.
-    pub fn set_wan_if(&self, wan_if: Option<String>) {
-        lock(&self.0.collector).wan_if = wan_if;
+    /// Which interfaces neighbours are taken from in every source (F13, G1). Set once at start.
+    pub fn set_filter(&self, filter: NeighFilter) {
+        lock(&self.0.stats).wan_unset = filter.wan_if.is_none();
+        lock(&self.0.collector).filter = filter;
     }
 
     /// One collector run: reads the leases file, the ARP table and the neighbour table, coalesces
@@ -253,7 +263,10 @@ impl IdentityState {
     pub fn tick_with(&self, inputs: &Inputs, now: u64) {
         let mut collector = lock(&self.0.collector);
         let ok = collector.collect(inputs, self.0.key.as_ref(), now);
-        let observations = collector.queue.drain();
+        let mut observations = collector.queue.drain();
+        // G3: a MAC with a current lease is offered to the rate cap before an ARP-only or
+        // neighbour-only one (stable: the order within each group is kept).
+        observations.sort_by_key(|o| !matches!(o.ip, Some((_, registry::IpSource::Lease))));
         let drops = collector.queue.drops();
         drop(collector);
         let mut limiter = {
@@ -378,6 +391,7 @@ impl IdentityState {
             rate_drops: stats.limiter.dropped(),
             rate_drops_last_hour: stats.limiter.dropped_in_last_hour(now_secs()),
             ip_missing: cfg!(unix) && collect::ip_binary().is_none(),
+            wan_unset: stats.wan_unset,
         })
     }
 
@@ -403,7 +417,7 @@ mod tests {
     /// `open` with a fixed ARP table: a test never reads the host's.
     fn open_fixture(dir: PathBuf, leases: &Path, now: u64) -> IdentityState {
         let arp = || Ok(ARP_FIXTURE.to_string());
-        IdentityState::open_with(dir, leases, 90, 30, now, &arp)
+        IdentityState::open_with(dir, leases, 90, 30, now, &NeighFilter::default(), &arp)
     }
 
     fn doc(n: u8) -> mac::Mac {
@@ -533,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_flood_of_1000_new_macs_admits_16_and_counts_984_known_ones_are_never_limited() {
-        // F12. 1000 distinct documentation MACs (00:00:5e + a counter) in one tick.
+        // F12. 1000 distinct locally administered MACs (02:00:5e + a counter) in one tick.
         let t = tempfile::tempdir().unwrap();
         let leases = t.path().join("none");
         let s = IdentityState::new(
@@ -544,7 +558,7 @@ mod tests {
         let entries: Vec<String> = (0..1000u32)
             .map(|n| {
                 format!(
-                    r#"{{"dst":"192.0.2.1","dev":"lan0","lladdr":"00:00:5e:{:02x}:{:02x}:{:02x}","state":["REACHABLE"]}}"#,
+                    r#"{{"dst":"192.0.2.1","dev":"lan0","lladdr":"02:00:5e:{:02x}:{:02x}:{:02x}","state":["REACHABLE"]}}"#,
                     n >> 16,
                     (n >> 8) & 0xff,
                     n & 0xff
@@ -573,6 +587,94 @@ mod tests {
         let snap = s.snapshot();
         assert_eq!(snap.interfaces, 32);
         assert_eq!(snap.rate_drops, 984 * 2 + 968);
+    }
+
+    #[test]
+    fn a_leased_new_mac_is_offered_to_the_rate_cap_before_a_flood_of_arp_only_macs() {
+        // G3: 100 ARP-only MACs come first in the table, the one leased MAC is last.
+        let t = tempfile::tempdir().unwrap();
+        let leases = t.path().join("dhcp.leases");
+        std::fs::write(
+            &leases,
+            "4102444800 00:00:5e:00:53:ff 192.0.2.10 host-a *\n",
+        )
+        .unwrap();
+        let s = IdentityState::new(
+            t.path().join("identity"),
+            Registry::new(),
+            LoadOutcome::Fresh,
+        );
+        let mut arp_text = String::from("IP address HW type Flags HW address Mask Device\n");
+        for n in 0..100u32 {
+            arp_text.push_str(&format!(
+                "192.0.2.{} 0x1 0x2 00:00:5e:00:53:{n:02x} * lan0\n",
+                n + 100
+            ));
+        }
+        let arp = || Ok(arp_text.clone());
+        s.tick_with(
+            &Inputs {
+                leases_file: &leases,
+                arp: &arp,
+                neigh: &no_neigh,
+            },
+            10_000,
+        );
+        let snap = s.snapshot();
+        assert_eq!(snap.interfaces, 16, "the cap holds");
+        assert_eq!(snap.rate_drops, 85);
+        assert!(s.with_registry(|r| r.interface(&doc(0xff)).is_some()));
+    }
+
+    #[test]
+    fn the_first_start_seed_skips_wan_and_static_arp_entries_and_keeps_only_the_lan() {
+        // G1: made-up interface names.
+        let arp_text = "IP address HW type Flags HW address Mask Device\n\
+            198.51.100.1 0x1 0x2 00:00:5e:00:53:b1 * wan0\n\
+            192.0.2.20 0x1 0x6 00:00:5e:00:53:b2 * lan0\n\
+            192.0.2.21 0x1 0x2 00:00:5e:00:53:b3 * lan0\n\
+            192.0.2.22 0x1 0x2 00:00:5e:00:53:b4 * vpn0\n";
+        let seeded = |filter: NeighFilter| -> Vec<u8> {
+            let t = tempfile::tempdir().unwrap();
+            let arp = || Ok(arp_text.to_string());
+            let s = IdentityState::open_with(
+                t.path().join("identity"),
+                &t.path().join("none"),
+                90,
+                30,
+                5000,
+                &filter,
+                &arp,
+            );
+            (0xb1..=0xb4u8)
+                .filter(|n| s.with_registry(|r| r.interface(&doc(*n)).is_some()))
+                .collect()
+        };
+        let f = |wan: Option<&str>, lan: Option<&str>| NeighFilter {
+            wan_if: wan.map(str::to_string),
+            lan_if: lan.map(str::to_string),
+        };
+        assert_eq!(seeded(f(Some("wan0"), None)), vec![0xb3, 0xb4]);
+        assert_eq!(seeded(f(None, Some("lan0"))), vec![0xb3]);
+        assert_eq!(seeded(f(None, None)), vec![0xb1, 0xb3, 0xb4]);
+    }
+
+    #[test]
+    fn health_says_when_wan_neighbours_are_not_filtered() {
+        let t = tempfile::tempdir().unwrap();
+        let s = IdentityState::new(
+            t.path().join("identity"),
+            Registry::new(),
+            LoadOutcome::Fresh,
+        );
+        assert!(s.snapshot().wan_unset);
+        s.set_filter(NeighFilter {
+            wan_if: Some("wan0".to_string()),
+            lan_if: None,
+        });
+        assert!(!s.snapshot().wan_unset);
+        s.set_filter(NeighFilter::default());
+        assert!(s.snapshot().wan_unset);
     }
 
     #[test]

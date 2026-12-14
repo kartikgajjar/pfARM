@@ -466,25 +466,56 @@ fn set_aside_oversize_decisions(dir: &Path, path: &Path) -> Result<(), String> {
 fn read_key(path: &Path) -> Result<Key, String> {
     let wrong =
         || format!("identity: {KEY} is not a 16-byte regular file; move it away to make a new key");
-    let m = fs::symlink_metadata(path).map_err(|e| format!("identity: cannot read {KEY}: {e}"))?;
-    if !m.is_file() || m.len() != 16 {
-        return Err(wrong());
-    }
-    // F5: a key that group or other can read is refused, never used and never changed.
+    // G8: on unix the file is opened without following a link, and every check runs on the open
+    // file, so nothing can be swapped in between the check and the read.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = m.permissions().mode() & 0o777;
+    let mut f = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| {
+                if e.raw_os_error() == Some(libc::ELOOP) {
+                    wrong()
+                } else {
+                    format!("identity: cannot read {KEY}: {e}")
+                }
+            })?;
+        let m = f
+            .metadata()
+            .map_err(|e| format!("identity: cannot read {KEY}: {e}"))?;
+        if !m.is_file() || m.len() != 16 {
+            return Err(wrong());
+        }
+        // F5: a key that group or other can read is refused, never used and never changed.
+        let mode = m.mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(format!(
                 "identity: {KEY} has mode {mode:04o}, which lets group or other read it; \
                  set it to 0600 or move it away to make a new key"
             ));
         }
-    }
+        // SAFETY: geteuid has no arguments and cannot fail.
+        if m.uid() != unsafe { libc::geteuid() } {
+            return Err(format!(
+                "identity: {KEY} is not owned by the user running pfarm; \
+                 move it away to make a new key"
+            ));
+        }
+        f
+    };
+    #[cfg(not(unix))]
+    let mut f = {
+        let m =
+            fs::symlink_metadata(path).map_err(|e| format!("identity: cannot read {KEY}: {e}"))?;
+        if !m.is_file() || m.len() != 16 {
+            return Err(wrong());
+        }
+        File::open(path).map_err(|e| format!("identity: cannot read {KEY}: {e}"))?
+    };
     let mut b = [0u8; 16];
-    File::open(path)
-        .and_then(|mut f| f.read_exact(&mut b))
+    f.read_exact(&mut b)
         .map_err(|e| format!("identity: cannot read {KEY}: {e}"))?;
     Ok(Key::from_bytes(b))
 }
@@ -869,6 +900,21 @@ mod tests {
         }
         fs::set_permissions(d.join(KEY), fs::Permissions::from_mode(0o400)).unwrap();
         assert!(load_or_create_key(&d).is_ok(), "owner-only modes are fine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_key_path_is_refused() {
+        // G8: the key is opened with O_NOFOLLOW, so a link is never read, even to a good key.
+        let t = dir();
+        let d = t.path().join("identity");
+        load_or_create_key(&d).unwrap();
+        let real = t.path().join("real.key");
+        fs::rename(d.join(KEY), &real).unwrap();
+        std::os::unix::fs::symlink(&real, d.join(KEY)).unwrap();
+        let e = load_or_create_key(&d).unwrap_err();
+        assert!(e.contains(KEY), "{e}");
+        assert!(fs::symlink_metadata(d.join(KEY)).unwrap().is_symlink());
     }
 
     #[test]

@@ -51,9 +51,13 @@ pub fn run(config: &Config) -> Result<(), String> {
         config.identity_keep_days,
         config.identity_history_days,
         crate::identity::now_secs(),
+        // F13, G1: neighbours on the WAN interface (or off the LAN interface) are not device
+        // evidence, in every source and in the first-start seed.
+        &crate::identity::collect::NeighFilter {
+            wan_if: config.wan_if.clone(),
+            lan_if: config.lan_if.clone(),
+        },
     );
-    // F13: neighbour entries on the WAN interface are not device evidence.
-    identity.set_wan_if(config.wan_if.clone());
     let state = AppState::new(hash)
         .with_devices(crate::devices::DevicesState::new(
             config.leases_file.clone(),

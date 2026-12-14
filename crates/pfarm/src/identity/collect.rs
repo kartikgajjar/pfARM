@@ -194,6 +194,49 @@ impl TextStamp {
 /// learned from a device) and entries on the interface `wan_if` (F13) are skipped. Anything that
 /// is not the expected JSON gives an empty list.
 pub fn parse_ip_neigh_json(text: &str, wan_if: Option<&str>) -> Vec<(IpAddr, Mac)> {
+    let filter = NeighFilter {
+        wan_if: wan_if.map(str::to_string),
+        lan_if: None,
+    };
+    parse_ip_neigh_filtered(text, &filter)
+}
+
+/// Which interfaces neighbours are taken from, for every source (`ip neigh`, ARP, the first-start
+/// seed): when `lan_if` is set only neighbours on it are kept; else those on `wan_if` are skipped
+/// (F13, G1). With neither set nothing is filtered by interface (Health says so).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeighFilter {
+    pub wan_if: Option<String>,
+    pub lan_if: Option<String>,
+}
+
+impl NeighFilter {
+    /// True when a neighbour seen on `dev` may be used.
+    pub fn allows(&self, dev: Option<&str>) -> bool {
+        if let Some(lan) = self.lan_if.as_deref() {
+            return dev == Some(lan) && dev != self.wan_if.as_deref();
+        }
+        match (self.wan_if.as_deref(), dev) {
+            (Some(wan), Some(d)) => wan != d,
+            _ => true,
+        }
+    }
+}
+
+/// The ARP entries that may be used (G1): not ATF_PERM (0x4, static) and on an interface the
+/// filter allows. Incomplete entries are left to the caller.
+pub fn filter_arp(
+    entries: Vec<crate::devices::ArpEntry>,
+    f: &NeighFilter,
+) -> Vec<crate::devices::ArpEntry> {
+    entries
+        .into_iter()
+        .filter(|a| a.flags & 0x4 == 0 && f.allows(Some(a.device.as_str())))
+        .collect()
+}
+
+/// `parse_ip_neigh_json` with the full interface filter.
+pub fn parse_ip_neigh_filtered(text: &str, filter: &NeighFilter) -> Vec<(IpAddr, Mac)> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return Vec::new();
     };
@@ -207,10 +250,7 @@ pub fn parse_ip_neigh_json(text: &str, wan_if: Option<&str>) -> Vec<(IpAddr, Mac
             let o = e.as_object()?;
             let ip: IpAddr = o.get("dst")?.as_str()?.parse().ok()?;
             let mac = Mac::parse(o.get("lladdr")?.as_str()?)?;
-            let on_wan = match (wan_if, o.get("dev").and_then(serde_json::Value::as_str)) {
-                (Some(wan), Some(dev)) => wan == dev,
-                _ => false,
-            };
+            let allowed = filter.allows(o.get("dev").and_then(serde_json::Value::as_str));
             let bad_state = o
                 .get("state")
                 .and_then(serde_json::Value::as_array)
@@ -222,7 +262,7 @@ pub fn parse_ip_neigh_json(text: &str, wan_if: Option<&str>) -> Vec<(IpAddr, Mac
                         )
                     })
                 });
-            (!bad_state && !on_wan).then_some((ip, mac))
+            (!bad_state && allowed).then_some((ip, mac))
         })
         .collect()
 }
@@ -388,7 +428,7 @@ impl NewInterfaceLimiter {
 }
 
 /// The leases that are current, one per MAC (F16, F17): a lease whose expiry is not 0 and is
-/// before `now` is left out; when two leases name one MAC the one with the newest expiry is used
+/// at or before `now` is left out; when two leases name one MAC the one with the newest expiry is used
 /// whole (expiry 0, never, is the newest; the later line wins a tie), so its address, name and
 /// client id are never mixed with those of the other. A line with a bad MAC is left out. The
 /// order is that of the first line of each MAC.
@@ -397,7 +437,8 @@ pub fn current_leases(leases: Vec<crate::devices::Lease>, now: u64) -> Vec<crate
     let mut out: Vec<crate::devices::Lease> = Vec::new();
     let mut at: HashMap<Mac, usize> = HashMap::new();
     for l in leases {
-        if l.expiry != 0 && l.expiry < now {
+        // G11: a lease that expires exactly now is expired.
+        if l.expiry != 0 && l.expiry <= now {
             continue;
         }
         let Some(mac) = Mac::parse(&l.mac) else {
@@ -421,8 +462,8 @@ pub struct Collector {
     leases_stamp: Option<FileStamp>,
     arp_stamp: Option<TextStamp>,
     pub queue: ObservationQueue,
-    /// The WAN interface: neighbour entries on it are skipped (F13). None when not configured.
-    pub wan_if: Option<String>,
+    /// Which interfaces neighbours are taken from (F13, G1).
+    pub filter: NeighFilter,
 }
 
 impl Collector {
@@ -479,7 +520,7 @@ impl Collector {
             return true;
         }
         self.arp_stamp = Some(stamp);
-        for a in crate::devices::parse_arp(&text) {
+        for a in filter_arp(crate::devices::parse_arp(&text), &self.filter) {
             if !a.complete() {
                 continue;
             }
@@ -500,7 +541,7 @@ impl Collector {
         let Ok(text) = (inp.neigh)() else {
             return false;
         };
-        for (ip, mac) in parse_ip_neigh_json(&text, self.wan_if.as_deref()) {
+        for (ip, mac) in parse_ip_neigh_filtered(&text, &self.filter) {
             self.queue.push(Observation {
                 mac,
                 ip: Some((ip, IpSource::Neighbour)),
@@ -744,9 +785,65 @@ mod tests {
         let arp = || Err(std::io::Error::other("none"));
         let neigh = || Ok(text.to_string());
         let mut c = Collector::new();
-        c.wan_if = Some("wan0".to_string());
+        c.filter.wan_if = Some("wan0".to_string());
         c.collect(&inputs(&none, &arp, &neigh), None, 100);
         assert_eq!(c.queue.drain().len(), 2);
+    }
+
+    /// An ARP table with a WAN line, a static (ATF_PERM) line, and two LAN lines on two devices.
+    const ARP_WAN: &str =
+        "IP address       HW type     Flags       HW address            Mask     Device\n\
+        198.51.100.1     0x1         0x2         00:00:5e:00:53:b1     *        wan0\n\
+        192.0.2.20       0x1         0x6         00:00:5e:00:53:b2     *        lan0\n\
+        192.0.2.21       0x1         0x2         00:00:5e:00:53:b3     *        lan0\n\
+        192.0.2.22       0x1         0x2         00:00:5e:00:53:b4     *        vpn0\n";
+
+    #[test]
+    fn the_arp_collector_skips_wan_and_static_entries_and_keeps_only_the_lan_when_set() {
+        // G1: made-up interface names.
+        let t = tempfile::tempdir().unwrap();
+        let none = t.path().join("none");
+        let arp = || Ok(ARP_WAN.to_string());
+        let neigh = || Err("none".to_string());
+        let macs = |wan: Option<&str>, lan: Option<&str>| -> Vec<Mac> {
+            let mut c = Collector::new();
+            c.filter = NeighFilter {
+                wan_if: wan.map(str::to_string),
+                lan_if: lan.map(str::to_string),
+            };
+            c.collect(&inputs(&none, &arp, &neigh), None, 100);
+            c.queue.drain().into_iter().map(|o| o.mac).collect()
+        };
+        let mac = |s: &str| Mac::parse(s).unwrap();
+        // WAN set: the WAN line and the static line are not stored.
+        assert_eq!(
+            macs(Some("wan0"), None),
+            vec![mac("00:00:5e:00:53:b3"), mac("00:00:5e:00:53:b4")]
+        );
+        // LAN set: only lan0 (the static line still goes).
+        assert_eq!(macs(None, Some("lan0")), vec![mac("00:00:5e:00:53:b3")]);
+        assert_eq!(
+            macs(Some("wan0"), Some("lan0")),
+            vec![mac("00:00:5e:00:53:b3")]
+        );
+        // Neither: only static entries are skipped.
+        assert_eq!(macs(None, None).len(), 3);
+    }
+
+    #[test]
+    fn the_neighbour_filter_with_a_lan_interface_keeps_only_that_interface() {
+        let text = r#"[
+{"dst":"198.51.100.1","dev":"wan0","lladdr":"00:00:5e:00:53:a1","state":["REACHABLE"]},
+{"dst":"192.0.2.10","dev":"lan0","lladdr":"00:00:5e:00:53:a2","state":["REACHABLE"]},
+{"dst":"192.0.2.11","dev":"vpn0","lladdr":"00:00:5e:00:53:a3","state":["STALE"]},
+{"dst":"192.0.2.12","lladdr":"00:00:5e:00:53:a4","state":["STALE"]}]"#;
+        let f = NeighFilter {
+            wan_if: None,
+            lan_if: Some("lan0".to_string()),
+        };
+        let got = parse_ip_neigh_filtered(text, &f);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, Mac::parse("00:00:5e:00:53:a2").unwrap());
     }
 
     #[test]
@@ -897,8 +994,10 @@ mod tests {
         let got = current_leases(
             vec![
                 lease(999, a, 10, None, None),
-                lease(1000, b, 11, None, None),
+                lease(1001, b, 11, None, None),
                 lease(0, c, 12, None, None),
+                // G11: an expiry equal to now is expired.
+                lease(1000, "00:00:5e:00:53:04", 13, None, None),
             ],
             1000,
         );
@@ -906,7 +1005,7 @@ mod tests {
         assert_eq!(
             macs,
             vec![b, c],
-            "before now is out; at now and never are in"
+            "before now and at now are out; after now and never are in"
         );
         // Through the collector.
         let t = tempfile::tempdir().unwrap();

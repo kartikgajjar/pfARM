@@ -53,7 +53,8 @@
 <tr><th>Refused interfaces</th><td>{{ i.refused_interfaces }}</td></tr>
 <tr><th>History dropped</th><td>{{ i.history_dropped }}</td></tr>
 <tr><th>Write errors</th><td>{{ i.write_errors }}</td></tr>
-{% if i.rate_drops > 0 %}<tr><th>new interfaces dropped (rate cap)</th><td>{{ i.rate_drops }}{% if i.rate_drops_last_hour %} (some in the last hour){% endif %}</td></tr>
+{% if i.rate_drops > 0 %}<tr><th>new-interface observations dropped (rate cap)</th><td>{{ i.rate_drops }}{% if i.rate_drops_last_hour %} (some in the last hour){% endif %}</td></tr>
 {% endif %}{% if let Some(n) = i.neigh_note %}<tr><th>Source neigh note</th><td>{{ n }}</td></tr>
+{% endif %}{% if let Some(n) = i.wan_note %}<tr><th>Neighbour filter note</th><td>{{ n }}</td></tr>
 {% endif %}</table>{% else %}<p>not available</p>{% endif %}
 {% endblock %}
