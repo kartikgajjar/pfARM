@@ -1231,7 +1231,7 @@
     {
       "id": "R060-1",
       "title": "Trends phase 1, presentation: summary, stacked SVG charts, range and direction, one device section, last updated (#11)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-13",
       "rows": [
         {
@@ -1362,7 +1362,27 @@
             "A compile-time worst-case snapshot size under 1 MiB with a test; the rebuild is one pass over at most MAX_CACHED_HOURS hours; no new collection, no new file, no version change; python tools/dev.py check passes."
           ],
           "human_look": false,
-          "brief": "docs/briefs/R060-2-R1.md"
+          "brief": "docs/briefs/R060-2-R1.md",
+          "timing": {
+            "wall_s": 1427,
+            "first": "2026-12-13T18:47:41-08:00",
+            "last": "2026-12-13T19:11:28-08:00",
+            "steps": {
+              "status.ready": 1.2,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.1,
+              "verify.proof": 178.2,
+              "verify.verifier_call": 108.0,
+              "dispatch.verify": 288.9
+            },
+            "marks": [
+              "lead.dev_spawned",
+              "lead.dev_returned",
+              "lead.dev_done",
+              "lead.dev_returned",
+              "lead.dev_done"
+            ]
+          }
         },
         {
           "id": "R2",
