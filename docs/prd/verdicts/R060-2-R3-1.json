@@ -1,0 +1,63 @@
+{
+  "item": "R060-2",
+  "row": "R3",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "ba2e5f66545aeeff4c022929d2584c3af3b7328c9bbab188d029e0f4cf96800a",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/snapshot.rs": "31f13f139695e287f81e9ba19e040bfd8786ed50",
+    "crates/pfarm/src/traffic.rs": "a0940f3f3837e987798ff1ef35297f4fde7d6143",
+    "crates/pfarm/src/trends.rs": "790fa5cd5832e209f5faba7f4085599a1ff26dc2",
+    "crates/pfarm/src/trends/chart.rs": "ffc376c8f5cc768580dc95d3849d23274439740e",
+    "crates/pfarm/src/trends/devices.rs": "8c40182d8f9f335668f1e23f65d26ed117c705d7",
+    "crates/pfarm/src/trends/drill.rs": "afd1a387e59cfd59689091df49eafe44f393a8ca",
+    "crates/pfarm/src/trends/spark.rs": "0a2456c3a8d1e65089c8b44cc3aa19f10c9bfa5d",
+    "crates/pfarm/static/style.css": "122c4bebd2cbbf5bae448a9ddf4b5214b137e5ea",
+    "crates/pfarm/templates/trends.html": "b183f8f6c4c3b07907b08d7272a571cf114108fa"
+  },
+  "head": "70ce066e10de841a10766dc45202de4dfa3df36a",
+  "checked": [
+    {
+      "bar": "Each device table row has an inline aria-hidden SVG sparkline of the last 7 display days (a missing day is a gap) and a change column against the previous period of the selected range, shown only when that period is complete; a zero earlier total gives new (tests).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/spark.rs renders an <svg aria-hidden=\"true\" focusable=\"false\"> with a numbers-only path; spark::tests::a_missing_day_splits_the_path and devices tests a_missing_day_is_a_gap_in_the_row_sparkline cover the gaps. decorate reads series.present[0..7] and v[0..7]. Series covers today-7..today (snapshot.rs:159, 194-206), so the sparkline is the 7 complete display days before today. The change column: devices.rs:186 with_change is shown only when the summary change (trends.rs:663-682) is Percent or New; (Some(_),Some(0)) => New at trends.rs:678. The ring hour joins the last period at devices.rs:230. Tests the_change_column_compares..., the_7_day_change_has_a_column..., the_hour_just_ended_in_the_rings... cover complete, incomplete, shrinking, new, 7d and 30d."
+    },
+    {
+      "bar": "/trends?device=<ip> is the drill-down: summary and chart, the device heatmap, its 30 daily totals with the change against its own 7-day median, and its top websites over 24 hours; device names are escaped (test with markup in a name).",
+      "result": "met",
+      "evidence": "New crates/pfarm/src/drill.rs; traffic.rs sets page.drill; chart.rs range_top always shows the device's 24 h websites. The test the_device_page_has_the_daily_table_the_websites_on_every_range_and_the_notes checks the order summary, chart, heatmap, daily; 30 rows; websites on 24h, 7d and 30d; and that the name <b onclick=x> is escaped. The tests the_daily_totals_change_against_the_median... and a_zero_median_is_new... cover the median change. Askama autoescape is on and the templates have no |safe."
+    },
+    {
+      "bar": "Everything is read from the snapshot; per-request work is bounded and a test counts it; no horizontal overflow at 390, 820 and 1280 px; python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "trends_from takes &Snapshot and drill reads only snap.days and snap.series. The test the_overview_row_work_is_one_pass_and_one_sort... counts PASSES=1, SORTS=1, heat 0 and snapshot HOURS_VISITED 0 (snapshot.rs:119) on the overview, and heat 28 and devices 0 on the device page. Loops are bounded by PAGE_ROWS x MAX_SERIES_DEVICES and 31 x MAX_DAY_DEVICES. Overflow: every table sits in div.scroll (a template test counts 3) and svg.spark is sized in style.css (4.125rem). This is structural evidence only; the pages were not rendered at 390, 820 and 1280 px. Proofs: fmt, clippy and cargo test exit 0; linux_proof gives 306 passed."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "The drill-down's daily totals read the device from each day's top-MAX_DAY_DEVICES list (snapshot.rs:144-153). On a day when the device fell below that cutoff (it was counted in 'other'), the drill row shows 0 B. That 0 B looks like no traffic when the device was simply not kept. A 'not in the top N' marker would be clearer.",
+      "file": "crates/pfarm/src/drill.rs"
+    },
+    {
+      "severity": "note",
+      "text": "In the device table, a row whose two periods are both 0 (for example, traffic only in the hour in progress) shows 'new', because change_text(0,0) gives new. The drill-down special-cases (0,0) as 0%, but the table does not. This is minor and consistent with the 'zero earlier total gives new' wording.",
+      "file": "crates/pfarm/src/devices.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The 'no horizontal overflow at 390/820/1280 px' check was confirmed only structurally (scroll wrappers, sparkline sized in CSS). Nobody rendered and measured the pages at those widths. A person should look at the device table and the drill-down page at 390 px.",
+      "file": "crates/pfarm/templates/trends.html"
+    }
+  ],
+  "evidence": ".factory/evidence/R060-2-R3-1",
+  "time": "2026-12-13T19:38:20-08:00"
+}
