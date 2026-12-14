@@ -1,0 +1,81 @@
+{
+  "item": "R080-1",
+  "row": "R6",
+  "run": "3",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "c721a45d9f94f886f93be392b521d9a2f345026000094ce8dbce9d330e11387d",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/identity.rs": "0ad6b1007f4bb54ed0199c56ce3f85afeae2a8e8",
+    "crates/pfarm/src/identity/actions.rs": "023d17bd8727c47b8068568b461b9e48405a6827",
+    "crates/pfarm/src/identity/store.rs": "624d2f46325aeb6747449e6a633e8ecf686e02aa"
+  },
+  "head": "40ef5f868e8842baeabfef3cac0d2490a63a32e8",
+  "checked": [
+    {
+      "bar": "A second revert of the same decision is refused with an error and writes no second revert Decision; the check and the mark happen under the registry lock (H1, test).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity.rs:387 takes the registry lock before load_decisions. The check at :392 returns Err \"this change was already reverted\". The mark happens at :404/:411 under the same guard. mark_reverted at :417-421 treats Ok(false) or an error as Err. The tests h1 second revert, h1 four-thread concurrent revert and h1 mark error are in the identity.rs test module. cargo test exit 0; linux_proof 485 passed."
+    },
+    {
+      "bar": "A Label, Approval or Archived revert is refused when the current value differs from the recorded after value: rename A, rename B, revert the first gives an error and the label stays B (H2, test).",
+      "result": "met",
+      "evidence": "actions.rs undo_op compares the current value with the recorded after value before undoing. Three h2 tests cover Label (rename A, rename B, revert the first: Err, label stays B), Approval and Archived."
+    },
+    {
+      "bar": "A mark_failed error is logged with the decision id only and counted in write_errors; a decision marked failed, or one whose change never reached the registry, cannot be reverted (H3, test).",
+      "result": "met",
+      "evidence": "identity.rs:461-470: on a mark_failed error, write_errors is incremented and eprintln logs only the decision id. identity.rs:454-458 records failed_ids (MAX_FAILED_IDS 256). identity.rs:395 refuses with \"that change did not happen\" when original.failed is set or the id is in failed_ids. The h3 test asserts write_errors == 2 and that the revert is refused."
+    },
+    {
+      "bar": "A replayed merge or restored suggestion checks the current registry: do_move refuses a target archived since; put_back skips entries that are missing or already present (H5, H7, test).",
+      "result": "met",
+      "evidence": "actions.rs do_move refuses an archived target. put_back now takes a key closure. restore_open_matches keys a Suggestion by interface and a PossibleMatch by (interface, device), matching registry.rs:769 and :779-781 (retain by interface; one entry per device). still_there drops a missing device or interface. The h5 tests cover an archived target, a gone device, and a newer suggestion or possible match with the same key. This fixes the blocker from run 2 (PartialEq comparison)."
+    },
+    {
+      "bar": "trim_decisions trims by bytes as well as by count, so decisions.jsonl is never set aside for size by normal use; one undo record is capped at 16 KiB, and an action whose undo would exceed it is refused without a change (H4, test).",
+      "result": "met",
+      "evidence": "store.rs trim_decisions uses the KEEP_DECISIONS_BYTES budget (MAX_DECISIONS_FILE/2) and counts line length + 1 per line, which matches the bytes written. Test h4_decisions_are_trimmed_by_bytes_and_never_set_aside_for_size. actions.rs MAX_UNDO_BYTES = 16 KiB; check_undo_size/apply_capped refuse before do_op changes anything, and the h4 test asserts the registry is unchanged."
+    },
+    {
+      "bar": "revert_merge_approximately moves back only interfaces whose first_seen is at or before the merge time, and never leaves the target device with no interface (H6, test).",
+      "result": "met",
+      "evidence": "actions.rs keeps only interfaces with first_seen <= decision.at and refuses with \"without an interface\" when the moved count would empty the target. Two h6 tests, including h6_the_approximate_revert_keeps_an_interface_added_to_the_target_after_the_merge."
+    },
+    {
+      "bar": "An undo that cannot put back every item (ring full) says so in the revert error or the revert Decision and in the log line, never silently (H7, test).",
+      "result": "met",
+      "evidence": "actions.rs counts what undo_move, undo_split and undo_reject could not put back, adds the NOT_PUT_BACK suffix to the revert Decision's after value, and puts the count in log_line, which is printed at identity.rs:480 on every commit. not_put_back parses the suffix only when action == revert (test h7_a_rename_whose_label_ends_like_the_suffix_yields_no_count). Three h7 tests."
+    },
+    {
+      "bar": "python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "Proof: cargo fmt exit 0, clippy exit 0, cargo test exit 0; tools/linux_proof.py exit 0 with 485 passed, 0 failed."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "failed_ids is held in memory only (identity.rs:454-458). If a decision's mark_failed also failed, the protection is lost after a restart, and such a decision could be offered for revert again. The record then shows failed=false for a change that never reached the registry. Consider persisting the id or re-checking on load in a later row."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/store.rs",
+      "text": "trim_decisions runs only from save(). Check that its doc comment describes the byte budget (KEEP_DECISIONS_BYTES) and not only the line count."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "The 16 KiB undo cap can refuse a legitimate merge of a very large device, and the admin has no workaround. The behaviour is acceptable per the Bar; the UI text could explain it."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, security and privacy are clean. The diff touches only identity.rs, identity/actions.rs and identity/store.rs, plus the factory verdict records. There are no shell or nft calls. Log lines carry decision ids, action names and counts only. Test data uses documentation or locally administered MACs. No live router is touched."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R6-3",
+  "time": "2026-12-14T14:31:43-08:00"
+}
