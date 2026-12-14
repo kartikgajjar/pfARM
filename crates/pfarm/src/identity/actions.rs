@@ -181,12 +181,20 @@ fn same_key(a: &Evidence, b: &Evidence) -> bool {
 }
 
 /// Puts removed entries back at the places they had (ascending), as far as the cap allows. An
-/// entry equal to one already present is skipped (H5). Returns how many entries could not be put
-/// back because the cap was reached (H7).
-fn put_back<T: Clone + PartialEq>(v: &mut Vec<T>, items: &[(usize, T)], cap: usize) -> usize {
+/// entry whose key (`key`) is already present is skipped (H5): the entry now in the registry is
+/// newer and stays, and the skipped one is not counted as lost, because the registry keeps one
+/// entry per key and the newer one supersedes it. Returns how many entries could not be put back
+/// because the cap was reached (H7).
+fn put_back<T: Clone, K: PartialEq>(
+    v: &mut Vec<T>,
+    items: &[(usize, T)],
+    cap: usize,
+    key: impl Fn(&T) -> K,
+) -> usize {
     let mut dropped = 0;
     for (i, x) in items {
-        if v.contains(x) {
+        let k = key(x);
+        if v.iter().any(|y| key(y) == k) {
             continue;
         }
         if v.len() >= cap {
@@ -227,8 +235,12 @@ fn restore_open_matches(
     let (p, p_missing) = still_there(reg, possible, |p| (p.device, p.interface));
     s_missing
         + p_missing
-        + put_back(&mut reg.suggestions, &s, Registry::MAX_SUGGESTIONS)
-        + put_back(&mut reg.possible, &p, Registry::MAX_POSSIBLE)
+        + put_back(&mut reg.suggestions, &s, Registry::MAX_SUGGESTIONS, |x| {
+            x.interface
+        })
+        + put_back(&mut reg.possible, &p, Registry::MAX_POSSIBLE, |x| {
+            (x.interface, x.device)
+        })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -966,7 +978,7 @@ fn check_undo_size(op: &Op, cap: usize) -> Result<(), String> {
     .map_or(usize::MAX, |v| v.len());
     if size > cap {
         return Err(format!(
-            "the change moves too much to be undone ({MAX_UNDO_BYTES} bytes at most); nothing was changed"
+            "the change moves too much to be undone ({cap} bytes at most); nothing was changed"
         ));
     }
     Ok(())
@@ -1123,8 +1135,12 @@ fn revert_merge_approximately(
     })
 }
 
-/// How many items a revert Decision says it could not put back (0 when it says nothing).
+/// How many items a revert Decision says it could not put back (0 when it says nothing, and for
+/// any decision that is not a revert).
 pub fn not_put_back(d: &Decision) -> usize {
+    if d.action != "revert" {
+        return 0;
+    }
     d.after
         .strip_suffix(NOT_PUT_BACK)
         .and_then(|head| head.rsplit(", ").next())
@@ -1758,10 +1774,10 @@ mod tests {
     #[test]
     fn h5_put_back_skips_what_is_present_and_counts_what_the_cap_refuses() {
         let mut v = vec![1u8, 2];
-        assert_eq!(put_back(&mut v, &[(0, 2), (1, 3), (2, 4)], 3), 1);
+        assert_eq!(put_back(&mut v, &[(0, 2), (1, 3), (2, 4)], 3, |x| *x), 1);
         assert_eq!(v, vec![1, 3, 2], "2 is present, 3 fits, 4 is over the cap");
         assert_eq!(
-            put_back(&mut v, &[(0, 1), (0, 3)], 3),
+            put_back(&mut v, &[(0, 1), (0, 3)], 3, |x| *x),
             0,
             "present: not lost"
         );
@@ -1791,18 +1807,77 @@ mod tests {
     }
 
     #[test]
+    fn h5_a_newer_suggestion_for_the_same_interface_stays_and_is_not_duplicated() {
+        let (mut r, a, b) = lab();
+        let old = Suggestion {
+            interface: doc(3),
+            device: a,
+            score: 70,
+            second_interface: false,
+            at: 140,
+        };
+        let newer = Suggestion {
+            device: b,
+            score: 90,
+            second_interface: true,
+            at: 300,
+            ..old
+        };
+        r.suggestions = vec![newer];
+        let lost = restore_open_matches(&mut r, &[(0, old)], &[]);
+        assert_eq!(lost, 0, "superseded by the newer one: not lost");
+        assert_eq!(r.suggestions, vec![newer]);
+    }
+
+    #[test]
+    fn h5_a_newer_possible_match_for_the_same_interface_and_device_stays() {
+        let (mut r, a, b) = lab();
+        let old = PossibleMatch {
+            interface: doc(3),
+            device: a,
+            score: 40,
+        };
+        let newer = PossibleMatch { score: 55, ..old };
+        let other = PossibleMatch { device: b, ..old };
+        r.possible = vec![newer];
+        let lost = restore_open_matches(&mut r, &[], &[(0, old), (1, other)]);
+        assert_eq!(lost, 0);
+        assert_eq!(
+            r.possible.len(),
+            2,
+            "same key skipped, other device put back"
+        );
+        assert!(r.possible.contains(&newer) && r.possible.contains(&other));
+        assert!(!r.possible.contains(&old));
+    }
+
+    #[test]
+    fn h7_a_rename_whose_label_ends_like_the_suffix_yields_no_count() {
+        let (mut r, a, _) = lab();
+        let d = rename(&mut r, &a, "Box, 5 items not put back", 500);
+        assert_eq!(not_put_back(&d), 0);
+        assert!(!log_line(&d).contains("not put back"));
+        // Even a non-revert decision whose text ends with the suffix carries no count.
+        let mut fake = d.clone();
+        fake.after = format!("x, 5{NOT_PUT_BACK}");
+        assert_eq!(not_put_back(&fake), 0);
+        fake.action = "revert".into();
+        assert_eq!(not_put_back(&fake), 5);
+    }
+
+    #[test]
     fn h4_an_action_whose_undo_record_is_over_the_cap_is_refused_without_a_change() {
         assert_eq!(MAX_UNDO_BYTES, 16 * 1024);
         let (mut r, a, b) = lab();
         let before = serde_json::to_string(&r).unwrap();
         let e = apply_capped(&mut r, &a, &Action::Merge { into: b }, 500, 100).unwrap_err();
-        assert!(e.contains("too much"), "{e}");
+        assert!(e.contains("too much") && e.contains("(100 bytes"), "{e}");
         assert_eq!(serde_json::to_string(&r).unwrap(), before);
         assert!(apply(&mut r, &a, &Action::Merge { into: b }, 500).is_ok());
     }
 
     #[test]
-    fn h6_the_approximate_revert_leaves_the_targets_own_interfaces_alone() {
+    fn h6_the_approximate_revert_keeps_an_interface_added_to_the_target_after_the_merge() {
         let (mut r, a, b) = lab();
         let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
         // Interface 2 is seen again; interface 3 (the target's own) is seen again too, and a
