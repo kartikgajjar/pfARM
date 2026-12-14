@@ -64,3 +64,4 @@ win over older ones; a changed decision gets a new id that names the one it repl
 
 Derived: tier T3 (public exposure, auth writes, always on). Max parallel agents: 3.
 Budgets: AGENTS.md 24,000 bytes; 10 minutes per check; 7 days stale; no suite cap.
+| U58 | 2026-12-14 | No restrictions configuration: pfARM stays read-only for now (changes U54). No issue is opened for it. | "on second thought, we remain read only" |
