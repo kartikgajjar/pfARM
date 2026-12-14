@@ -106,6 +106,24 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Information disclosure: the page shows only what Trends and Traffic already show behind the login.
 - Spoofing, Repudiation, Elevation: no change; the route stays GET behind the login, LAN only.
 
+## R060-2: Trends phase 2 (hourly snapshot, heatmap, sparklines, drill-down)
+- Denial of service: the history files are read once at start on the sampler's blocking task; each hour one line is
+  appended to the cache and one snapshot is rebuilt off the core lock and swapped in whole. A request clones the
+  snapshot and never reads a file, builds or waits for a build; under load or after a failed build it serves the
+  previous one. The snapshot has a compile-time worst case under 1 MiB beyond the hourly cache; the build is one pass
+  over at most 31 x 24 hours. Rebuild time, memory and request time are measured on the lab before ship.
+- Tampering of the history files: the same parser and limits as R060-1; the hour appended each hour comes from the
+  values the console just wrote, never from re-reading the file.
+- Injection: the heatmap and sparklines are server-built from numbers; device names on the drill-down stay escaped;
+  no `<script>`, no `style=`, CSP unchanged. No new parameter beyond R060-1's.
+- Information disclosure, Spoofing, Repudiation, Elevation: no change; GET behind the login, LAN only.
+
+## R060-3: Trends phase 3 (findings)
+- Findings are computed from the snapshot's aggregates in the hourly build with fixed words and thresholds (U67);
+  no new input, collection or external service; device names in findings are escaped. Division by zero and missing
+  data give no finding, never a wrong one.
+- Information disclosure: a finding shows totals the page already shows; no guess about applications or intent.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
