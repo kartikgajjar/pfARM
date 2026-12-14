@@ -42,7 +42,7 @@ use crate::history::{self, DAY, HOUR, MAX_DEVICES, OTHER};
 pub const DAYS: i64 = 30;
 /// Days kept in the cache at most (`KEEP_DAYS` plus today); `DAYS` is within it.
 pub const MAX_CACHED_DAYS: usize = history::KEEP_DAYS as usize + 1;
-const _: () = assert!(DAYS > 0 && DAYS as usize + 1 <= MAX_CACHED_DAYS);
+const _: () = assert!(DAYS > 0 && (DAYS as usize) < MAX_CACHED_DAYS);
 /// Hours kept in the cache at most.
 pub const MAX_CACHED_HOURS: usize = MAX_CACHED_DAYS * 24;
 /// A history file larger than this is skipped (a full day is a few hundred kB).
