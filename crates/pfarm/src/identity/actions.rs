@@ -883,19 +883,22 @@ pub fn apply(
 /// admin decision with a record, already reverted, failed, or the registry no longer as it was.
 pub fn revert(reg: &mut Registry, decision: &Decision, now: u64) -> Result<Decision, String> {
     let now = now.min(MAX_TIME);
-    let Some(undo) = decision
-        .undo
-        .as_ref()
-        .filter(|_| decision.actor == Actor::Admin)
-    else {
+    if decision.actor != Actor::Admin {
         return Err("that decision cannot be reverted here".to_string());
-    };
+    }
     if decision.reverted_by.is_some() {
         return Err("already reverted".to_string());
     }
     if decision.failed {
         return Err("that change did not happen".to_string());
     }
+    let Some(undo) = decision.undo.as_ref() else {
+        return if decision.action == "merge" {
+            revert_merge_approximately(reg, decision, now)
+        } else {
+            Err("that decision cannot be reverted here".to_string())
+        };
+    };
     let mut work = reg.clone();
     if undo.reversed {
         do_op(&mut work, &undo.op)?;
@@ -921,6 +924,63 @@ pub fn revert(reg: &mut Registry, decision: &Decision, now: u64) -> Result<Decis
             op: undo.op.clone(),
             reversed: !undo.reversed,
         }),
+    })
+}
+
+/// The device ids a Decision text names, in order ("device <uuid>").
+fn device_ids(text: &str) -> Vec<DeviceId> {
+    text.match_indices("device ")
+        .filter_map(|(i, w)| text.get(i + w.len()..i + w.len() + 36))
+        .filter_map(DeviceId::parse)
+        .collect()
+}
+
+/// A merge Decision without an undo record (an older file): the interfaces of the merged-in
+/// device seen at or after the Decision go back to the device they came from, which is named in
+/// the Decision text. Evidence stays. Errors (nothing changed) when either device is gone or no
+/// interface fits.
+fn revert_merge_approximately(
+    reg: &mut Registry,
+    decision: &Decision,
+    now: u64,
+) -> Result<Decision, String> {
+    let from = device_ids(&decision.before).first().copied();
+    let into = device_ids(&decision.after).first().copied();
+    let (Some(from), Some(into)) = (from, into) else {
+        return Err("that decision cannot be reverted here".to_string());
+    };
+    if from == into || reg.device(&from).is_none() || reg.device(&into).is_none() {
+        return Err(changed());
+    }
+    let macs: Vec<Mac> = reg
+        .interfaces
+        .iter()
+        .filter(|i| i.device == into && i.last_seen >= decision.at)
+        .map(|i| i.mac)
+        .collect();
+    if macs.is_empty() {
+        return Err(changed());
+    }
+    let mut work = reg.clone();
+    for i in work.interfaces.iter_mut().filter(|i| macs.contains(&i.mac)) {
+        i.device = from;
+        i.link = Link::Admin;
+    }
+    if let Some(d) = work.devices.iter_mut().find(|d| d.id == from) {
+        d.archived = false;
+    }
+    let id = work.next_decision();
+    *reg = work;
+    Ok(Decision {
+        id,
+        at: now,
+        actor: Actor::Admin,
+        action: "revert".to_string(),
+        before: format!("decision {} (merge)", decision.id),
+        after: format!("decision {} undone, approximate revert", decision.id),
+        reverted_by: None,
+        failed: false,
+        undo: None,
     })
 }
 
@@ -1310,6 +1370,7 @@ mod tests {
         // An admin decision without a record, an engine decision, a reverted and a failed one.
         let mut plain = d.clone();
         plain.undo = None;
+        plain.action = "rename".into();
         assert!(revert(&mut r, &plain, 600).is_err());
         let mut engine = d.clone();
         engine.actor = Actor::Engine;
@@ -1321,6 +1382,46 @@ mod tests {
         failed.failed = true;
         assert!(revert(&mut r, &failed, 600).is_err());
         assert_eq!(serde_json::to_string(&r).unwrap(), before);
+    }
+
+    #[test]
+    fn a_merge_without_a_record_reverts_approximately() {
+        let (mut r, a, b) = lab();
+        let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
+        // Interface 2 is seen again after the merge; interfaces 1 and 3 are not.
+        r.observe(doc(2), Some((ip(2), IpSource::Lease)), 520)
+            .unwrap();
+        let mut old = d.clone();
+        old.undo = None;
+        let rev = revert(&mut r, &old, 600).unwrap();
+        assert!(rev.after.contains("approximate revert"));
+        assert_eq!(rev.actor, Actor::Admin);
+        assert_eq!(r.interface(&doc(2)).unwrap().device, a);
+        assert_eq!(r.interface(&doc(1)).unwrap().device, b);
+        assert_eq!(r.interface(&doc(3)).unwrap().device, b);
+        assert!(!r.device(&a).unwrap().archived);
+    }
+
+    #[test]
+    fn a_merge_revert_naming_a_missing_device_is_an_error_and_changes_nothing() {
+        let (mut r, a, b) = lab();
+        let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
+        r.observe(doc(2), Some((ip(2), IpSource::Lease)), 520)
+            .unwrap();
+        let mut old = d.clone();
+        old.undo = None;
+        let mut gone = r.clone();
+        gone.devices.retain(|x| x.id != a);
+        let before = serde_json::to_string(&gone).unwrap();
+        assert!(revert(&mut gone, &old, 600).is_err());
+        assert_eq!(serde_json::to_string(&gone).unwrap(), before);
+        // Nothing seen since the merge: nothing fits.
+        let (mut r2, a2, b2) = lab();
+        let mut d2 = apply(&mut r2, &a2, &Action::Merge { into: b2 }, 500).unwrap();
+        d2.undo = None;
+        let before = serde_json::to_string(&r2).unwrap();
+        assert!(revert(&mut r2, &d2, 600).is_err());
+        assert_eq!(serde_json::to_string(&r2).unwrap(), before);
     }
 
     #[test]

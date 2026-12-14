@@ -330,7 +330,11 @@ impl IdentityState {
                 .map_err(|_| "reverted, but the old record could not be marked".to_string())?;
             return Ok(done);
         }
-        let done = self.with_registry(|reg| correlate::revert(reg, &original, now))?;
+        let floor = *lock(&self.0.id_floor);
+        let done = self.with_registry(|reg| {
+            reg.next_decision_id = reg.next_decision_id.max(floor);
+            correlate::revert(reg, &original, now)
+        })?;
         store::append_decision(&self.0.dir, &done)
             .map_err(|_| "reverted, but the record could not be written".to_string())?;
         store::mark_reverted(&self.0.dir, original.id, done.id)
@@ -533,6 +537,49 @@ mod tests {
             s.with_registry(|r| r.device(&id).unwrap().label.clone()),
             Some("Kitchen".to_string())
         );
+    }
+
+    #[test]
+    fn an_engine_revert_after_a_failed_admin_save_reuses_no_decision_id() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("identity");
+        let mut reg = Registry::new();
+        let a = reg.observe(doc(1), None, 100).unwrap();
+        assert!(reg.attach(
+            &a,
+            doc(2),
+            registry::Link::Auto {
+                score: 90,
+                decision: 7
+            },
+            110
+        ));
+        let s = IdentityState::new(dir.clone(), reg, LoadOutcome::Fresh);
+        let auto = registry::Decision {
+            id: 7,
+            at: 105,
+            actor: registry::Actor::Engine,
+            action: "auto_link".to_string(),
+            before: "b".to_string(),
+            after: "a".to_string(),
+            reverted_by: None,
+            failed: false,
+            undo: None,
+        };
+        store::append_decision(&dir, &auto).unwrap();
+        std::fs::create_dir_all(dir.join(store::TMP)).unwrap();
+        let act = Action::Rename {
+            label: "Kitchen".to_string(),
+        };
+        assert!(s.act(&a, act, 500).is_err());
+        let rev = s.revert(7, 600).unwrap();
+        let ids: Vec<u64> = store::load_decisions(&dir).iter().map(|d| d.id).collect();
+        assert_eq!(ids.len(), 3);
+        let mut uniq = ids.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), ids.len(), "duplicate ids: {ids:?}");
+        assert!(ids.contains(&rev.id));
     }
 
     #[test]
