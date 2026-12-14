@@ -12,6 +12,7 @@ mod handshakes;
 mod health;
 mod helper_client;
 mod history;
+mod identity;
 mod netdev;
 mod rdns;
 mod rules;
