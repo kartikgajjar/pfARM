@@ -37,6 +37,8 @@
 {% endif %}{% if !c.top.heading.is_empty() %}{% call top(c.top) %}{% endcall %}{% endif %}
 </section>
 {% endif %}
+{% if let Some(d) = drill %}{% if !d.no_history.is_empty() %}<p class="note">{{ d.no_history }}</p>
+{% endif %}{% endif %}
 {% if let Some(h) = heat %}<section class="heatmap">
 <h2>{{ h.heading }}</h2>
 <div class="scroll"><table class="heat"><caption>{{ h.caption }}</caption>
@@ -44,10 +46,18 @@
 <tbody>{% for r in h.rows %}<tr><th scope="row">{{ r.day }}</th>{% for c in r.cells %}<td class="{{ c.class }}" title="{{ c.title }}"><span class="sr">{{ c.text }}</span></td>{% endfor %}</tr>
 {% endfor %}</tbody></table></div>
 <ul class="legend">{% for l in h.legend %}<li><span class="swatch {{ l.class }}"></span> {{ l.text }}</li>{% endfor %}<li><span class="swatch heat-none"></span> no data</li></ul>
-</section>
-{% else if one_device && folded %}<p class="note">This device has no history of its own for the weekday table: the console counts devices beyond the first 64 together as "other".</p>
+{% if one_device %}<p class="note">0 B: the hour was recorded and this device moved nothing.</p>
+{% endif %}</section>
 {% endif %}
 {% if one_device %}
+{% if let Some(d) = drill %}{% if !d.rows.is_empty() %}<section class="daily">
+<h2>{{ d.heading }}</h2>
+<div class="scroll"><table class="devices"><thead><tr><th>Day</th><th>Hours with data</th><th>Download</th><th>Upload</th><th>Total</th><th>Change from the 7-day median</th></tr></thead>
+<tbody>{% for r in d.rows %}<tr><td>{{ r.label }}</td><td>{{ r.hours }}</td><td>{{ r.down }}</td><td>{{ r.up }}</td><td>{{ r.total }}</td><td>{{ r.change }}</td></tr>
+{% endfor %}</tbody></table></div>
+<p class="note">The change is shown when each of the 7 days before has data; a day with no data is not counted as 0, and today is not compared.</p>
+</section>
+{% endif %}{% endif %}
 <p><a href="/trends">All trends</a> | <a href="/traffic">Traffic</a></p>
 {% else %}{% if let Some(d) = devices %}<section class="devices">
 <h2>{{ d.heading }}</h2>
@@ -56,10 +66,12 @@
 {% endfor %}{% if let Some(r) = d.other %}<li class="other"><span class="who">{{ r.name }}</span> <span class="amount">{{ r.total }} ({{ r.down }} down, {{ r.up }} up), {{ r.share }}</span><span class="barbox"><span class="bar {{ r.class }}"></span></span></li>
 {% endif %}</ol>
 <h3>All devices</h3>
-<div class="scroll"><table class="devices"><thead><tr>{% for h in d.heads %}{% if loop.index == 2 %}<th>IP</th>{% endif %}<th>{% if h.current %}<strong>{{ h.label }}</strong>{% else %}<a href="{{ h.href }}">{{ h.label }}</a>{% endif %}</th>{% endfor %}</tr></thead>
-<tbody>{% for r in d.rows %}<tr><td>{{ r.name }}</td><td>{% if r.link.is_empty() %}{{ r.ip }}{% else %}<a href="{{ r.link }}">{{ r.ip }}</a>{% endif %}</td><td>{{ r.down }}</td><td>{{ r.up }}</td><td>{{ r.total }}</td></tr>
+<div class="scroll"><table class="devices"><thead><tr>{% for h in d.heads %}{% if loop.index == 2 %}<th>IP</th>{% endif %}<th>{% if h.current %}<strong>{{ h.label }}</strong>{% else %}<a href="{{ h.href }}">{{ h.label }}</a>{% endif %}</th>{% endfor %}<th>Last 7 days</th>{% if d.has_change %}<th>Change</th>{% endif %}</tr></thead>
+<tbody>{% for r in d.rows %}<tr><td>{{ r.name }}</td><td>{% if r.link.is_empty() %}{{ r.ip }}{% else %}<a href="{{ r.link }}">{{ r.ip }}</a>{% endif %}</td><td>{{ r.down }}</td><td>{{ r.up }}</td><td>{{ r.total }}</td><td>{% if let Some(s) = r.spark %}<svg aria-hidden="true" focusable="false" class="spark" viewBox="{{ s.view_box }}"><path d="{{ s.d }}"/></svg>{% endif %}</td>{% if d.has_change %}<td>{{ r.change }}</td>{% endif %}</tr>
 {% endfor %}</tbody></table></div>
 <p class="note">{{ d.rows_text }}</p>
+{% if !d.change_note.is_empty() %}<p class="note">{{ d.change_note }}</p>
+{% endif %}
 {% if !d.page_links.is_empty() %}<p>Page {% for l in d.page_links %}{% if !loop.first %} | {% endif %}{% if l.current %}<strong>{{ l.label }}</strong>{% else %}<a href="{{ l.href }}">{{ l.label }}</a>{% endif %}{% endfor %}</p>
 {% endif %}{% endif %}</section>
 <p><a href="/traffic">Traffic</a></p>

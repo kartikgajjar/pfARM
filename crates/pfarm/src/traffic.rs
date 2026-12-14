@@ -859,7 +859,7 @@ impl Traffic {
     /// reads a file, builds or waits for a build.
     pub fn trends_with(&self, now: u64, q: &crate::trends::Query) -> crate::trends::TrendsPage {
         let snap = self.snapshot();
-        let mut page = self.trends_from(&snap.daily, now, q);
+        let mut page = self.trends_from(&snap, now, q);
         let label = page.chart.as_ref().map(|c| c.heading.as_str());
         page.heat = crate::trends::page_heat(
             &snap,
@@ -877,15 +877,16 @@ impl Traffic {
         page
     }
 
-    /// The page from `daily` (the snapshot's, or a fresh read in a test).
+    /// The page from `snap` (the published snapshot, or one built from a fresh read in a test).
     fn trends_from(
         &self,
-        daily: &Daily,
+        snap: &Snapshot,
         now: u64,
         q: &crate::trends::Query,
     ) -> crate::trends::TrendsPage {
         let wan = self.0.cfg.wan_if.is_some();
         let core = self.core();
+        let daily = &snap.daily;
         let mut page = crate::trends::page(&core.stats, wan, q.device);
         page.notes.extend(crate::trends::read_notes(daily));
         let offset = self.0.cfg.display_utc_offset;
@@ -897,7 +898,11 @@ impl Traffic {
                 q,
                 daily,
                 &core.stats,
+                &snap.series,
             ));
+        }
+        if let Some(ip) = q.device {
+            page.drill = Some(crate::trends::drill(snap, &core.stats, &ip, offset));
         }
         page.updated = crate::trends::updated_text(daily, offset);
         page.refresh = q.href();
@@ -2113,10 +2118,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         let mut after = t.trends_with(T0 + HOUR + 95, &q);
         after.heat = None;
         let after = after.render().unwrap();
-        let before = t
-            .trends_from(&snap.daily, T0 + HOUR + 95, &q)
-            .render()
-            .unwrap();
+        let before = t.trends_from(&snap, T0 + HOUR + 95, &q).render().unwrap();
         assert_eq!(after, before);
         assert_eq!((t.daily_reads(), t.builds()), (1, 2));
     }
@@ -2189,7 +2191,11 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         }
         assert_eq!(t.snapshot().daily.hours.len(), 2 + 5);
         let now = T0 + 5 * HOUR + 90;
-        let fresh = crate::daily::read(&t.0.cfg.history_dir, now);
+        let fresh = snapshot::build(
+            crate::daily::read(&t.0.cfg.history_dir, now),
+            now,
+            t.0.cfg.display_utc_offset,
+        );
         let mut queries = Vec::new();
         for range in crate::trends::Range::ALL {
             for device in [None, Some(ip("192.0.2.10")), Some(ip("2001:db8::a"))] {
@@ -2202,7 +2208,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         }
         for q in &queries {
             let snap = t.snapshot();
-            let a = t.trends_from(&snap.daily, now, q).render().unwrap();
+            let a = t.trends_from(&snap, now, q).render().unwrap();
             let mut b = t.trends_with(now, q);
             b.heat = None;
             let b = b.render().unwrap();

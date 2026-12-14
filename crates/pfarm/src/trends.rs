@@ -16,9 +16,12 @@ use crate::traffic::{bytes, domain_totals};
 
 mod chart;
 mod devices;
+mod drill;
 mod heat;
+mod spark;
 pub use chart::{range_chart, RangeChart};
 pub use devices::DeviceSection;
+pub use drill::{build as drill, Drill};
 pub use heat::page_heat;
 
 /// Devices in the ranked top list of the device section.
@@ -94,6 +97,8 @@ pub struct TrendsPage {
     pub devices: Option<DeviceSection>,
     /// The weekday x hour table, set by `Traffic::trends_with` from the snapshot.
     pub heat: Option<heat::Heatmap>,
+    /// The one-device page: the daily totals and the note on missing history of its own.
+    pub drill: Option<Drill>,
     /// "2026-12-11 10:00 (UTC)": when the hourly cache was read (empty: not set).
     pub updated: String,
     /// The link to this very page, built from the parsed query (never the raw query string).
@@ -128,6 +133,7 @@ pub fn page(stats: &Stats, wan_configured: bool, device: Option<IpAddr>) -> Tren
         chart: None,
         devices: None,
         heat: None,
+        drill: None,
         updated: String::new(),
         refresh: String::new(),
         csrf: crate::web::Csrf::default(),
@@ -515,6 +521,19 @@ fn percent(now: u64, earlier: u64) -> i64 {
     let half = e / 2;
     let r = (if p >= 0 { p + half } else { p - half }) / e;
     i64::try_from(r).unwrap_or(i64::MAX)
+}
+
+/// The short change of the device table and the daily totals: "new" when `earlier` is zero, else
+/// the rounded percent with its sign ("+12%", "-5%", "0%").
+fn change_text(now: u64, earlier: u64) -> String {
+    if earlier == 0 {
+        return "new".to_string();
+    }
+    match percent(now, earlier) {
+        0 => "0%".to_string(),
+        p if p > 0 => format!("+{p}%"),
+        p => format!("-{}%", -p),
+    }
 }
 
 /// The summary for `q` at `now`. The hour in progress comes from the live rings, every earlier
@@ -1004,7 +1023,7 @@ mod tests {
         let page = t.trends_at(T0, Some(ip("192.0.2.200")));
         assert!(page.heat.is_none());
         let html = page.render().unwrap();
-        assert!(html.contains("no history of its own for the weekday table"));
+        assert!(html.contains("This device has no history of its own"));
         assert!(!html.contains("<table class=\"heat\">"));
     }
 
@@ -2462,7 +2481,7 @@ mod tests {
 
     fn section(q: &Query, d: &Daily, stats: &Stats) -> DeviceSection {
         let s = sum(q, d, stats, "+00:00");
-        DeviceSection::build(&s, q, d, stats)
+        DeviceSection::build(&s, q, d, stats, &crate::snapshot::Series::default())
     }
 
     fn pct(r: &devices::Row) -> u32 {
@@ -2770,7 +2789,13 @@ mod tests {
         let s = sum(&q, &d, &Stats::default(), "+00:00");
         devices::PASSES.with(|c| c.set(0));
         devices::SORTS.with(|c| c.set(0));
-        let sec = DeviceSection::build(&s, &q, &d, &Stats::default());
+        let sec = DeviceSection::build(
+            &s,
+            &q,
+            &d,
+            &Stats::default(),
+            &crate::snapshot::Series::default(),
+        );
         assert_eq!(devices::PASSES.with(|c| c.get()), 1);
         assert_eq!(devices::SORTS.with(|c| c.get()), 1);
         // At most MAX_DEVICES and "other" are kept of the 44 544 devices.
@@ -2934,12 +2959,340 @@ mod tests {
         assert!(css.contains("ol.devtop li { margin: 0 0 0.5rem; overflow-wrap: anywhere; }"));
         assert!(!css.contains("min-width"));
         let tpl = include_str!("../templates/trends.html");
-        assert_eq!(tpl.matches("<table").count(), 2);
-        assert_eq!(tpl.matches("<div class=\"scroll\"><table").count(), 2);
+        assert_eq!(tpl.matches("<table").count(), 3);
+        assert_eq!(tpl.matches("<div class=\"scroll\"><table").count(), 3);
+        // The sparkline is sized by the style sheet only: no width or height attribute.
+        assert!(css.contains("svg.spark { width: "));
+        assert!(tpl
+            .contains("<svg aria-hidden=\"true\" focusable=\"false\" class=\"spark\" viewBox=\""));
         assert!(tpl.contains("<div class=\"scroll\"><table"));
         assert!(!tpl.to_lowercase().contains("style="));
         assert!(!tpl.to_lowercase().contains("<script"));
         // The width classes are the only way a bar gets its size.
         assert!(tpl.contains("<span class=\"bar {{ r.class }}\"></span>"));
+    }
+
+    // ---- Sparklines, change column, drill-down ----
+
+    fn utc() -> UtcOffset {
+        UtcOffset::parse("+00:00").unwrap()
+    }
+
+    /// The epoch hours `from..=to`, each with every device of `devs` at its bytes down.
+    fn dev_span(from: u64, to: u64, devs: &[(IpAddr, u64)]) -> Vec<daily::Hour> {
+        (from..=to)
+            .map(|h| dev_hour(h, devs.iter().map(|(a, v)| (*a, [*v, 0])).collect(), [0, 0]))
+            .collect()
+    }
+
+    fn row_of(sec: &DeviceSection, a: IpAddr) -> &devices::Row {
+        sec.rows
+            .iter()
+            .find(|r| r.ip == a.to_string())
+            .expect("a row")
+    }
+
+    fn rendered(sec: DeviceSection) -> String {
+        let mut p = page(&Stats::default(), true, None);
+        p.devices = Some(sec);
+        p.render().unwrap()
+    }
+
+    #[test]
+    fn a_missing_day_is_a_gap_in_the_row_sparkline_and_a_device_outside_the_series_has_none() {
+        let today = NOW / DAY;
+        let day_hour = |back: u64| (today - back) * 24 + 5;
+        let mut hours = Vec::new();
+        for back in (1..=7).filter(|b| *b != 3) {
+            hours.extend(dev_span(
+                day_hour(back),
+                day_hour(back),
+                &[(addr(10), back * 10)],
+            ));
+        }
+        // 20 days back: in the 30-day range, outside the 8 days of the series.
+        hours.extend(dev_span(day_hour(20), day_hour(20), &[(addr(30), 5)]));
+        hours.sort_by_key(|h| h.hour);
+        let d = with_hours(hours);
+        let snap = crate::snapshot::build(d, NOW, utc());
+        let q = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        let s = sum(&q, &snap.daily, &Stats::default(), "+00:00");
+        let sec = DeviceSection::build(&s, &q, &snap.daily, &Stats::default(), &snap.series);
+        let sp = row_of(&sec, addr(10)).spark.as_ref().expect("a sparkline");
+        // Days 7 to 4 back, a gap at 3 back, then 2 and 1 back: two strokes, no zero for the gap.
+        assert_eq!(sp.d.matches('M').count(), 2, "{}", sp.d);
+        assert_eq!(sp.d.matches('L').count(), 4, "{}", sp.d);
+        assert!(row_of(&sec, addr(30)).spark.is_none());
+        let html = rendered(sec);
+        assert_eq!(html.matches("class=\"spark\"").count(), 1);
+        assert!(html.contains(
+            "<svg aria-hidden=\"true\" focusable=\"false\" class=\"spark\" viewBox=\"0 0 66 20\"><path d=\"M"
+        ));
+        assert!(html.contains("<th>Last 7 days</th>"));
+        let tag = html
+            .split("<svg")
+            .nth(1)
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap();
+        assert!(!tag.contains("width") && !tag.contains("height") && !tag.contains("style"));
+        assert_plain_svg_page(&html);
+        assert_no_event_attributes(&html);
+    }
+
+    #[test]
+    fn the_change_column_compares_the_previous_period_when_it_is_complete() {
+        let hn = NOW / HOUR;
+        let (a, b) = (addr(10), addr(11));
+        let mut hours = dev_span(hn - 48, hn - 25, &[(a, 50)]);
+        hours.extend(dev_span(hn - 24, hn - 1, &[(a, 100), (b, 7)]));
+        let d = with_hours(hours);
+        let q = Query::default();
+        let sec = section(&q, &d, &Stats::default());
+        assert!(sec.has_change && sec.change_note.is_empty());
+        // 24 x 100 against 24 x 50; a device with nothing in the earlier period is new.
+        assert_eq!(row_of(&sec, a).change, "+100%");
+        assert_eq!(row_of(&sec, b).change, "new");
+        let html = rendered(section(&q, &d, &Stats::default()));
+        assert!(html.contains("<th>Change</th>"));
+        assert!(html.contains("<td>+100%</td>") && html.contains("<td>new</td>"));
+        // A shrinking device.
+        let mut hours = dev_span(hn - 48, hn - 25, &[(a, 200)]);
+        hours.extend(dev_span(hn - 24, hn - 1, &[(a, 100)]));
+        let down = section(&q, &with_hours(hours), &Stats::default());
+        assert_eq!(row_of(&down, a).change, "-50%");
+        // One hour of the earlier period has no line: no column, and the page says why.
+        let mut hours = dev_span(hn - 48, hn - 25, &[(a, 50)]);
+        hours.extend(dev_span(hn - 24, hn - 1, &[(a, 100)]));
+        hours.retain(|h| h.hour != hn - 30);
+        let sec = section(&q, &with_hours(hours), &Stats::default());
+        assert!(!sec.has_change);
+        assert_eq!(row_of(&sec, a).change, "-");
+        assert!(sec
+            .change_note
+            .contains("earlier period has hours with no history line"));
+        let html = rendered(sec);
+        assert!(!html.contains("<th>Change</th>"));
+        assert!(html.contains("No change column"));
+    }
+
+    #[test]
+    fn the_7_day_change_has_a_column_and_the_30_day_range_has_none() {
+        let hn = NOW / HOUR;
+        let a = addr(10);
+        let mut hours = dev_span(hn - 336, hn - 169, &[(a, 5)]);
+        hours.extend(dev_span(hn - 168, hn - 1, &[(a, 10)]));
+        let d = with_hours(hours);
+        let q7 = Query {
+            range: Range::D7,
+            ..Query::default()
+        };
+        let sec = section(&q7, &d, &Stats::default());
+        assert!(sec.has_change);
+        assert_eq!(row_of(&sec, a).change, "+100%");
+        let q30 = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        let sec = section(&q30, &d, &Stats::default());
+        assert!(!sec.has_change);
+        assert!(sec.change_note.contains("30 days"));
+        assert_eq!(row_of(&sec, a).change, "-");
+        // Less than 14 days' hours before the 7 days: incomplete, not "new".
+        let short = with_hours(dev_span(hn - 168, hn - 1, &[(a, 10)]));
+        assert!(!section(&q7, &short, &Stats::default()).has_change);
+    }
+
+    #[test]
+    fn the_hour_just_ended_in_the_rings_counts_in_the_change() {
+        let hn = NOW / HOUR;
+        let a = addr(10);
+        // The cache lacks the hour just ended; the rings hold it (WAN traffic too).
+        let mut hours = dev_span(hn - 48, hn - 25, &[(a, 100)]);
+        hours.extend(dev_span(hn - 24, hn - 2, &[(a, 100)]));
+        let d = with_hours(hours);
+        let mut stats = Stats::default();
+        stats.wan.add((hn - 1) * HOUR + 30, 50, 0);
+        stats.devices.add(&a, (hn - 1) * HOUR + 30, 2300, 0);
+        let sec = section(&Query::default(), &d, &stats);
+        // 23 x 100 + 2300 = 4600 against 24 x 100.
+        assert_eq!(row_of(&sec, a).change, "+92%");
+    }
+
+    #[test]
+    fn the_overview_row_work_is_one_pass_and_one_sort_and_reads_the_series_not_the_hours() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 28);
+        let q7 = q("range=7d");
+        devices::PASSES.with(|c| c.set(0));
+        devices::SORTS.with(|c| c.set(0));
+        heat::HOURS_VISITED.with(|c| c.set(0));
+        crate::snapshot::HOURS_VISITED.with(|c| c.set(0));
+        let page = t.trends_with(T0, &q7);
+        assert_eq!(devices::PASSES.with(|c| c.get()), 1);
+        assert_eq!(devices::SORTS.with(|c| c.get()), 1);
+        assert_eq!(heat::HOURS_VISITED.with(|c| c.get()), 0);
+        assert_eq!(crate::snapshot::HOURS_VISITED.with(|c| c.get()), 0);
+        let html = page.render().unwrap();
+        assert_eq!(html.matches("class=\"spark\"").count(), 1);
+        assert_plain_svg_page(&html);
+        assert_no_event_attributes(&html);
+        // One hour a day only: the earlier period is incomplete.
+        assert!(html.contains("No change column"));
+        // The device page: no device section, one bounded pass for the heatmap, nothing else.
+        devices::PASSES.with(|c| c.set(0));
+        heat::HOURS_VISITED.with(|c| c.set(0));
+        let one = t.trends_with(T0, &q("range=7d&device=192.0.2.10"));
+        assert_eq!(devices::PASSES.with(|c| c.get()), 0);
+        assert_eq!(heat::HOURS_VISITED.with(|c| c.get()), 28);
+        assert_eq!(crate::snapshot::HOURS_VISITED.with(|c| c.get()), 0);
+        assert!(one.drill.is_some());
+    }
+
+    /// Daily data for the drill-down: `total(back)` bytes down on each of the days 1 to 14 back
+    /// (one hour each), and 50 in the first hour of today.
+    fn drill_snapshot() -> crate::snapshot::Snapshot {
+        let today = NOW / DAY;
+        let mut hours = Vec::new();
+        for back in 1..=14u64 {
+            let v = if back == 1 { 300 } else { 100 };
+            hours.extend(dev_span(
+                (today - back) * 24 + 5,
+                (today - back) * 24 + 5,
+                &[(addr(10), v)],
+            ));
+        }
+        hours.extend(dev_span(today * 24, today * 24, &[(addr(10), 50)]));
+        hours.sort_by_key(|h| h.hour);
+        crate::snapshot::build(with_hours(hours), NOW, utc())
+    }
+
+    #[test]
+    fn the_daily_totals_change_against_the_median_of_the_7_days_before() {
+        let snap = drill_snapshot();
+        let dr = drill::build(&snap, &Stats::default(), &addr(10), utc());
+        assert_eq!(dr.rows.len(), 30);
+        // Today first: partial, so not compared.
+        assert_eq!(dr.rows[0].hours, "so far, 1 of 24");
+        assert_eq!(dr.rows[0].change, "-");
+        // Yesterday 300 against the median 100 of the 7 days before it.
+        assert_eq!(dr.rows[1].change, "+200%");
+        assert_eq!(dr.rows[1].hours, "1 of 24");
+        // Days 2 to 7 back have 7 earlier days with data: 100 against 100.
+        for back in 2..=7 {
+            assert_eq!(dr.rows[back].change, "0%", "{back} days back");
+        }
+        // From 8 days back fewer than 7 earlier days have data: no change, not a guess.
+        for back in 8..=14 {
+            assert_eq!(dr.rows[back].change, "-", "{back} days back");
+            assert_ne!(dr.rows[back].total, "no data");
+        }
+        // Days without a line are "no data", never 0.
+        assert_eq!(dr.rows[15].total, "no data");
+        assert_eq!(dr.rows[15].change, "-");
+        assert!(dr.no_history.is_empty());
+        // A device never seen says so.
+        let none = drill::build(&snap, &Stats::default(), &addr(99), utc());
+        assert!(none.no_history.contains("no history of its own"));
+    }
+
+    #[test]
+    fn a_zero_median_is_new_and_a_flat_zero_is_no_change() {
+        let today = NOW / DAY;
+        let mut hours = Vec::new();
+        // Day 1 back has 40 bytes; the 7 days before it moved nothing (the device is in the line
+        // list with 0, or the hour is recorded without it).
+        hours.extend(dev_span(
+            (today - 1) * 24 + 5,
+            (today - 1) * 24 + 5,
+            &[(addr(10), 40)],
+        ));
+        for back in 2..=9u64 {
+            hours.extend(dev_span(
+                (today - back) * 24 + 5,
+                (today - back) * 24 + 5,
+                &[],
+            ));
+        }
+        hours.sort_by_key(|h| h.hour);
+        let snap = crate::snapshot::build(with_hours(hours), NOW, utc());
+        let dr = drill::build(&snap, &Stats::default(), &addr(10), utc());
+        assert_eq!(dr.rows[1].change, "new");
+        assert_eq!(dr.rows[2].change, "0%");
+    }
+
+    #[test]
+    fn the_device_page_has_the_daily_table_the_websites_on_every_range_and_the_notes() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 28);
+        let now = T0;
+        t.with_core(|core| {
+            fill_24h(&mut core.stats, now);
+            core.stats
+                .set_name(ip("192.0.2.10"), Some("<b onclick=x>n</b>".to_string()));
+        });
+        for range in ["24h", "7d", "30d"] {
+            let raw = format!("range={range}&device=192.0.2.10");
+            let html = t.trends_with(now, &q(&raw)).render().unwrap();
+            assert!(
+                html.contains("Top 3 websites, last 24 hours</h4>"),
+                "{range}"
+            );
+            assert!(html.contains("a.example"), "{range}");
+            assert!(!html.contains("busiest days"), "{range}");
+            // Summary, chart, heatmap, then the 30 daily totals, in that order.
+            assert_order(
+                &html,
+                &[
+                    "<h2>Summary</h2>",
+                    "class=\"chart main\"",
+                    "<h2>By weekday and hour:",
+                    "<h2>Daily totals, last 30 days, display zone UTC</h2>",
+                ],
+            );
+            let daily = html.split("<section class=\"daily\">").nth(1).unwrap();
+            let daily = daily.split("</section>").next().unwrap();
+            assert_eq!(daily.matches("<tr><td>").count(), 30, "{range}");
+            assert!(html.contains("0 B: the hour was recorded and this device moved nothing."));
+            assert!(html.contains("&#60;b onclick=x&#62;n&#60;/b&#62;"));
+            assert!(!html.contains("<b onclick"));
+            assert_plain_svg_page(&html);
+            assert_no_event_attributes(&html);
+            assert!(!html.to_lowercase().contains("<script"));
+            // The page scrolls only inside the boxes of its tables.
+            assert_eq!(
+                html.matches("<table").count(),
+                html.matches("<div class=\"scroll\"><table").count()
+            );
+        }
+        // A device the files never mention: one line above the heatmap.
+        let none = t
+            .trends_with(now, &q("device=192.0.2.99"))
+            .render()
+            .unwrap();
+        assert_order(
+            &none,
+            &["no history of its own", "<h2>By weekday and hour:"],
+        );
+    }
+
+    #[test]
+    fn the_overview_escapes_names_in_the_table_with_a_sparkline() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 28);
+        t.with_core(|core| {
+            core.stats
+                .set_name(ip("192.0.2.10"), Some("<script>\"x\"</script>".to_string()));
+        });
+        let html = t.trends_with(T0, &q("range=7d")).render().unwrap();
+        assert!(html.contains("class=\"spark\""));
+        assert!(!html.contains("<script"));
+        assert!(html.contains("&#60;script&#62;&#34;x&#34;&#60;/script&#62;"));
+        assert_plain_svg_page(&html);
+        assert_no_event_attributes(&html);
     }
 }
