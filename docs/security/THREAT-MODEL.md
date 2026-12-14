@@ -124,6 +124,26 @@ console); a malicious dependency (supply chain); a contributor (public repo).
   data give no finding, never a wrong one.
 - Information disclosure: a finding shows totals the page already shows; no guess about applications or intent.
 
+## R070-1: Device identity phase 1 (MAC bits, registry, collectors, correlation)
+- Tampering / injection: new inputs are the dnsmasq lease file (now also its client-id field), `/proc/net/arp` and the
+  output of `ip -j neigh show` (run as an argument vector, no shell, bounded output, timeout). Parsers are strict and
+  bounded; names are cut to 63 bytes with control and bidi characters removed and stay escaped by Askama.
+- Spoofing: a host name or client-id can be forged by any LAN client. Names alone cannot reach High confidence, a
+  client-id conflict scores negative, nothing privileged follows from a score, and Verified is set only by the
+  admin. Every automatic link writes a Decision and can be reverted.
+- Denial of service: a MAC flood meets a bounded queue of 1024 that coalesces per MAC, caps of 256 devices and 1024
+  interfaces, and eviction of unreviewed, offline, unlabelled entries only (approved or labelled devices stay);
+  drops and evictions are counted on Health. Correlation looks only at candidates from an index. Budget: 5 ms per
+  tick at 60 devices, at most 1 MiB added memory (U73).
+- Tampering of the state files: the registry has a version and a compile-time bound under 1 MiB, is written
+  atomically with a `.prev` copy; a corrupt or unknown file is renamed aside and reported, and the console still
+  serves. A write error keeps the registry in memory and is retried.
+- Information disclosure: client-ids are kept only as keyed hashes under a per-install random key, never shown or
+  logged; no attempt is made to recover hardware MACs; nothing leaves the router; retention keys (90 / 30 days) and
+  reset clear the data.
+- Elevation: no change in phase 1 (no root helper change, no new route with side effects); the admin actions of a
+  later phase are POST with session and CSRF token and are reviewed then.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
