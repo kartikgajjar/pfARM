@@ -23,6 +23,8 @@ pub const MAX_FILE: u64 = 1024 * 1024;
 pub const MAX_DECISIONS: usize = 4096;
 /// The longest decisions.jsonl that is read (4096 lines of at most about 700 bytes).
 const MAX_DECISIONS_FILE: u64 = 8 * 1024 * 1024;
+/// `trim_decisions` keeps the newest lines within this many bytes (half the read limit).
+const KEEP_DECISIONS_BYTES: u64 = MAX_DECISIONS_FILE / 2;
 /// The registry is written at most this often (seconds).
 pub const SAVE_INTERVAL: u64 = 60;
 
@@ -459,11 +461,22 @@ pub fn trim_decisions(dir: &Path) -> Result<(), String> {
         Raw::Bad => return set_aside_oversize_decisions(dir, &path),
     };
     let lines = decision_lines(&bytes);
-    if lines.len() <= MAX_DECISIONS {
+    if lines.len() <= MAX_DECISIONS && bytes.len() as u64 <= KEEP_DECISIONS_BYTES {
         return Ok(());
     }
+    // H4: the newest lines that fit both the count and the byte budget, so the file stays far
+    // below the read limit and is never set aside for its size in normal use.
+    let mut kept = 0usize;
+    let mut size = 0u64;
+    for (l, _) in lines.iter().rev().take(MAX_DECISIONS) {
+        size += l.len() as u64 + 1;
+        if size > KEEP_DECISIONS_BYTES {
+            break;
+        }
+        kept += 1;
+    }
     let mut out = Vec::new();
-    for (l, _) in &lines[lines.len() - MAX_DECISIONS..] {
+    for (l, _) in &lines[lines.len() - kept..] {
         out.extend_from_slice(l);
         out.push(b'\n');
     }
@@ -885,6 +898,33 @@ mod tests {
         let lines = fs::read_to_string(t.path().join(DECISIONS)).unwrap();
         assert_eq!(lines.lines().count(), MAX_DECISIONS);
         assert!(!t.path().join(DECISIONS_TMP).exists());
+    }
+
+    #[test]
+    fn h4_decisions_are_trimmed_by_bytes_and_never_set_aside_for_size() {
+        let t = dir();
+        let mut text = String::new();
+        for id in 1..=200u64 {
+            let mut d = decision(id);
+            d.before = "x".repeat(30_000);
+            text.push_str(&serde_json::to_string(&d).unwrap());
+            text.push('\n');
+        }
+        assert!((text.len() as u64) < MAX_DECISIONS_FILE, "still readable");
+        assert!((text.len() as u64) > KEEP_DECISIONS_BYTES);
+        fs::write(t.path().join(DECISIONS), &text).unwrap();
+        trim_decisions(t.path()).unwrap();
+        assert!(!t.path().join(DECISIONS_BAD).exists());
+        let size = fs::metadata(t.path().join(DECISIONS)).unwrap().len();
+        assert!(size <= KEEP_DECISIONS_BYTES, "{size}");
+        let all = load_decisions(t.path());
+        assert!(!all.is_empty() && all.len() < 200);
+        assert_eq!(all.last().unwrap().id, 200, "the newest line is kept");
+        let ids: Vec<u64> = all.iter().map(|d| d.id).collect();
+        assert!(ids.windows(2).all(|w| w[1] == w[0] + 1), "newest, in a row");
+        // A second trim has nothing to do.
+        trim_decisions(t.path()).unwrap();
+        assert_eq!(load_decisions(t.path()).len(), all.len());
     }
 
     #[test]

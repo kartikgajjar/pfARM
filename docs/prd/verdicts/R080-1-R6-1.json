@@ -1,0 +1,87 @@
+{
+  "item": "R080-1",
+  "row": "R6",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "380be553659be3f1ee5f6b947535558f35f4d48e43b4bdfc872d1ad4cde3eee4",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/identity.rs": "69641dcea83161d39b2a38021a7cc396bf055159",
+    "crates/pfarm/src/identity/actions.rs": "43842bfd9e710f288a16832a78fd49d57b540e99",
+    "crates/pfarm/src/identity/store.rs": "31450f7b1eabcdb4fd42fd4a93227fbb94e0d1ad"
+  },
+  "head": "62565b54e974e72fb5534994f485e62156c318b1",
+  "checked": [
+    {
+      "bar": "A second revert of the same decision is refused with an error and writes no second revert Decision; the check and the mark happen under the registry lock (H1, test).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity.rs:328 takes the registry lock before load_decisions. identity.rs:333-335 refuses when reverted_by is set. mark_reverted (identity.rs:344-345, 352, 358-363) runs while the lock is still held. Tests: h1_a_second_revert_of_the_same_decision_is_refused_and_writes_nothing, h1_two_reverts_at_once_let_exactly_one_through, h1_a_mark_that_finds_no_line_is_an_error_for_the_caller."
+    },
+    {
+      "bar": "A Label, Approval or Archived revert is refused when the current value differs from the recorded after value: rename A, rename B, revert the first: error, the label stays B (H2, test).",
+      "result": "met",
+      "evidence": "The before/after checks are in do_op and undo_op in crates/pfarm/src/identity/actions.rs. Tests: h2_a_label_revert_is_refused_when_the_label_changed_since, h2_an_approval_or_archive_revert_is_refused_when_the_value_changed_since, h2_the_revert_of_a_revert_is_refused_when_the_value_changed_since."
+    },
+    {
+      "bar": "A mark_failed error is logged with the decision id only and counted in write_errors; a decision marked failed, or one whose change never reached the registry, cannot be reverted (H3, test).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity.rs:395-411: on a save failure the id goes into failed_ids (capped at 256), write_errors is counted, and a failed mark is counted again and logged with the id only. identity.rs:336-338 refuses a revert when original.failed is set or the id is in failed_ids. Test: h3_a_failed_mark_is_counted_and_the_decision_cannot_be_reverted."
+    },
+    {
+      "bar": "A replayed merge or restored suggestion checks the current registry: do_move refuses a target archived since, put_back skips entries that are missing or already present (H5, H7, test).",
+      "result": "met",
+      "evidence": "actions.rs: do_move refuses an archived target. put_back skips entries that are already present and counts the ones the cap refuses. still_there and restore_open_matches drop entries whose device or interface is gone. Tests: h5_a_replayed_merge_into_a_device_archived_since_is_refused, h5_put_back_skips_what_is_present_and_counts_what_the_cap_refuses, h5_a_suggestion_for_a_device_that_is_gone_is_not_restored."
+    },
+    {
+      "bar": "trim_decisions trims by bytes as well as by count, so decisions.jsonl is never set aside for size by normal use; one undo record is capped at 16 KiB and an action whose undo would exceed it is refused without a change (H4, test).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity/store.rs:456ff: trim_decisions keeps the newest lines within both the count limit and KEEP_DECISIONS_BYTES (4 MiB, half of MAX_DECISIONS_FILE). actions.rs: MAX_UNDO_BYTES is 16 KiB and apply_capped/check_undo_size runs before do_op. Tests: h4_decisions_are_trimmed_by_bytes_and_never_set_aside_for_size (store.rs:870-884), h4_an_action_whose_undo_record_is_over_the_cap_is_refused_without_a_change."
+    },
+    {
+      "bar": "revert_merge_approximately moves back only interfaces whose first_seen is at or before the merge time and never leaves the target device with no interface (H6, test).",
+      "result": "met",
+      "evidence": "actions.rs revert_merge_approximately: it filters interfaces to first_seen <= decision.at and refuses when the target would be left empty. Tests: h6_the_approximate_revert_leaves_the_targets_own_interfaces_alone, h6_the_approximate_revert_never_empties_the_target."
+    },
+    {
+      "bar": "An undo that cannot put back every item (ring full) says so in the revert error or the revert Decision and in the log line, never silently (H7, test).",
+      "result": "met",
+      "evidence": "actions.rs:1036-1039: the revert Decision's `after` gets the suffix \", N items not put back\". actions.rs:1127-1147: not_put_back and log_line print the count. identity.rs:421 logs the log_line on every commit. Tests: h7_a_revert_that_cannot_put_every_item_back_says_so, h7_no_label_is_in_the_not_put_back_log_line."
+    },
+    {
+      "bar": "python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof exit 0 (468 passed, 0 failed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "not_put_back (actions.rs:1127-1133) parses the ', N items not put back' suffix from any decision's `after`. For a rename the `after` is the admin-typed label, so a label ending in ', 99 items not put back' would make log_line print a false count. No label text leaks into the log, but the log can mislead. Parse the suffix only when action == \"revert\"."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "The test name h6_the_approximate_revert_leaves_the_targets_own_interfaces_alone overstates what it checks. Interfaces first seen after the merge stay with the target, but interfaces first seen at or before the merge are still moved back. Rename the test to match its assertion."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "failed_ids (identity.rs:395) is kept in memory only, capped at 256 entries. After a restart, a decision whose save failed and whose mark_failed also failed is guarded only by the H2 value checks. This is acceptable, but worth recording in the design record."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "The 16 KiB MAX_UNDO_BYTES cap can refuse a legitimate merge of a device with many interfaces or suggestions. The refusal is safe, but the admin gets an error with no workaround. How often this happens in practice is unknown."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/store.rs",
+      "text": "trim_decisions runs only from save() (store.rs:269), not from append_decision. Engine decisions appended between saves could in principle grow the file. With the collector rate cap this is unlikely to reach MAX_DECISIONS_FILE. The doc comment at store.rs:240-241 still says the file is cut to its newest 4096 lines and should mention the byte budget."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R6-1",
+  "time": "2026-12-14T14:19:38-08:00"
+}

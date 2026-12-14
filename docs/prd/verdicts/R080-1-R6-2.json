@@ -1,0 +1,92 @@
+{
+  "item": "R080-1",
+  "row": "R6",
+  "run": "2",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "08585eea2dbacca72ff4d4c900b662df34e2f3f0c2b56461a6b0340d99ba19ac",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/identity.rs": "0ad6b1007f4bb54ed0199c56ce3f85afeae2a8e8",
+    "crates/pfarm/src/identity/actions.rs": "43842bfd9e710f288a16832a78fd49d57b540e99",
+    "crates/pfarm/src/identity/store.rs": "624d2f46325aeb6747449e6a633e8ecf686e02aa"
+  },
+  "head": "2a02ebecfd3160ab81ddd28307bf8b063c6a028d",
+  "checked": [
+    {
+      "bar": "H1: a second revert of the same decision is refused and writes no second revert Decision; the check and the mark happen under the registry lock",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity.rs:387 takes the registry lock before load_decisions and holds it through the reverted_by check (392-393), the commit (403) and mark_reverted (404/411). mark_reverted (417-421) turns Ok(false) or an error into Err. Lock order is registry, then failed_ids/id_floor/stats, each taken briefly. No path takes stats or id_floor and then registry: tick_with 292-304 releases each lock before with_registry at 305, and snapshot 486 clones and releases stats first. Tests h1_a_second_revert_of_the_same_decision_is_refused_and_writes_nothing, h1_two_reverts_at_once_let_exactly_one_through and h1_a_mark_that_finds_no_line_is_an_error_for_the_caller pass in cargo test and linux_proof (482 passed)."
+    },
+    {
+      "bar": "H2: a Label/Approval/Archived revert is refused when the current value differs from the recorded after value (rename A, rename B, revert first: error, label stays B)",
+      "result": "met",
+      "evidence": "undo_op checks the after value and returns changed() at crates/pfarm/src/identity/actions.rs:630; do_op checks the before value at 584. Tests h2_a_label_revert_is_refused_when_the_label_changed_since, h2_an_approval_or_archive_revert_is_refused_when_the_value_changed_since and h2_the_revert_of_a_revert_is_refused_when_the_value_changed_since pass."
+    },
+    {
+      "bar": "H3: a mark_failed error is logged with the decision id only and counted in write_errors; a failed or never-applied decision cannot be reverted",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity.rs:453-470: the id is pushed to failed_ids (capped at MAX_FAILED_IDS) and write_errors goes up. A mark_failed error adds 1 more and logs 'pfarm: identity decision {id} could not be marked failed'. revert refuses when original.failed is set or the id is in failed_ids (395-396). Test h3_a_failed_mark_is_counted_and_the_decision_cannot_be_reverted passes. Note: failed_ids is kept in memory only."
+    },
+    {
+      "bar": "H5/H7: a replayed merge or restored suggestion checks the current registry; do_move refuses a target archived since; put_back skips entries that are missing or already present",
+      "result": "not met",
+      "evidence": "The do_move archived-target refusal (actions.rs:246) and the missing-entry filter still_there (actions.rs:203-218) are in place. But put_back (actions.rs:186-199) judges 'already present' with v.contains(x), full-struct equality. The brief requires the same key. The registry keeps one Suggestion per interface: set_suggestion does retain(interface != s.interface) then push (registry.rs:769-770), and clears suggestions and possible matches by interface (registry.rs:793-794). A restored Suggestion for interface X with an older score or `at` is inserted next to a newer one for X, for example one made by a re-check (correlate_now) after the merge. That gives two open suggestions for one interface. Test h5_put_back_skips_what_is_present_and_counts_what_the_cap_refuses only covers identical values, so it does not catch this."
+    },
+    {
+      "bar": "H4: trim_decisions trims by bytes as well as count; one undo record capped at 16 KiB (named constant); an over-cap action is refused without a change",
+      "result": "met",
+      "evidence": "store.rs adds KEEP_DECISIONS_BYTES = MAX_DECISIONS_FILE/2, and trim_decisions keeps the newest lines within both limits. actions.rs adds MAX_UNDO_BYTES = 16*1024, and apply_capped/check_undo_size refuse an action before any change. Tests h4_decisions_are_trimmed_by_bytes_and_never_set_aside_for_size and h4_an_action_whose_undo_record_is_over_the_cap_is_refused_without_a_change pass."
+    },
+    {
+      "bar": "H6: revert_merge_approximately moves back only interfaces with first_seen at or before the merge time and never leaves the target with no interface",
+      "result": "met",
+      "evidence": "revert_merge_approximately now also filters first_seen <= decision.at. It refuses with 'that revert would leave the device without an interface; nothing was changed' when macs.len() >= on_target. Tests h6_the_approximate_revert_leaves_the_targets_own_interfaces_alone and h6_the_approximate_revert_never_empties_the_target pass."
+    },
+    {
+      "bar": "H7: an undo that cannot put back every item (ring full) says so in the revert error or Decision and in the log line",
+      "result": "met",
+      "evidence": "undo_move, undo_reject and undo_split return the dropped count. revert appends ', N items not put back' (NOT_PUT_BACK) to `after`. log_line adds the count, and commit prints log_line for every committed admin decision (identity.rs:480). Tests h7_a_revert_that_cannot_put_every_item_back_says_so and h7_no_label_is_in_the_not_put_back_log_line pass."
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "Proof given: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0. linux_proof exit 0 with 482 passed, 0 failed."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "put_back (line 186) treats an entry as already present only when it is equal in every field (v.contains(x)). The brief's interface line requires the same key. The registry allows one open Suggestion per interface (registry.rs:769-770) and clears suggestions and possible matches by interface (registry.rs:793-794). Restoring a Suggestion or PossibleMatch whose score, second_interface or `at` differs from the one now present adds a second entry for the same interface. Fix: compare by key, interface for Suggestion (and the matching key for PossibleMatch), not by PartialEq. Add a test where the registry holds a newer suggestion for the same interface."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "not_put_back (line 1127) reads the ', N items not put back' suffix from the `after` of any decision. A rename whose cleaned label ends with that text would make log_line print a false count. No label text is logged, but the count would be wrong. Read the suffix only when the action is revert."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "failed_ids is kept in memory only. After a restart, a decision whose save failed and whose failed mark also failed is guarded only by the H2 value checks and the move checks."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "check_undo_size names MAX_UNDO_BYTES in its error text instead of the cap argument it was given. Harmless today, misleading if another cap is passed."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "The name h6_the_approximate_revert_leaves_the_targets_own_interfaces_alone claims more than the test asserts; its own comment says doc(3) is a candidate to move back."
+    },
+    {
+      "severity": "note",
+      "text": "Scope: only identity.rs, identity/actions.rs, identity/store.rs and the earlier verdict record changed. No shell or nft calls. Log lines carry ids and counts only. The tests use documentation and locally-administered MACs; I saw no home-network values. Nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R6-2",
+  "time": "2026-12-14T14:25:59-08:00",
+  "cause": "bar-gap"
+}
