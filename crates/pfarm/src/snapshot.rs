@@ -20,7 +20,8 @@
 //!   `MAX_SERIES_DEVICES` over those days), with the present hours of each day.
 //!
 //! Not built here: the heatmap of one device. Choosing its devices needs the device totals
-//! first, so it would be a second pass over the hours; it is left to the row that draws it.
+//! first, so it would be a second pass over the hours; `trends/heat.rs` makes those cells on the
+//! request, from the cached hours of the same window.
 //!
 //! Sums saturate. Worst case beyond the `Daily` held: `WORST_CASE_BYTES`, under 1 MiB.
 //!

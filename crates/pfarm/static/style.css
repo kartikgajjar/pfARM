@@ -79,5 +79,22 @@ ol.devtop .bar { display: block; height: 100%; background: #1d4ed8; }
 .w-100 { width: 100%; }
 /* Only this box scrolls sideways; the page itself never does. */
 div.scroll { overflow-x: auto; max-width: 100%; }
+/* The weekday x hour table: 24 cells of 1.25rem fit in 772 px (820 px page); below that only the
+   .scroll box scrolls. The value is in the hidden span and the title, the shade is not alone. */
+table.heat { border-collapse: separate; border-spacing: 1px; font-size: 0.7rem; }
+table.heat caption { text-align: left; padding-bottom: 0.25rem; color: #555; font-size: 0.85rem; }
+table.heat th { font-weight: normal; padding: 0 0.25rem; text-align: left; white-space: nowrap; }
+table.heat thead th { text-align: center; padding: 0; width: 1.25rem; }
+table.heat td { position: relative; width: 1.25rem; height: 1.25rem; padding: 0; border: 1px solid #6b7280; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.heat-0 { background: #dbeafe; }
+.heat-1 { background: #93c5fd; }
+.heat-2 { background: #60a5fa; }
+.heat-3 { background: #2563eb; }
+.heat-4 { background: #1e40af; }
+.heat-5 { background: #172554; }
+.heat-none { background: repeating-linear-gradient(45deg, #fff, #fff 3px, #9ca3af 3px, #9ca3af 4px); }
+ul.legend { list-style: none; padding: 0; margin: 0.5rem 0; display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.85rem; }
+ul.legend .swatch { display: inline-block; width: 1rem; height: 1rem; vertical-align: middle; border: 1px solid #6b7280; }
 table.devices { border-collapse: collapse; }
 table.devices th, table.devices td { padding: 0.25rem 0.75rem; text-align: left; white-space: nowrap; border-bottom: 1px solid #d1d5db; }

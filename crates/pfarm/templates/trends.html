@@ -37,6 +37,16 @@
 {% endif %}{% if !c.top.heading.is_empty() %}{% call top(c.top) %}{% endcall %}{% endif %}
 </section>
 {% endif %}
+{% if let Some(h) = heat %}<section class="heatmap">
+<h2>{{ h.heading }}</h2>
+<div class="scroll"><table class="heat"><caption>{{ h.caption }}</caption>
+<thead><tr><td></td>{% for hr in h.hours %}<th scope="col">{{ hr }}</th>{% endfor %}</tr></thead>
+<tbody>{% for r in h.rows %}<tr><th scope="row">{{ r.day }}</th>{% for c in r.cells %}<td class="{{ c.class }}" title="{{ c.title }}"><span class="sr">{{ c.text }}</span></td>{% endfor %}</tr>
+{% endfor %}</tbody></table></div>
+<ul class="legend">{% for l in h.legend %}<li><span class="swatch {{ l.class }}"></span> {{ l.text }}</li>{% endfor %}<li><span class="swatch heat-none"></span> no data</li></ul>
+</section>
+{% else if one_device && folded %}<p class="note">This device has no history of its own for the weekday table: the console counts devices beyond the first 64 together as "other".</p>
+{% endif %}
 {% if one_device %}
 <p><a href="/trends">All trends</a> | <a href="/traffic">Traffic</a></p>
 {% else %}{% if let Some(d) = devices %}<section class="devices">
