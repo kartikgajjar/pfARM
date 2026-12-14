@@ -1514,7 +1514,26 @@
             "parse_leases keeps the dnsmasq client-id field (absent shown as \"*\" gives None); it is never shown, only a keyed hash (per-install random key) is kept; tests with missing, \"*\", over-long and non-hex client-ids; existing lease tests still pass.",
             "Multicast, broadcast and invalid MACs never become interfaces (test); the page wording for a local unicast MAC is \"Private MAC\", never \"suspicious\"; python tools/dev.py check passes."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R070-1-R1.md",
+          "timing": {
+            "wall_s": 379,
+            "first": "2026-12-14T00:12:06-08:00",
+            "last": "2026-12-14T00:18:25-08:00",
+            "steps": {
+              "status.ready": 0.6,
+              "start.worktree_add": 0.4,
+              "dispatch.start": 1.0,
+              "verify.proof": 111.7,
+              "verify.verifier_call": 31.1,
+              "dispatch.verify": 143.9
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done"
+            ]
+          }
         },
         {
           "id": "R2",
