@@ -1317,6 +1317,40 @@ pub struct TrafficPage {
     pub csrf: crate::web::Csrf,
 }
 
+impl TrafficPage {
+    /// Shows the label of a labelled device in place of its name wherever the page names a device
+    /// next to its address. Display only: the data stays keyed by address, and the template
+    /// escapes the label.
+    pub fn apply_labels(&mut self, labels: &crate::identity::IpLabels) {
+        if labels.is_empty() {
+            return;
+        }
+        let label_of = |ip: &str| ip.parse::<IpAddr>().ok().and_then(|ip| labels.get(&ip));
+        for o in &mut self.outside {
+            if let Some(l) = label_of(&o.ip) {
+                o.name.clone_from(l);
+            }
+        }
+        if let Some(d) = &mut self.device {
+            if let Some(l) = label_of(&d.ip) {
+                d.name.clone_from(l);
+            }
+        }
+        for w in &mut self.windows {
+            for r in w.devices.iter_mut().filter(|r| !r.link.is_empty()) {
+                if let Some(l) = label_of(&r.detail) {
+                    r.label.clone_from(l);
+                }
+            }
+            for s in &mut w.sites {
+                if let Some(l) = label_of(&s.ip) {
+                    s.name.clone_from(l);
+                }
+            }
+        }
+    }
+}
+
 fn device_link(ip: &IpAddr) -> String {
     format!("/traffic?device={ip}")
 }

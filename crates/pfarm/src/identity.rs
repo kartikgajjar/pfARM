@@ -89,6 +89,35 @@ pub struct IdentitySnapshot {
     pub joined_automatically: usize,
 }
 
+/// Device labels by address, for display next to an address (labelled devices only).
+pub type IpLabels = std::collections::HashMap<std::net::IpAddr, String>;
+
+/// See `IdentityState::ip_labels`.
+pub fn ip_labels_of(r: &Registry) -> IpLabels {
+    let labelled: std::collections::HashMap<&DeviceId, &String> = r
+        .devices
+        .iter()
+        .filter_map(|d| Some((&d.id, d.label.as_ref()?)))
+        .collect();
+    let mut best: std::collections::HashMap<std::net::IpAddr, (u64, &String)> =
+        std::collections::HashMap::new();
+    for i in &r.interfaces {
+        let Some(label) = labelled.get(&i.device) else {
+            continue;
+        };
+        let Some(span) = i.ip_history.iter().max_by_key(|s| (s.to, s.from)) else {
+            continue;
+        };
+        let newer = best.get(&span.ip).is_none_or(|(to, _)| span.to > *to);
+        if newer {
+            best.insert(span.ip, (span.to, label));
+        }
+    }
+    best.into_iter()
+        .map(|(ip, (_, l))| (ip, l.clone()))
+        .collect()
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -404,6 +433,14 @@ impl IdentityState {
         })
     }
 
+    /// The address-to-label map the Traffic and Trends pages read: the newest address of each
+    /// interface of a labelled device. Read-only; apart from `snapshot`, which stays free of
+    /// addresses and names (it feeds Health). When two devices claim one address the one seen
+    /// last wins.
+    pub fn ip_labels(&self) -> IpLabels {
+        self.with_registry(|r| ip_labels_of(r))
+    }
+
     /// Reset data: deletes the identity files (not the key) and empties the registry in memory.
     pub fn reset(&self) -> Cleared {
         let mut reg = lock(&self.0.registry);
@@ -439,6 +476,45 @@ mod tests {
 
     fn no_neigh() -> Result<String, String> {
         Err("none".to_string())
+    }
+
+    #[test]
+    fn ip_labels_map_the_newest_address_of_each_interface_of_labelled_devices_only() {
+        use registry::IpSource::Lease;
+        let state =
+            IdentityState::new(PathBuf::from("unused"), Registry::new(), LoadOutcome::Fresh);
+        let ip = |s: &str| -> std::net::IpAddr { s.parse().unwrap() };
+        let (a, b) = state.with_registry(|r| {
+            let a = r
+                .observe(doc(1), Some((ip("192.0.2.1"), Lease)), 1000)
+                .unwrap();
+            // The interface moved: the newest address counts, the old one is not labelled.
+            r.observe(doc(1), Some((ip("192.0.2.2"), Lease)), 2000);
+            r.attach(&a, doc(2), registry::Link::Admin, 1500);
+            r.observe(doc(2), Some((ip("2001:db8::2"), Lease)), 1600);
+            let b = r
+                .observe(doc(3), Some((ip("192.0.2.3"), Lease)), 1000)
+                .unwrap();
+            assert!(r.set_label(&a, Some("Device A")));
+            (a, b)
+        });
+        let labels = state.ip_labels();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert_eq!(labels[&ip("192.0.2.2")], "Device A");
+        assert_eq!(labels[&ip("2001:db8::2")], "Device A");
+        assert!(!labels.contains_key(&ip("192.0.2.1")));
+        assert!(!labels.contains_key(&ip("192.0.2.3")), "no label");
+        // Health's snapshot carries no address and no name.
+        let shown = format!("{:?}", state.snapshot());
+        for text in ["Device A", "192.0.2", "2001:db8"] {
+            assert!(!shown.contains(text), "{text}");
+        }
+        // Clearing the label drops the entries.
+        state.with_registry(|r| r.set_label(&a, None));
+        state.with_registry(|r| r.set_label(&b, Some("Device B")));
+        let labels = state.ip_labels();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[&ip("192.0.2.3")], "Device B");
     }
 
     #[test]
