@@ -331,12 +331,12 @@ pub(crate) fn read_small(path: &Path) -> std::io::Result<String> {
 }
 
 #[cfg(unix)]
-fn read_arp() -> std::io::Result<String> {
+pub(crate) fn read_arp() -> std::io::Result<String> {
     read_small(Path::new("/proc/net/arp"))
 }
 
 #[cfg(not(unix))]
-fn read_arp() -> std::io::Result<String> {
+pub(crate) fn read_arp() -> std::io::Result<String> {
     Err(std::io::Error::other("unavailable"))
 }
 

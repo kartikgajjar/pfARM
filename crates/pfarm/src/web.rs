@@ -290,6 +290,8 @@ struct Inner {
     sysroot: std::path::PathBuf,
     rules: crate::rules::RulesSource,
     traffic: crate::traffic::Traffic,
+    /// The identity registry; None in tests that do not need it.
+    identity: Option<crate::identity::IdentityState>,
 }
 
 impl Inner {
@@ -307,6 +309,7 @@ impl Inner {
             sysroot,
             rules: crate::rules::RulesSource::default(),
             traffic: crate::traffic::Traffic::new(Default::default()),
+            identity: None,
         }
     }
 }
@@ -349,6 +352,21 @@ impl AppState {
                 Ok(self)
             }
             None => Err("internal: Traffic state set after the app state was shared".to_string()),
+        }
+    }
+
+    /// Sets the identity registry (shared with later collectors). Fails, instead of doing
+    /// nothing, when the state is already shared (cloned).
+    pub fn with_identity(
+        mut self,
+        identity: crate::identity::IdentityState,
+    ) -> Result<AppState, String> {
+        match Arc::get_mut(&mut self.0) {
+            Some(inner) => {
+                inner.identity = Some(identity);
+                Ok(self)
+            }
+            None => Err("internal: identity set after the app state was shared".to_string()),
         }
     }
 
@@ -1058,7 +1076,9 @@ async fn settings_reset(
         return Redirect::to("/login").into_response();
     }
     let traffic = s.0.traffic.clone();
-    let Ok(deleted) = tokio::task::spawn_blocking(move || traffic.reset()).await else {
+    let identity = s.0.identity.clone();
+    let reset = tokio::task::spawn_blocking(move || (traffic.reset(), identity.map(|i| i.reset())));
+    let Ok((deleted, cleared)) = reset.await else {
         eprintln!("{LOG_RESET_FAILED}");
         return settings_reply(
             &s,
@@ -1069,6 +1089,18 @@ async fn settings_reset(
     };
     let (log, done) = reset_lines(deleted);
     eprintln!("{log}");
+    if let Some(c) = cleared {
+        eprintln!(
+            "pfarm: identity data reset; {} files deleted, {} could not be deleted{}",
+            c.files,
+            c.failed,
+            if c.dir_refused {
+                "; the identity directory is not a directory (a symbolic link?)"
+            } else {
+                ""
+            }
+        );
+    }
     settings_reply(
         &s,
         &id,
@@ -2011,6 +2043,7 @@ mod tests {
         root: tempfile::TempDir,
         app: Router,
         traffic: crate::traffic::Traffic,
+        identity: crate::identity::IdentityState,
     }
 
     impl ResetFixture {
@@ -2020,6 +2053,14 @@ mod tests {
     }
 
     const DAY_FILES: [&str; 3] = ["2026-12-09.jsonl", "2026-12-10.jsonl", "2026-12-11.jsonl"];
+
+    /// The identity files a reset deletes (identity.key stays).
+    const IDENTITY_FILES: [&str; 4] = [
+        "state/identity/registry.json",
+        "state/identity/registry.json.prev",
+        "state/identity/registry.json.bad",
+        "state/identity/decisions.jsonl",
+    ];
 
     fn reset_fixture() -> ResetFixture {
         let root = tempfile::tempdir().unwrap();
@@ -2076,15 +2117,37 @@ mod tests {
             apps_file: p("etc/apps.toml"),
             display_utc_offset: Default::default(),
         });
+        // Identity files: a saved registry with one device, a previous and an aside copy, a
+        // decision line and the key.
+        let idir = p("state/identity");
+        let mut reg = crate::identity::registry::Registry::new();
+        reg.observe(
+            crate::identity::mac::Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+            None,
+            1000,
+        );
+        crate::identity::store::save(&idir, &reg).unwrap();
+        crate::identity::store::load_or_create_key(&idir).unwrap();
+        for name in ["registry.json.prev", "registry.json.bad", "decisions.jsonl"] {
+            std::fs::write(idir.join(name), "{}\n").unwrap();
+        }
+        let identity = crate::identity::IdentityState::new(
+            idir,
+            reg,
+            crate::identity::store::LoadOutcome::Loaded,
+        );
         let state = AppState::new(secret_hash())
             .with_traffic(traffic.clone())
             .unwrap()
             .with_hash_file(hash_file)
+            .unwrap()
+            .with_identity(identity.clone())
             .unwrap();
         ResetFixture {
             root,
             app: router(state),
             traffic,
+            identity,
         }
     }
 
@@ -2144,7 +2207,9 @@ mod tests {
                     out.insert(rel.clone() + "/", String::new());
                     walk(root, &path, out);
                 } else {
-                    out.insert(rel, std::fs::read_to_string(&path).unwrap());
+                    // Lossy: identity.key is binary.
+                    let bytes = std::fs::read(&path).unwrap();
+                    out.insert(rel, String::from_utf8_lossy(&bytes).into_owned());
                 }
             }
         }
@@ -2291,7 +2356,13 @@ mod tests {
         for name in DAY_FILES {
             assert!(expected.remove(&format!("state/history/{name}")).is_some());
         }
+        // The identity files go too; identity.key stays.
+        for name in IDENTITY_FILES {
+            assert!(expected.remove(name).is_some(), "{name}");
+        }
+        assert!(expected.contains_key("state/identity/identity.key"));
         assert_eq!(tree(f.root.path()), expected);
+        assert_eq!(f.identity.with_registry(|r| r.devices.len()), 0);
         #[cfg(unix)]
         {
             for name in ["2026-12-06.jsonl", "2026-12-07.jsonl", "2026-12-08.jsonl"] {
@@ -2360,7 +2431,12 @@ mod tests {
             text.contains("The history directory is not a directory"),
             "{text}"
         );
-        assert_eq!(tree(f.root.path()), before);
+        // Only the identity files are gone (their directory is a plain one).
+        let mut expected = before;
+        for name in IDENTITY_FILES {
+            assert!(expected.remove(name).is_some(), "{name}");
+        }
+        assert_eq!(tree(f.root.path()), expected);
     }
 
     #[test]
