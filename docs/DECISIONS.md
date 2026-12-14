@@ -64,6 +64,9 @@ win over older ones; a changed decision gets a new id that names the one it repl
 | U58 | 2026-12-14 | No restrictions configuration: pfARM stays read-only for now (changes U54). No issue is opened for it. | "on second thought, we remain read only" |
 | U59 | 2026-12-14 | R020-1 (#4) is delivered: since v0.4.0 every release carries the aarch64 musl archive with pfarm and pfarm-helper, SHA256SUMS and an attestation, built by release.yml (U36). No rows. The factory refuses to mark an item shipped outside ship.py, so the backlog keeps it at decided; this row is the record. The user closes #4. | "Record delivered" |
 | U60 | 2026-12-14 | Issue #11 (Trends as a light network analytics page, zero JavaScript, U57) is accepted with all three phases planned now: R060-1 presentation, R060-2 cached history, R060-3 simple insights. Each phase ships only when its cost on the router is measured on a test setup. | "Accept, all phases" |
+| U61 | 2026-12-14 | R060-1 ranges are 24 h, 7 d and 30 d; history stays 30 days (KEEP_DAYS unchanged), no 90-day range. | "Keep 30 days" |
+| U62 | 2026-12-14 | R060-1 display time zone is a fixed UTC offset in the config (display_utc_offset, default UTC), no daylight-saving rules; history stays UTC and daily totals in the display zone are recomputed from the hourly data. | "Fixed offset" |
+| U63 | 2026-12-14 | The nine lead proposals of docs/design/R060-1.md (offset syntax, hourly cache, parameters, summary, chart, devices, device page, freshness, width) and its three rows are accepted. | "Agree to all" |
 
 Derived: tier T3 (public exposure, auth writes, always on). Max parallel agents: 3.
 Budgets: AGENTS.md 24,000 bytes; 10 minutes per check; 7 days stale; no suite cap.

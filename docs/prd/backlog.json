@@ -1231,9 +1231,57 @@
     {
       "id": "R060-1",
       "title": "Trends phase 1, presentation: summary, stacked SVG charts, range and direction, one device section, last updated (#11)",
-      "status": "decided",
+      "status": "in work",
       "created": "2026-12-13",
-      "rows": []
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Display offset config, hourly cache, page parameters and the summary, version 0.7.0",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "display_utc_offset in the config accepts exactly +HH:MM or -HH:MM from -12:00 to +14:00 with minutes 00, 15, 30 or 45 and defaults to UTC; tests show \"+05:30\", \"-08:00\", \"+14:00\", \"-12:00\" and \"+00:00\" accepted and \"5:30\", \"+5:30\", \"+05:07\", \"+14:15\", \"-12:30\", \"+05:30x\" and \"\" refused with an error naming display_utc_offset; packaging/pfarm.toml shows the key as a commented default and packaged_default_config_parses still passes.",
+            "daily.rs keeps hourly sums (WAN, devices, other) keyed by each line's hour field parsed strictly as YYYY-MM-DDTHH:00Z; tests show a line without hour, with a malformed hour, or with an hour outside its file's UTC day is skipped and counted in skipped_lines, and two lines of the same hour are added with saturation.",
+            "Every existing input limit of daily.rs still holds (MAX_FILE_BYTES, MAX_LINES, MAX_LINE_DEVICES, MAX_DEVICES per hour, MAX_NAME, no symlink, no directory listing), within_bounds covers the hourly data after the hostile-input tests, and a doc comment gives the cache's worst-case memory.",
+            "A test calls the Trends page twice within one hour and shows the history directory is read once (Cache reads stays 1): a page request does not open a history file when the cache is current.",
+            "Query::parse gives the defaults (24h, total, no device, sort total, page 1) for no query, unknown keys, unknown values, out-of-range pages (0, 5, -1, 99999999999), a non-IP device and a query over 512 bytes; it parses each valid value of range, dir, sort, page and an IPv4 and IPv6 device; no raw query text appears in the rendered page (test with markup in every parameter).",
+            "The summary for 24h, 7d and 30d (WAN and one device) gives total, download, upload, peak and, for 7d and 30d, average per day, with days cut at the display offset; tests with hand-written hourly files show daily totals at +05:30 and -08:00 differ from UTC exactly as the hours move, and totals agree with the sum of the hourly lines.",
+            "The change from the previous period is shown for 24h and 7d only when every hour of the earlier period is present, as \"new\" when the earlier total is zero (no division by zero), and never for 30d (\"no earlier period to compare\"); tests cover a missing earlier hour, a zero earlier total and a counter reset written as a smaller next hour.",
+            "Missing hours are not zero: the summary says how many hours of the range have no history line, and a test with gaps shows them counted as missing, not as 0 B.",
+            "/trends shows the summary at the top with the zone it uses (UTC or UTC+HH:MM), the existing charts and device sections still render, the page has no <script> and no style= attribute, and the CSP is unchanged.",
+            "Version 0.7.0 in Cargo.toml and the three workspace entries of Cargo.lock; no dependency added or moved; python tools/dev.py check passes."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R060-1-R1.md"
+        },
+        {
+          "id": "R2",
+          "title": "One chart per range and direction: stacked bars, one legend, readable dates, peak marked, missing and partial periods drawn apart, labels in the viewBox",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "One SVG chart on /trends per range and direction: 24h as 24 hourly bars, 7d and 30d as daily bars in the display zone; download and upload stacked for dir=total, one of them for down or up; one legend inside the svg that does not depend on colour.",
+            "Dates read as \"Mon 14 Dec\" and hours as HH:MM in the display zone; the peak bar is marked in text; every label lies inside the viewBox (test).",
+            "An hour or day with no history line is drawn as an outlined no-data bar and named in the legend, never as a zero bar; the current hour or day is marked \"so far\" (tests).",
+            "Range and direction are chosen by links and one GET form, no JavaScript, no style= attribute; the CSP is unchanged.",
+            "No horizontal page overflow at 390, 820 and 1280 px wide (the human look checks it)."
+          ],
+          "human_look": true
+        },
+        {
+          "id": "R3",
+          "title": "Device section (ranked list with CSS bars, sorted paged table), device page, last updated and refresh",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "One device section replaces the per-device charts: a ranked top 5 with CSS bars (name, IP, total, share of the range total) and an \"other\" line; shares add up to the range total (test).",
+            "Under it a server-sorted table of all devices (sort total, down, up, name with a fixed tie-break), 20 per page with page links; the table scrolls in its own box.",
+            "/trends?device=<ip> shows the summary and chart for that device and its top websites over 24 hours; device names are escaped (test with markup in a name).",
+            "The page shows \"Last updated <time>\" (the cache read time in the display zone) and a Refresh link to the same URL; no automatic refresh, no <script>, no style= attribute."
+          ],
+          "human_look": true
+        }
+      ]
     },
     {
       "id": "R060-2",
