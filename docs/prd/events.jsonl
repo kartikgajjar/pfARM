@@ -230,3 +230,7 @@
 {"time": "2026-12-14T00:44:10-08:00", "item": "R070-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "1"}
 {"time": "2026-12-14T00:44:17-08:00", "item": "R070-1", "kind": "integrate-start", "pid": 29872, "note": "working level A0"}
 {"time": "2026-12-14T00:44:20-08:00", "item": "R070-1", "kind": "merged", "row": "R2"}
+{"time": "2026-12-14T00:47:51-08:00", "item": "R070-1", "kind": "packet-start", "row": "R3", "note": "open"}
+{"time": "2026-12-14T01:00:15-08:00", "item": "R070-1", "kind": "verdict", "row": "R3", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-14T01:00:28-08:00", "item": "R070-1", "kind": "integrate-start", "pid": 33964, "note": "working level A0"}
+{"time": "2026-12-14T01:00:31-08:00", "item": "R070-1", "kind": "merged", "row": "R3"}
