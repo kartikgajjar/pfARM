@@ -1252,7 +1252,26 @@
             "Version 0.7.0 in Cargo.toml and the three workspace entries of Cargo.lock; no dependency added or moved; python tools/dev.py check passes."
           ],
           "human_look": false,
-          "brief": "docs/briefs/R060-1-R1.md"
+          "brief": "docs/briefs/R060-1-R1.md",
+          "timing": {
+            "wall_s": 1160,
+            "first": "2026-12-13T17:35:05-08:00",
+            "last": "2026-12-13T17:54:25-08:00",
+            "steps": {
+              "status.ready": 1.0,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.1,
+              "verify.proof": 133.2,
+              "verify.verifier_call": 100.9,
+              "dispatch.verify": 238.3,
+              "integrate.gate": 0.8
+            },
+            "marks": [
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned"
+            ]
+          }
         },
         {
           "id": "R2",
@@ -1266,7 +1285,8 @@
             "Range and direction are chosen by links and one GET form, no JavaScript, no style= attribute; the CSP is unchanged.",
             "No horizontal page overflow at 390, 820 and 1280 px wide (the human look checks it)."
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/R060-1-R2.md"
         },
         {
           "id": "R3",
