@@ -13,7 +13,9 @@ meter { width: 100%; }
 .note { color: #555; }
 svg.chart { width: 100%; height: auto; background: #fff; border: 1px solid #d1d5db; }
 svg.chart.small { max-width: 30rem; }
+svg.chart line.grid { stroke: #e5e7eb; stroke-width: 0.75; }
 svg.chart line.axis { stroke: #9ca3af; stroke-width: 1; }
+svg.chart rect.keybox { fill: #f9fafb; stroke: #9ca3af; stroke-width: 1; }
 svg.chart polyline { fill: none; stroke-width: 2; stroke-linejoin: round; }
 svg.chart polyline.down { stroke: #1d4ed8; }
 svg.chart polyline.up { stroke: #b45309; stroke-dasharray: 6 4; }
@@ -25,10 +27,13 @@ svg.chart line.key-up { stroke: #b45309; stroke-width: 2; stroke-dasharray: 6 4;
 svg.chart rect.key-down { fill: #1d4ed8; }
 svg.chart rect.key-up { fill: #b45309; }
 svg.chart text { font-size: 14px; fill: #111; }
-svg.chart text.yl { text-anchor: end; }
+svg.chart text.yl { text-anchor: end; dominant-baseline: central; }
+svg.chart text.key { font-size: 16px; dominant-baseline: central; }
 svg.chart text.xl { text-anchor: middle; }
 svg.chart text.xl-first { text-anchor: start; }
 svg.chart text.xl-last { text-anchor: end; }
 /* 20 units of the 842-unit viewBox at 30rem (480 px) is 11.4 px: see SMALL_LABEL in trends.rs. */
 svg.chart.small text { font-size: 20px; }
+/* The legend text is larger than the axis labels: 22 units are 12.5 px at 30rem. */
+svg.chart.small text.key { font-size: 22px; }
 ol.top { margin: 0.25rem 0; }

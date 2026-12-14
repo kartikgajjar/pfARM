@@ -27,7 +27,7 @@ const WIDTH: f64 = 720.0;
 const HEIGHT: f64 = 120.0;
 const LEFT: f64 = 112.0;
 const RIGHT: f64 = 10.0;
-const TOP: f64 = 34.0;
+const TOP: f64 = 72.0;
 const BOTTOM: f64 = 34.0;
 /// The whole viewBox.
 const VIEW_W: f64 = LEFT + WIDTH + RIGHT;
@@ -35,8 +35,18 @@ const VIEW_H: f64 = TOP + HEIGHT + BOTTOM;
 /// Label size on the small device charts, in viewBox units (style.css `svg.chart.small text`).
 /// The small chart is at most 30rem = 480 CSS px wide (16 px per rem) for a viewBox `VIEW_W`
 /// wide, so one unit is 480 / 842 = 0.570 px and 20 units render 11.4 px high (at least 11).
+#[cfg(test)]
 const SMALL_LABEL: f64 = 20.0;
+/// Legend text, larger than the axis labels: 16 on the big charts (axis 14), 22 on the small
+/// ones (axis 20; 22 units are 12.5 px at 30rem). style.css `text.key`.
+#[cfg(test)]
+const KEY_LABEL: f64 = 16.0;
+#[cfg(test)]
+const SMALL_KEY_LABEL: f64 = 22.0;
+/// Length of the line or bar sample of each legend entry.
+const KEY_SAMPLE: f64 = 30.0;
 /// Widest a character of a label can be, as a share of the label size (generous for sans-serif).
+#[cfg(test)]
 const CHAR_EM: f64 = 0.6;
 /// Widest CSS width of a small chart, in px (30rem).
 #[cfg(test)]
@@ -49,6 +59,26 @@ pub struct Label {
     /// `xl` (centred), `xl xl-first` (starts at x) or `xl xl-last` (ends at x): the outer labels
     /// stay inside the viewBox.
     pub class: &'static str,
+}
+
+/// One horizontal grid line and its label at the left margin.
+pub struct Grid {
+    pub y: String,
+    pub text: String,
+}
+
+/// Grid lines at 0, 1/4, 1/2, 3/4 and the full scale `max` (the unit is in the caption).
+fn grid(max: u64) -> Vec<Grid> {
+    (0..=4u32)
+        .map(|k| Grid {
+            y: format!("{:.1}", TOP + HEIGHT - HEIGHT * f64::from(k) / 4.0),
+            text: if k == 0 {
+                "0".to_string()
+            } else {
+                bytes((u128::from(max) * u128::from(k) / 4) as u64)
+            },
+        })
+        .collect()
 }
 
 /// The class of label `k` of `n`.
@@ -70,10 +100,14 @@ pub struct Frame {
     pub base: String,
     /// Right edge (text-anchor end) of the vertical labels.
     pub y_label_x: String,
-    pub zero_y: String,
-    pub max_y: String,
     pub caption_y: String,
     pub x_label_y: String,
+    /// The legend box (its own row above the caption and the plot).
+    pub box_x: String,
+    pub box_y: String,
+    pub box_w: String,
+    pub box_h: String,
+    /// Middle of the legend row (samples, and the text centred on it).
     pub key_y: String,
     pub key_rect_y: String,
     /// Legend: sample of the download (a1..a2, label at at), then of the upload (b1..b2, bt).
@@ -86,41 +120,34 @@ pub struct Frame {
 }
 
 /// `bars`: the legend names the left and right bar; otherwise a solid and a dashed line.
-/// The legend starts right of the caption (`caption`, at the small label size) whatever its
-/// length, and never left of its usual place.
-fn frame(bars: bool, caption: &str) -> Frame {
+/// The legend is a framed box in its own row at the top (y 4 to 36), above the caption row
+/// (baseline 56) and the plot (from `TOP`), so it never meets data or a label.
+fn frame(bars: bool) -> Frame {
     let n = |v: f64| format!("{v:.1}");
-    let after_caption = caption.chars().count() as f64 * SMALL_LABEL * CHAR_EM + 16.0;
-    let key = after_caption.max(if bars { 250.0 } else { 310.0 });
-    let (a2, at, b1, b2, bt) = if bars {
-        (
-            key + 18.0,
-            key + 26.0,
-            key + 250.0,
-            key + 268.0,
-            key + 276.0,
-        )
-    } else {
-        (
-            key + 40.0,
-            key + 48.0,
-            key + 160.0,
-            key + 200.0,
-            key + 208.0,
-        )
-    };
+    let key = LEFT + 12.0;
+    // Second entry: after the first text (at most 18 characters on bar charts, 8 on line charts).
+    let second = if bars { key + 306.0 } else { key + 176.0 };
+    let (a2, at, b1, b2, bt) = (
+        key + KEY_SAMPLE,
+        key + KEY_SAMPLE + 8.0,
+        second,
+        second + KEY_SAMPLE,
+        second + KEY_SAMPLE + 8.0,
+    );
     Frame {
         view_box: format!("0 0 {VIEW_W} {VIEW_H}"),
         left: n(LEFT),
         right: n(LEFT + WIDTH),
         base: n(TOP + HEIGHT),
         y_label_x: n(LEFT - 8.0),
-        zero_y: n(TOP + HEIGHT),
-        max_y: n(TOP + 8.0),
-        caption_y: n(24.0),
+        caption_y: n(56.0),
         x_label_y: n(TOP + HEIGHT + 26.0),
-        key_y: n(18.0),
-        key_rect_y: n(11.0),
+        box_x: n(LEFT),
+        box_y: n(4.0),
+        box_w: n(WIDTH),
+        box_h: n(32.0),
+        key_y: n(20.0),
+        key_rect_y: n(13.0),
         a1: n(key),
         a2: n(a2),
         at: n(at),
@@ -234,8 +261,8 @@ pub struct Chart {
     pub frame: Frame,
     /// The top of the chart with its unit, e.g. "4.0 MB per 10 minutes".
     pub caption: String,
-    /// The top value alone, e.g. "4.0 MB".
-    pub max_text: String,
+    /// Horizontal grid lines at 0, 1/4, 1/2, 3/4 and the full scale, with their labels.
+    pub grid: Vec<Grid>,
     pub x_labels: Vec<Label>,
     pub summary: String,
     pub top: Top,
@@ -266,7 +293,7 @@ pub struct DayChart {
     pub frame: Frame,
     /// The top of the chart with its unit, e.g. "3.0 MB per day".
     pub caption: String,
-    pub max_text: String,
+    pub grid: Vec<Grid>,
     pub x_labels: Vec<Label>,
     pub summary: String,
     pub top: Top,
@@ -383,9 +410,9 @@ fn chart(
         folded: false,
         down: points(&down, max),
         up: points(&up, max),
-        frame: frame(false, &caption),
+        frame: frame(false),
         caption,
-        max_text: bytes(max),
+        grid: grid(max),
         x_labels: [0, BUCKETS / 4, BUCKETS / 2, BUCKETS * 3 / 4, BUCKETS - 1]
             .into_iter()
             .enumerate()
@@ -583,9 +610,9 @@ fn day_chart(
         class_name,
         drawn: !bars.is_empty(),
         bars,
-        frame: frame(true, &caption),
+        frame: frame(true),
         caption,
-        max_text: bytes(max),
+        grid: grid(max),
         x_labels: [0, last / 4, last / 2, last * 3 / 4, last]
             .into_iter()
             .enumerate()
@@ -1045,15 +1072,15 @@ mod tests {
             .split("</svg>")
             .next()
             .unwrap();
-        // Four bars and the two legend samples.
-        assert_eq!(wan_svg.matches("<rect").count(), 6);
+        // Four bars, the legend box and its two samples.
+        assert_eq!(wan_svg.matches("<rect").count(), 7);
         assert_eq!(wan_svg.matches("class=\"down partial\"").count(), 1);
         assert_eq!(wan_svg.matches("class=\"up partial\"").count(), 1);
         assert!(wan_svg.contains(
-            "<rect class=\"down\" x=\"114.0\" y=\"34.0\" width=\"9\" height=\"120.0\"/>"
+            "<rect class=\"down\" x=\"114.0\" y=\"72.0\" width=\"9\" height=\"120.0\"/>"
         ));
         assert!(wan_svg.contains(
-            "<rect class=\"down partial\" x=\"810.0\" y=\"74.0\" width=\"9\" height=\"80.0\"/>"
+            "<rect class=\"down partial\" x=\"810.0\" y=\"112.0\" width=\"9\" height=\"80.0\"/>"
         ));
         // The five busiest devices, the name from the file escaped.
         assert!(m.contains(
@@ -1545,9 +1572,13 @@ mod tests {
     fn labels_sit_in_the_margins_and_small_ones_are_readable() {
         let num = |s: &str| s.parse::<f64>().unwrap();
         for bars in [false, true] {
-            let f = frame(bars, "4.0 MB per day");
+            let f = frame(bars);
             assert!(num(&f.caption_y) < TOP, "caption above the plot");
-            assert!(num(&f.key_y) < TOP, "legend above the plot");
+            // The legend box is its own row: it ends above the caption text (20 units high).
+            assert!(
+                num(&f.box_y) + num(&f.box_h) < num(&f.caption_y) - SMALL_LABEL * 0.8,
+                "legend above the caption"
+            );
             assert!(num(&f.x_label_y) > num(&f.base), "times below the plot");
             assert!(
                 num(&f.x_label_y) + 6.0 <= VIEW_H,
@@ -1621,29 +1652,34 @@ mod tests {
         assert_eq!(list.matches("<li>").count(), 0);
     }
 
-    /// The text of the caption (at x = 0, small label size) ends before the legend starts, and
-    /// the legend ends inside the viewBox, for the longest values.
+    /// The legend is a box in its own row: its samples are at least 24 units long, its texts
+    /// (larger than the axis labels) fit in the box and do not run into each other, and a long
+    /// caption below it cannot meet it.
     #[test]
-    fn a_large_top_value_does_not_run_into_the_legend() {
+    fn the_legend_is_a_box_that_fits_and_a_large_value_cannot_meet_it() {
         let num = |s: &str| s.parse::<f64>().unwrap();
-        for caption in [
-            "1023.9 GB per 10 minutes",
-            "18446.7 PB per 10 minutes",
-            "1023.9 GB per day",
-            "18446.7 PB per day",
-        ] {
-            let bars = caption.ends_with("day");
-            let f = frame(bars, caption);
-            let caption_end = caption.chars().count() as f64 * SMALL_LABEL * CHAR_EM;
-            assert!(num(&f.a1) > caption_end, "{caption}");
-            // The last legend text: "Upload, right bar" (17 characters) or "Upload" (6).
-            let last = if bars { 17.0 } else { 6.0 };
-            assert!(
-                num(&f.bt) + last * SMALL_LABEL * CHAR_EM <= VIEW_W,
-                "{caption}"
-            );
+        const { assert!(KEY_LABEL > 14.0 && SMALL_KEY_LABEL > SMALL_LABEL) };
+        const { assert!(KEY_SAMPLE >= 24.0) };
+        for bars in [false, true] {
+            let f = frame(bars);
+            let (first, last) = if bars { (18.0, 17.0) } else { (8.0, 6.0) };
+            for size in [KEY_LABEL, SMALL_KEY_LABEL] {
+                let em = size * CHAR_EM;
+                assert!(num(&f.a2) - num(&f.a1) >= 24.0);
+                assert!(num(&f.b2) - num(&f.b1) >= 24.0);
+                assert!(num(&f.at) + first * em < num(&f.b1), "texts apart, {bars}");
+                assert!(
+                    num(&f.bt) + last * em <= num(&f.box_x) + num(&f.box_w),
+                    "text inside the box, {bars}"
+                );
+                assert!(num(&f.box_x) + num(&f.box_w) <= VIEW_W);
+                assert!(num(&f.a1) > num(&f.box_x));
+            }
+            // The box (y 4..36) holds the samples and the text (22 units high).
+            assert!(num(&f.key_y) - 11.0 >= num(&f.box_y));
+            assert!(num(&f.key_y) + 11.0 <= num(&f.box_y) + num(&f.box_h));
         }
-        // Rendered, with 1023.9 GB in one bucket.
+        // Rendered, with 999.9 GB in one bucket: the caption is one more row, below the box.
         let (_d, t) = traffic();
         let now = T0 + 3600;
         let html = t
@@ -1655,14 +1691,69 @@ mod tests {
             .render()
             .unwrap();
         assert!(html.contains(">999.9 GB per 10 minutes</text>"));
-        let key = html
-            .split("<line class=\"key-down\" x1=\"")
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .next()
-            .unwrap();
-        assert!(num(key) > "1023.9 GB per 10 minutes".len() as f64 * SMALL_LABEL * CHAR_EM);
+        assert!(html.contains(">999.9 GB</text>"));
+        assert!(html.contains(">749.9 GB</text>"));
+        // "999.9 GB per 10 minutes" (23 characters) at the small size ends inside the viewBox.
+        const { assert!(23.0 * SMALL_LABEL * CHAR_EM <= VIEW_W) };
+    }
+
+    /// Five light grid lines behind the data, each with its label at the left margin, on every
+    /// chart kind (24-hour and 30-day, WAN and device).
+    #[test]
+    fn every_chart_has_five_grid_lines_with_labels() {
+        let (d, t) = traffic();
+        write_month(&d);
+        let (_d2, t2) = traffic();
+        let now = T0 + 3600;
+        let html24 = page_24h(&t2, now, None);
+        let html30 = t.trends_at(T0, None).render().unwrap();
+        let m = month_part(&html30);
+        let mut seen = 0;
+        for (html, wan_max) in [(html24.as_str(), "4.0 MB"), (m, "1.0 MB")] {
+            let charts = svgs(html);
+            assert!(charts.len() >= 2);
+            for svg in &charts {
+                assert_eq!(svg.matches("<line class=\"grid\"").count(), 5, "{svg}");
+                let first_grid = svg.find("<line class=\"grid\"").unwrap();
+                // Behind the data and the axis.
+                for later in ["<polyline", "<rect class=\"down", "<line class=\"axis\""] {
+                    if let Some(p) = svg.find(later) {
+                        assert!(first_grid < p, "{later} drawn before the grid");
+                    }
+                }
+                let labels = svg.matches("<text class=\"yl\"").count();
+                assert_eq!(labels, 5, "{svg}");
+                assert!(svg.contains(">0</text>"));
+                seen += 1;
+            }
+            // The WAN chart: 0, 1/4, 1/2, 3/4 and the full scale, from the same maximum.
+            assert!(charts[0].contains(&format!(">{wan_max}</text>")));
+        }
+        assert!(seen >= 10);
+        // 24-hour WAN: maximum 4.0 MB (largest bucket); the labels run from 0 up to it.
+        let wan = svgs(&html24)[0];
+        assert_order(
+            wan,
+            &[
+                ">0</text>",
+                ">1.0 MB</text>",
+                ">2.0 MB</text>",
+                ">3.0 MB</text>",
+                ">4.0 MB</text>",
+            ],
+        );
+        // 30-day WAN: maximum 1.0 MB (largest day).
+        let wan30 = svgs(m)[0];
+        assert_order(
+            wan30,
+            &[
+                ">0</text>",
+                ">250.0 kB</text>",
+                ">500.0 kB</text>",
+                ">750.0 kB</text>",
+                ">1.0 MB</text>",
+            ],
+        );
     }
 
     #[test]
