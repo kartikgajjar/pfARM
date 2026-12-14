@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::keyed::ValueKey;
 use super::mac::Mac;
 use super::registry::{
-    Actor, Decision, Device, DeviceId, Evidence, EvidenceKind, Link, Registry, Suggestion,
-    MAX_TIME, OFFLINE_SECS,
+    Actor, Approval, Decision, Device, DeviceId, Evidence, EvidenceKind, Identity, Link, Registry,
+    Suggestion, MAX_TIME, OFFLINE_SECS,
 };
 
 /// An interface that appears within this long after a device went quiet gets the timing signal.
@@ -204,7 +204,7 @@ impl Confidence {
 ///
 /// It is derived data: never written, rebuilt from the devices when `dirty` (after a load, after
 /// retention, when evidence left a ring) and updated in place when evidence is added or a device
-/// goes. Bounded by the evidence caps (at most 1536 entries; a stale one is dropped by the next
+/// goes. Bounded by the evidence caps (at most 1408 entries; a stale one is dropped by the next
 /// rebuild and filtered when the candidates are made).
 #[derive(Debug, Clone)]
 pub struct EvidenceIndex {
@@ -693,6 +693,8 @@ fn auto_link(
         before: format!("interface on device {own}"),
         after: format!("interface on device {target}, score {score}"),
         reverted_by: None,
+        failed: false,
+        undo: None,
     })
 }
 
@@ -704,7 +706,10 @@ fn auto_link(
 /// reverted, the link no longer in place, no room for a device.
 pub fn revert(reg: &mut Registry, decision: &Decision, now: u64) -> Result<Decision, String> {
     let now = now.min(MAX_TIME);
-    if decision.actor != Actor::Engine || decision.action != "auto_link" {
+    if decision.actor == Actor::Admin {
+        return super::actions::revert(reg, decision, now);
+    }
+    if decision.action != "auto_link" {
         return Err("not an automatic link".to_string());
     }
     if decision.reverted_by.is_some() {
@@ -769,15 +774,40 @@ pub fn revert(reg: &mut Registry, decision: &Decision, now: u64) -> Result<Decis
         actor: Actor::Admin,
         action: "revert".to_string(),
         before: format!("interface on device {target}"),
-        after: format!("interface on device {new}"),
+        // An automatic link keeps no list of the keys it moved: the evidence goes back by time.
+        after: format!("interface on device {new}, approximate revert"),
         reverted_by: None,
+        failed: false,
+        undo: None,
     })
 }
 
+/// F11 (U77): an interface the engine placed (not the device made for it when it first appeared)
+/// on a device the admin approved or verified. The engine keeps linking; the pages show this as
+/// "joined automatically" so the admin can confirm or revert the link.
+pub fn joined_automatically(reg: &Registry, mac: &Mac) -> bool {
+    let Some(i) = reg.interface(mac) else {
+        return false;
+    };
+    matches!(i.link, Link::Auto { decision, .. } if decision != 0)
+        && reg
+            .device(&i.device)
+            .is_some_and(|d| d.approval == Approval::Approved || d.identity == Identity::Verified)
+}
+
+/// How many interfaces `joined_automatically` is true for.
+pub fn joined_automatically_count(reg: &Registry) -> usize {
+    reg.interfaces
+        .iter()
+        .filter(|i| joined_automatically(reg, &i.mac))
+        .count()
+}
+
 /// Runs the engine once for an interface: signals, candidates from the index, scores, decision,
-/// apply. Returns the Decision of an Auto link. An interface the admin placed is left alone.
+/// apply. Returns the Decision of an Auto link. An interface the admin placed or split out
+/// (`Admin`, `AdminSplit`) is left alone.
 pub fn correlate(reg: &mut Registry, mac: Mac, now: u64) -> Option<Decision> {
-    if matches!(reg.interface(&mac)?.link, Link::Admin) {
+    if matches!(reg.interface(&mac)?.link, Link::Admin | Link::AdminSplit) {
         return None;
     }
     let sig = Signals::of(reg, &mac)?;
@@ -1460,6 +1490,108 @@ mod tests {
         assert!(again.is_some(), "the evidence still matches");
         assert_eq!(lab.devices(), 1);
         assert_eq!(lab.decisions().len(), 3);
+    }
+
+    #[test]
+    fn f11_a_spoofed_client_id_and_name_joins_an_approved_device_and_is_flagged() {
+        let mut lab = Lab::new();
+        lab.tick(&[lease(doc(1), "alice-laptop", Some(1))], 1000);
+        let old_dev = lab.s.with_registry(|r| r.interfaces[0].device);
+        lab.s
+            .act(&old_dev, super::super::actions::Action::Approve, 1100)
+            .unwrap();
+        // Another machine shows the same client-id and name 5 minutes after the old one went quiet.
+        lab.tick(&[lease(doc(2), "alice-laptop", Some(1))], 1300);
+        let auto = lab
+            .decisions()
+            .into_iter()
+            .find(|d| d.action == "auto_link");
+        let auto = auto.expect("the engine keeps linking (U77)");
+        lab.s.with_registry(|r| {
+            assert_eq!(r.interface(&doc(2)).unwrap().device, old_dev);
+            assert!(joined_automatically(r, &doc(2)));
+            assert!(!joined_automatically(r, &doc(1)), "its own first interface");
+            assert_eq!(joined_automatically_count(r), 1);
+        });
+        assert_eq!(lab.s.snapshot().joined_automatically, 1);
+        // Confirm: the link becomes Admin and the flag goes.
+        let confirm = lab
+            .s
+            .act(
+                &old_dev,
+                super::super::actions::Action::Confirm { interface: doc(2) },
+                1400,
+            )
+            .unwrap();
+        lab.s.with_registry(|r| {
+            assert_eq!(r.interface(&doc(2)).unwrap().link, Link::Admin);
+            assert!(!joined_automatically(r, &doc(2)));
+        });
+        // Revert of the confirm: Auto again, flagged again.
+        lab.s.revert(confirm.id, 1500).unwrap();
+        lab.s.with_registry(|r| {
+            assert!(matches!(
+                r.interface(&doc(2)).unwrap().link,
+                Link::Auto { decision, .. } if decision == auto.id
+            ));
+            assert!(joined_automatically(r, &doc(2)));
+        });
+        // Revert of the automatic link works as before; the old kind of record says approximate.
+        let rev = lab.s.revert(auto.id, 1600).unwrap();
+        assert!(rev.after.contains("approximate revert"), "{}", rev.after);
+        lab.s.with_registry(|r| {
+            assert_ne!(r.interface(&doc(2)).unwrap().device, old_dev);
+            assert_eq!(joined_automatically_count(r), 0);
+        });
+    }
+
+    #[test]
+    fn correlate_never_relinks_an_admin_or_admin_split_interface() {
+        let build = || {
+            let mut r = Registry::new();
+            let ev = [(K::ClientId, 1, false), (K::HostName, 2, false)];
+            dev(&mut r, doc(1), 0, &ev);
+            dev(&mut r, doc(2), 300, &ev);
+            r
+        };
+        let mut control = build();
+        assert!(
+            correlate(&mut control, doc(2), 300).is_some(),
+            "it would link"
+        );
+        for link in [Link::Admin, Link::AdminSplit] {
+            let mut r = build();
+            r.interfaces
+                .iter_mut()
+                .find(|i| i.mac == doc(2))
+                .unwrap()
+                .link = link;
+            let before = serde_json::to_string(&r).unwrap();
+            assert!(correlate(&mut r, doc(2), 300).is_none(), "{link:?}");
+            assert_eq!(serde_json::to_string(&r).unwrap(), before);
+            assert_eq!(r.devices.len(), 2);
+        }
+    }
+
+    #[test]
+    fn files_written_by_v0_8_0_still_load() {
+        assert_eq!(
+            serde_json::to_string(&Link::AdminSplit).unwrap(),
+            "\"admin_split\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Link>("\"admin\"").unwrap(),
+            Link::Admin
+        );
+        let t = tempfile::tempdir().unwrap();
+        let line = r#"{"id":3,"at":10,"actor":"engine","action":"auto_link","before":"b","after":"a","reverted_by":null}"#;
+        std::fs::write(t.path().join(store::DECISIONS), format!("{line}\n")).unwrap();
+        let ds = store::load_decisions(t.path());
+        assert_eq!(ds.len(), 1);
+        assert!(ds[0].undo.is_none() && !ds[0].failed);
+        assert_eq!(store::max_decision_id(t.path()), 3);
+        assert_eq!(store::mark_failed(t.path(), 3), Ok(true));
+        assert!(store::load_decisions(t.path())[0].failed);
     }
 
     fn registry_pair(device: DeviceId, interface: Mac) -> super::super::registry::RejectedPair {

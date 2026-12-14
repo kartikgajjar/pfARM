@@ -13,6 +13,7 @@ use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
+use super::actions::Undo;
 use super::correlate::EvidenceIndex;
 use super::keyed::ValueKey;
 use super::mac::{classify, is_interface, Mac, MacBits};
@@ -213,6 +214,8 @@ pub enum Link {
         score: u8,
     },
     Admin,
+    /// The admin split the interface out of another device: the engine never links it again.
+    AdminSplit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,6 +306,12 @@ pub struct Decision {
     pub before: String,
     pub after: String,
     pub reverted_by: Option<u64>,
+    /// The change was logged but the registry could not be saved: it did not happen.
+    #[serde(default)]
+    pub failed: bool,
+    /// What a revert needs (admin actions); decisions written before v0.9.0 have none.
+    #[serde(default)]
+    pub undo: Option<Undo>,
 }
 
 impl Decision {
@@ -347,7 +356,7 @@ pub struct PossibleMatch {
 // ---------------------------------------------------------------------------------------------
 // Text
 
-fn is_bidi(c: char) -> bool {
+pub(super) fn is_bidi(c: char) -> bool {
     matches!(
         c,
         '\u{061c}'
@@ -545,7 +554,7 @@ impl Registry {
         self.interfaces.iter().find(|i| i.mac == *mac)
     }
 
-    fn device_pos(&self, id: &DeviceId) -> Option<usize> {
+    pub(super) fn device_pos(&self, id: &DeviceId) -> Option<usize> {
         self.devices.iter().position(|d| d.id == *id)
     }
 
@@ -727,6 +736,16 @@ impl Registry {
         }
         self.devices.push(Device::new(id, now));
         Some(id)
+    }
+
+    /// Adds an empty device with a given id (an action replayed); false when the id is in use or
+    /// the device cap is full. Never evicts.
+    pub(super) fn insert_device(&mut self, id: DeviceId, created: u64) -> bool {
+        if self.device_pos(&id).is_some() || self.devices.len() >= Self::MAX_DEVICES {
+            return false;
+        }
+        self.devices.push(Device::new(id, created.min(MAX_TIME)));
+        true
     }
 
     /// Removes a device that has no interface left, with what names it (suggestions, possible
@@ -1452,6 +1471,8 @@ mod tests {
             before: "b".repeat(1000),
             after: String::new(),
             reverted_by: None,
+            failed: false,
+            undo: None,
         }
         .cleaned();
         assert_eq!((d.action.len(), d.before.len(), d.at), (32, 256, MAX_TIME));

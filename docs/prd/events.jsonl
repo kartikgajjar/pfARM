@@ -243,3 +243,16 @@
 {"time": "2026-12-14T01:34:49-08:00", "item": "R070-1", "kind": "verdict", "row": "R5", "verdict": "PASS", "run": "1"}
 {"time": "2026-12-14T01:34:56-08:00", "item": "R070-1", "kind": "integrate-start", "pid": 113608, "note": "working level A0"}
 {"time": "2026-12-14T01:34:59-08:00", "item": "R070-1", "kind": "merged", "row": "R5"}
+{"time": "2026-12-14T09:30:09-08:00", "item": "R080-1", "kind": "item-added", "note": "Device identity Phase 3: inventory and detail pages, admin actions (#12)"}
+{"time": "2026-12-14T13:43:09-08:00", "item": "R080-1", "kind": "row-added", "row": "R1", "note": "Engine: admin actions with apply and revert, F11 flag, F19 exact merge keys, AdminSplit"}
+{"time": "2026-12-14T13:43:10-08:00", "item": "R080-1", "kind": "row-added", "row": "R2", "note": "Collector hardening: F12 rate cap, F13, F14, F16, F17, F20, F5"}
+{"time": "2026-12-14T13:43:11-08:00", "item": "R080-1", "kind": "row-added", "row": "R3", "note": "Inventory page replacing /devices, filters and pages; labels on Traffic and Trends"}
+{"time": "2026-12-14T13:43:11-08:00", "item": "R080-1", "kind": "row-added", "row": "R4", "note": "Detail page, action forms with CSRF and confirmations, possible-name hint, browser steps"}
+{"time": "2026-12-14T13:43:12-08:00", "item": "R080-1", "kind": "row-added", "row": "R5", "note": "Version 0.9.0, changelog, row timing"}
+{"time": "2026-12-14T13:44:03-08:00", "item": "R080-1", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-14T13:44:04-08:00", "item": "R080-1", "kind": "packet-start", "row": "R2", "note": "open"}
+{"time": "2026-12-14T13:54:50-08:00", "item": "R080-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-14T13:57:40-08:00", "item": "R080-1", "kind": "verdict", "row": "R1", "verdict": "FAIL", "cause": "bar-gap", "run": "1"}
+{"time": "2026-12-14T14:01:43-08:00", "item": "R080-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-14T14:05:31-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 121868, "note": "working level A0"}
+{"time": "2026-12-14T14:05:34-08:00", "item": "R080-1", "kind": "merged", "row": "R1"}
