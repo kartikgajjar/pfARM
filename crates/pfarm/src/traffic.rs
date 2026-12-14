@@ -860,6 +860,14 @@ impl Traffic {
     pub fn trends_with(&self, now: u64, q: &crate::trends::Query) -> crate::trends::TrendsPage {
         let snap = self.snapshot();
         let mut page = self.trends_from(&snap.daily, now, q);
+        let label = page.chart.as_ref().map(|c| c.heading.as_str());
+        page.heat = crate::trends::page_heat(
+            &snap,
+            q.device,
+            page.folded,
+            label,
+            self.0.cfg.display_utc_offset,
+        );
         if !snap.loaded {
             page.notes.push(
                 "Reading the history files: the hourly history shows after the first sample."
@@ -2101,7 +2109,10 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         assert_eq!((t.daily_reads(), t.builds()), (1, 2));
         // The files may go: a request still answers from the snapshot.
         std::fs::remove_dir_all(&t.0.cfg.history_dir).unwrap();
-        let after = t.trends_with(T0 + HOUR + 95, &q).render().unwrap();
+        // The heatmap is built from the snapshot on top of the page `trends_from` makes.
+        let mut after = t.trends_with(T0 + HOUR + 95, &q);
+        after.heat = None;
+        let after = after.render().unwrap();
         let before = t
             .trends_from(&snap.daily, T0 + HOUR + 95, &q)
             .render()
@@ -2192,7 +2203,9 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         for q in &queries {
             let snap = t.snapshot();
             let a = t.trends_from(&snap.daily, now, q).render().unwrap();
-            let b = t.trends_with(now, q).render().unwrap();
+            let mut b = t.trends_with(now, q);
+            b.heat = None;
+            let b = b.render().unwrap();
             let c = t.trends_from(&fresh, now, q).render().unwrap();
             assert_eq!(a, b);
             assert_eq!(b, c, "{q:?}");

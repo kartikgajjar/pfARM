@@ -16,8 +16,10 @@ use crate::traffic::{bytes, domain_totals};
 
 mod chart;
 mod devices;
+mod heat;
 pub use chart::{range_chart, RangeChart};
 pub use devices::DeviceSection;
+pub use heat::page_heat;
 
 /// Devices in the ranked top list of the device section.
 pub(crate) const TOP_DEVICES: usize = 5;
@@ -90,6 +92,8 @@ pub struct TrendsPage {
     pub chart: Option<RangeChart>,
     /// The device section (the overview only), set by `Traffic::trends_with`.
     pub devices: Option<DeviceSection>,
+    /// The weekday x hour table, set by `Traffic::trends_with` from the snapshot.
+    pub heat: Option<heat::Heatmap>,
     /// "2026-12-11 10:00 (UTC)": when the hourly cache was read (empty: not set).
     pub updated: String,
     /// The link to this very page, built from the parsed query (never the raw query string).
@@ -123,6 +127,7 @@ pub fn page(stats: &Stats, wan_configured: bool, device: Option<IpAddr>) -> Tren
         summary: None,
         chart: None,
         devices: None,
+        heat: None,
         updated: String::new(),
         refresh: String::new(),
         csrf: crate::web::Csrf::default(),
@@ -857,6 +862,156 @@ mod tests {
         let mut text = lines.join("\n");
         text.push('\n');
         std::fs::write(hist.join(name), text).unwrap();
+    }
+
+    // ---- Heatmap ----
+
+    /// History files with hour 10 UTC on each of the days 1 to `days` back from T0's day, WAN and
+    /// the device 192.0.2.10 both at 1000 + back bytes down and 0 up, loaded as the snapshot.
+    fn heat_history(t: &Traffic, dir: &tempfile::TempDir, days: u64) {
+        let hist = dir.path().join("history");
+        std::fs::create_dir_all(&hist).unwrap();
+        for back in 1..=days {
+            let date = history::date_of(T0 - back * DAY);
+            let line = serde_json::json!({
+                "hour": format!("{date}T10:00Z"),
+                "wan": {"in": 1000 + back, "out": 0},
+                "devices": [{"ip": "192.0.2.10", "down": 1000 + back, "up": 0}],
+            });
+            std::fs::write(hist.join(format!("{date}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        t.load_history_now(T0);
+    }
+
+    /// The (class, text, title) of the cells of the page's heatmap.
+    fn heat_cells(p: &TrendsPage) -> Vec<(&'static str, String, String)> {
+        let h = p.heat.as_ref().expect("a heatmap");
+        h.rows
+            .iter()
+            .flat_map(|r| r.cells.iter())
+            .map(|c| (c.class, c.text.clone(), c.title.clone()))
+            .collect()
+    }
+
+    /// No attribute starting with "on" in any tag.
+    fn assert_no_event_attributes(html: &str) {
+        for tag in html.split('<').skip(1) {
+            let tag = tag.split('>').next().unwrap();
+            for word in tag.split_whitespace().skip(1) {
+                assert!(
+                    !(word.starts_with("on") && word.contains('=')),
+                    "event attribute {word}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_overview_heatmap_has_168_cells_and_marks_missing_ones() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 28);
+        let page = t.trends_at(T0, None);
+        let cells = heat_cells(&page);
+        assert_eq!(cells.len(), 168);
+        // Hour 10 of every weekday has four samples; all else is no data, never 0.
+        let present: Vec<_> = cells.iter().filter(|c| c.0 != "heat-none").collect();
+        assert_eq!(present.len(), 7);
+        assert!(present.iter().all(|c| c.2.contains("of 4 samples")));
+        for c in cells.iter().filter(|c| c.0 == "heat-none") {
+            assert_eq!(c.1, "no data");
+            assert!(!c.2.contains("of 4"));
+        }
+        let html = page.render().unwrap();
+        assert_eq!(html.matches("<td class=\"heat-").count(), 168);
+        assert_eq!(html.matches("<td class=\"heat-none\"").count(), 161);
+        assert!(html.contains("<caption>Average bytes per hour over the last 28 complete days, display zone UTC</caption>"));
+        assert!(html.contains("<th scope=\"row\">Monday</th>"));
+        assert!(html.contains("<div class=\"scroll\"><table class=\"heat\">"));
+        assert!(html.contains("<h2>WAN by weekday and hour</h2>"));
+        assert!(html.contains("no data</li>"));
+        assert_plain_svg_page(&html);
+        assert_no_event_attributes(&html);
+        // The same zone name appears in the caption for another offset.
+        let dir = tempfile::tempdir().unwrap();
+        let z = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            wan_if: Some("eth0".into()),
+            display_utc_offset: UtcOffset::parse("+05:30").unwrap(),
+            ..TrafficConfig::default()
+        });
+        heat_history(&z, &dir, 28);
+        let html = z.trends_at(T0, None).render().unwrap();
+        assert!(html.contains("display zone UTC+05:30</caption>"));
+    }
+
+    #[test]
+    fn the_device_heatmap_equals_the_overview_on_one_device_data() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 30);
+        let all = t.trends_at(T0, None);
+        let one = t.trends_at(T0, Some(ip("192.0.2.10")));
+        assert_eq!(heat_cells(&all), heat_cells(&one));
+        assert_eq!(one.heat.as_ref().unwrap().rows.len(), 7);
+        let html = one.render().unwrap();
+        assert_eq!(html.matches("<td class=\"heat-").count(), 168);
+        assert!(html.contains("<h2>By weekday and hour: - (192.0.2.10)</h2>"));
+        // A device the files never mention: its hours are present with nothing moved.
+        let none = t.trends_at(T0, Some(ip("192.0.2.99")));
+        assert!(heat_cells(&none).iter().any(|c| c.1 == "0 B"));
+    }
+
+    #[test]
+    fn the_device_heatmap_is_one_bounded_pass_and_the_overview_makes_none() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 30);
+        heat::HOURS_VISITED.with(|c| c.set(0));
+        let _ = t.trends_at(T0, None);
+        assert_eq!(heat::HOURS_VISITED.with(|c| c.get()), 0);
+        let _ = t.trends_at(T0, Some(ip("192.0.2.10")));
+        // Only the 28 hours of the window are looked at, once each.
+        assert_eq!(heat::HOURS_VISITED.with(|c| c.get()), 28);
+    }
+
+    #[test]
+    fn a_name_with_markup_is_escaped_in_the_heatmap_heading() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 28);
+        t.with_core(|core| {
+            core.stats
+                .set_name(ip("192.0.2.10"), Some("<script>\"x\"</script>".into()));
+        });
+        let html = t.trends_at(T0, Some(ip("192.0.2.10"))).render().unwrap();
+        assert!(!html.contains("<script"));
+        assert!(html.contains(
+            "<h2>By weekday and hour: &#60;script&#62;&#34;x&#34;&#60;/script&#62; (192.0.2.10)</h2>"
+        ));
+        assert_no_event_attributes(&html);
+        assert_plain_svg_page(&html);
+    }
+
+    #[test]
+    fn a_device_kept_only_under_other_gets_a_note_not_a_table_of_zeros() {
+        let (d, t) = traffic();
+        heat_history(&t, &d, 28);
+        t.with_core(|core| {
+            for i in 0..history::MAX_DEVICES as u32 {
+                let dev = IpAddr::V4(std::net::Ipv4Addr::from(0xC000_0200 + i));
+                core.stats.devices.add(&dev, T0 - 60, 10, 10);
+            }
+            core.stats.devices.add(&ip("192.0.2.200"), T0 - 60, 10, 10);
+        });
+        let page = t.trends_at(T0, Some(ip("192.0.2.200")));
+        assert!(page.heat.is_none());
+        let html = page.render().unwrap();
+        assert!(html.contains("no history of its own for the weekday table"));
+        assert!(!html.contains("<table class=\"heat\">"));
+    }
+
+    #[test]
+    fn before_the_first_load_there_is_no_heatmap() {
+        let (_d, t) = traffic();
+        assert!(t.trends_at(T0, None).heat.is_none());
     }
 
     #[test]
@@ -2779,7 +2934,8 @@ mod tests {
         assert!(css.contains("ol.devtop li { margin: 0 0 0.5rem; overflow-wrap: anywhere; }"));
         assert!(!css.contains("min-width"));
         let tpl = include_str!("../templates/trends.html");
-        assert_eq!(tpl.matches("<table").count(), 1);
+        assert_eq!(tpl.matches("<table").count(), 2);
+        assert_eq!(tpl.matches("<div class=\"scroll\"><table").count(), 2);
         assert!(tpl.contains("<div class=\"scroll\"><table"));
         assert!(!tpl.to_lowercase().contains("style="));
         assert!(!tpl.to_lowercase().contains("<script"));
