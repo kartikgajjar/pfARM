@@ -32,6 +32,9 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    A brief for a row whose tests read a repository file says: `include_str!` or `std::env::var("CARGO_MANIFEST_DIR")`
    with `env!` as fallback (the Linux proof has another path); a brief for a chart or SVG text row asks for a test
    that every label lies inside the viewBox (R052-1: two verify FAILs on exactly these).
+   Pin `Fact:` lines at the current `main` after the previous row integrates, not at an older sha (R080-1: Facts
+   pinned before R3 merged no longer matched). Ask pf-dev to report which test covers each `Interface:` line
+   (R080-1 F13: half-fixed after verify passed). Fixture MACs come from `00:00:5e:00:53:00/24` only.
    A brief that bounds a size at the caps (file, memory) computes the worst case itself first: every cap x every
    ring x the largest entry; when it does not fit, add registry-wide budgets before the author starts (R070-1 R2:
    rings at the caps came to about 6 MB against a 1 MiB bound, the author stopped after 80 s). A brief for a row that computes on request over cached or
@@ -49,11 +52,16 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 6. **Verify.** When pf-dev has committed: `python tools/dispatch.py verify <item> <row>`. On FAIL, read the cause,
    fix the brief or the bar (lead-side causes) or send pf-dev back, then verify again.
 7. **Look.** For a human_look row, show the user the page and record their answer with `dispatch.py look`.
+   The look must be at the branch's final head: a commit after the look needs a new one (integrate refuses). A row
+   that only links to the next row's page gives blank screenshots for that page; look at what the row renders.
    The user may look from another device: send screenshots (saved page with the CSS inlined, headless Edge,
    `SendUserFile`) with the question instead of a 127.0.0.1 link. The scratch config needs `wan_if` set, or the
    WAN chart and heatmap are hidden (R060-2 R2).
 8. **Integrate.** `python tools/dispatch.py integrate <item>` (no prompt, U32). It merges, runs the gate and the
    proof on the merge result, pushes `main`, and removes the packet worktrees.
+   Integrate refuses a dirty `main`: commit timing syncs and docs first. A row branched before an earlier row
+   integrated needs `git merge main` on its branch and a new verify (a re-verify is a second review). Write the
+   item's security review section for the row before integrate, beside verify.
 8a. **Deploy.** Before any deploy to a router, run `python tools/dispatch.py deploy-check <item>`. It refuses
    when privileged or risk paths (root helper, service units, install script, risk paths) changed and
    `docs/security/reviews/<item>.md` is missing or older than the change: run the security review first (PF-2's

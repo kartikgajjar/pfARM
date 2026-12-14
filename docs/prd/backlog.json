@@ -1807,7 +1807,8 @@
             "The browser-check steps (inventory, detail, rename round trip, revert) pass against a scratch console on 127.0.0.1",
             "python tools/dev.py check passes"
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/R080-1-R4.md"
         },
         {
           "id": "R5",
