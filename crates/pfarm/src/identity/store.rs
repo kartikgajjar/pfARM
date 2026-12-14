@@ -383,6 +383,36 @@ pub fn load_decisions(dir: &Path) -> Vec<Decision> {
 /// Sets `reverted_by` on decision `id` (through a tmp file and a rename, so the file is never
 /// half written). Ok(false) when no line has that id.
 pub fn mark_reverted(dir: &Path, id: u64, by: u64) -> Result<bool, String> {
+    update_decision(dir, id, |d| {
+        let open = d.reverted_by.is_none();
+        if open {
+            d.reverted_by = Some(by);
+        }
+        open
+    })
+}
+
+/// Sets `failed` on decision `id`: the change was logged but the registry could not be saved.
+/// Ok(false) when no line has that id.
+pub fn mark_failed(dir: &Path, id: u64) -> Result<bool, String> {
+    update_decision(dir, id, |d| {
+        let open = !d.failed;
+        d.failed = true;
+        open
+    })
+}
+
+/// The highest decision id in decisions.jsonl, 0 when there is none.
+pub fn max_decision_id(dir: &Path) -> u64 {
+    load_decisions(dir).iter().map(|d| d.id).max().unwrap_or(0)
+}
+
+/// Rewrites the lines of decision `id` that `change` accepts (it returns true after changing).
+fn update_decision(
+    dir: &Path,
+    id: u64,
+    change: impl Fn(&mut Decision) -> bool,
+) -> Result<bool, String> {
     let path = dir.join(DECISIONS);
     let bytes = match read_limited(&path, MAX_DECISIONS_FILE) {
         Raw::Data(b) => b,
@@ -392,8 +422,7 @@ pub fn mark_reverted(dir: &Path, id: u64, by: u64) -> Result<bool, String> {
     let mut found = false;
     let mut out = Vec::new();
     for (line, mut d) in decision_lines(&bytes) {
-        if d.id == id && d.reverted_by.is_none() {
-            d.reverted_by = Some(by);
+        if d.id == id && change(&mut d) {
             found = true;
             out.extend_from_slice(
                 &serde_json::to_vec(&d.cleaned())
@@ -569,6 +598,8 @@ mod tests {
             before: String::new(),
             after: format!("n{id}"),
             reverted_by: None,
+            failed: false,
+            undo: None,
         }
     }
 

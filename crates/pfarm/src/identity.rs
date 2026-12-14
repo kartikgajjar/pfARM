@@ -5,6 +5,7 @@
 //! device is correlated once by the engine (`correlate`). There is no page yet.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub mod actions;
 pub mod collect;
 pub mod correlate;
 pub mod keyed;
@@ -16,9 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use actions::Action;
 use collect::{Collector, Inputs, SourceStatus, SOURCE_NAMES};
 use keyed::Key;
-use registry::{Decision, EvidenceKind, Registry};
+use registry::{Decision, DeviceId, EvidenceKind, Registry};
 use store::{Cleared, LoadOutcome, SaveThrottle};
 
 /// How often the collectors run.
@@ -45,6 +47,9 @@ struct Inner {
     collector: Mutex<Collector>,
     /// What Health reads: kept apart so a page never waits for a source.
     stats: Mutex<Stats>,
+    /// The lowest decision id still free after a decision whose save failed (its line stays in
+    /// decisions.jsonl, marked failed, while the registry keeps its old counter).
+    id_floor: Mutex<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +85,8 @@ pub struct IdentitySnapshot {
     pub refused_devices: u64,
     pub refused_interfaces: u64,
     pub history_dropped: u64,
+    /// Interfaces the engine linked into an approved or verified device (F11, U77).
+    pub joined_automatically: usize,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -105,6 +112,7 @@ impl IdentityState {
             key,
             collector: Mutex::new(Collector::new()),
             stats: Mutex::new(Stats::new()),
+            id_floor: Mutex::new(0),
         }))
     }
 
@@ -160,6 +168,10 @@ impl IdentityState {
             None => Registry::new(),
         };
         reg.retain(now, keep_days, history_days);
+        // A decision whose save failed is in the file, and its id must not be used again.
+        reg.next_decision_id = reg
+            .next_decision_id
+            .max(store::max_decision_id(&dir).saturating_add(1));
         let state = IdentityState::with_key(dir, reg, outcome, key);
         if fresh {
             if let Err(e) = state.save_if_due(now) {
@@ -229,7 +241,9 @@ impl IdentityState {
                 }
             }
         }
+        let floor = *lock(&self.0.id_floor);
         let decisions = self.with_registry(|reg| {
+            reg.next_decision_id = reg.next_decision_id.max(floor);
             let mut decisions = Vec::new();
             for o in &observations {
                 // Only an interface that had no device is correlated, once, after its evidence
@@ -298,20 +312,73 @@ impl IdentityState {
         d
     }
 
-    /// Reverts an automatic link by the id of its Decision: the interface goes back to a device
-    /// of its own and the pair is not offered again. Appends the revert Decision and marks the
-    /// original as reverted.
+    /// Reverts a Decision by its id. An automatic link of the engine goes back to a device of its
+    /// own and the pair is not offered again; an admin action is undone from its record (F19).
+    /// Appends the revert Decision and marks the original as reverted.
     pub fn revert(&self, decision_id: u64, now: u64) -> Result<Decision, String> {
         let original = store::load_decisions(&self.0.dir)
             .into_iter()
             .find(|d| d.id == decision_id)
             .ok_or_else(|| "no such decision".to_string())?;
+        if original.actor == registry::Actor::Admin {
+            let mut reg = lock(&self.0.registry);
+            let mut work = reg.clone();
+            work.next_decision_id = work.next_decision_id.max(*lock(&self.0.id_floor));
+            let done = actions::revert(&mut work, &original, now)?;
+            self.commit(&mut reg, work, &done, now)?;
+            store::mark_reverted(&self.0.dir, original.id, done.id)
+                .map_err(|_| "reverted, but the old record could not be marked".to_string())?;
+            return Ok(done);
+        }
         let done = self.with_registry(|reg| correlate::revert(reg, &original, now))?;
         store::append_decision(&self.0.dir, &done)
             .map_err(|_| "reverted, but the record could not be written".to_string())?;
         store::mark_reverted(&self.0.dir, original.id, done.id)
             .map_err(|_| "reverted, but the old record could not be marked".to_string())?;
         Ok(done)
+    }
+
+    /// One admin action on a device (design R080-1 section 5). The action is done on a copy of the
+    /// registry; its Decision (actor Admin) is appended to decisions.jsonl first, then the copy is
+    /// saved (the atomic write) and only then replaces the registry in memory. When the save
+    /// fails the registry stays as it was and the Decision is marked failed: never a half-applied
+    /// state. Logs the decision id and the action name, never a label.
+    pub fn act(&self, device: &DeviceId, action: Action, now: u64) -> Result<Decision, String> {
+        let mut reg = lock(&self.0.registry);
+        let mut work = reg.clone();
+        work.next_decision_id = work.next_decision_id.max(*lock(&self.0.id_floor));
+        let done = actions::apply(&mut work, device, &action, now)?;
+        self.commit(&mut reg, work, &done, now)?;
+        Ok(done)
+    }
+
+    /// Appends the Decision, saves `work`, then makes it the registry. On a failed save the
+    /// Decision is marked failed and `reg` is left alone.
+    fn commit(
+        &self,
+        reg: &mut Registry,
+        work: Registry,
+        done: &Decision,
+        now: u64,
+    ) -> Result<(), String> {
+        store::append_decision(&self.0.dir, done)
+            .map_err(|_| "the decision could not be recorded; nothing was changed".to_string())?;
+        if store::save(&self.0.dir, &work).is_err() {
+            let mut floor = lock(&self.0.id_floor);
+            *floor = (*floor).max(done.id.saturating_add(1));
+            drop(floor);
+            let _ = store::mark_failed(&self.0.dir, done.id);
+            lock(&self.0.stats).write_errors += 1;
+            eprintln!(
+                "pfarm: identity decision {} failed, registry not written",
+                done.id
+            );
+            return Err("the change could not be saved; nothing was changed".to_string());
+        }
+        *reg = work;
+        lock(&self.0.throttle).saved(now);
+        eprintln!("{}", actions::log_line(done));
+        Ok(())
     }
 
     /// Counts and states for the Health page.
@@ -329,6 +396,7 @@ impl IdentityState {
             refused_devices: r.refused_devices,
             refused_interfaces: r.refused_interfaces,
             history_dropped: r.history_dropped,
+            joined_automatically: correlate::joined_automatically_count(r),
         })
     }
 
@@ -412,6 +480,59 @@ mod tests {
         assert!(!dir.join(store::REGISTRY).exists());
         assert!(dir.join(store::KEY).exists());
         assert_eq!(s.save_if_due(5102), Ok(true), "the throttle starts over");
+    }
+
+    #[test]
+    fn a_failing_save_leaves_the_registry_and_marks_the_decision_failed() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("identity");
+        let mut reg = Registry::new();
+        let id = reg.observe(doc(1), None, 100).unwrap();
+        let s = IdentityState::new(dir.clone(), reg, LoadOutcome::Fresh);
+        // A directory where the registry's tmp file goes: the save fails, the append does not.
+        std::fs::create_dir_all(dir.join(store::TMP)).unwrap();
+        let before = s.with_registry(|r| serde_json::to_string(r).unwrap());
+        let act = Action::Rename {
+            label: "Kitchen".to_string(),
+        };
+        let e = s.act(&id, act.clone(), 500).unwrap_err();
+        assert!(e.contains("could not be saved"), "{e}");
+        assert!(!e.contains("Kitchen"));
+        assert_eq!(
+            s.with_registry(|r| serde_json::to_string(r).unwrap()),
+            before
+        );
+        let ds = store::load_decisions(&dir);
+        assert_eq!(ds.len(), 1, "the decision was appended before the save");
+        assert!(ds[0].failed && ds[0].actor == registry::Actor::Admin);
+        assert!(
+            s.revert(ds[0].id, 600).is_err(),
+            "a failed decision is not reverted"
+        );
+        // Once the save works the next action succeeds with a fresh id.
+        std::fs::remove_dir(dir.join(store::TMP)).unwrap();
+        let d = s.act(&id, act, 700).unwrap();
+        assert_ne!(d.id, ds[0].id);
+        assert_eq!(
+            s.with_registry(|r| r.device(&id).unwrap().label.clone()),
+            Some("Kitchen".to_string())
+        );
+        assert!(dir.join(store::REGISTRY).exists());
+        let all = store::load_decisions(&dir);
+        assert_eq!(all.len(), 2);
+        assert!(!all[1].failed);
+        let rev = s.revert(d.id, 800).unwrap();
+        assert_eq!(
+            s.with_registry(|r| r.device(&id).unwrap().label.clone()),
+            None
+        );
+        assert_eq!(store::load_decisions(&dir)[1].reverted_by, Some(rev.id));
+        // The revert is a Decision and can be reverted.
+        s.revert(rev.id, 900).unwrap();
+        assert_eq!(
+            s.with_registry(|r| r.device(&id).unwrap().label.clone()),
+            Some("Kitchen".to_string())
+        );
     }
 
     #[test]
