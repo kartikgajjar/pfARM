@@ -59,7 +59,7 @@ pub fn run(config: &Config) -> Result<(), String> {
         ))
         .with_traffic(traffic.clone())?
         .with_hash_file(config.hash_file.clone())?
-        .with_identity(identity)?;
+        .with_identity(identity.clone())?;
     state.set_helper_socket(&config.helper_socket);
     let app = web::router(state);
 
@@ -72,8 +72,14 @@ pub fn run(config: &Config) -> Result<(), String> {
             .await
             .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
         eprintln!("pfarm: serving https on {}", config.listen);
-        // The one background task: the Traffic sampler, every 60 s.
+        // Background tasks: the Traffic sampler, every 60 s.
         tokio::spawn(crate::traffic::run_sampler(traffic));
+        // The second one: the identity collectors, every 30 s, their I/O on the blocking pool.
+        let leases_file = config.leases_file.clone();
+        tokio::spawn(crate::traffic::every(
+            crate::identity::IDENTITY_TICK,
+            move || identity.tick(&leases_file, crate::identity::now_secs()),
+        ));
         accept_loop(listener, TlsAcceptor::from(tls), app, Limits::DEFAULT).await
     })
 }

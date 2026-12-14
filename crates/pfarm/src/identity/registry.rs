@@ -314,7 +314,13 @@ pub struct RejectedPair {
 fn is_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
     )
 }
 
@@ -510,17 +516,19 @@ impl Registry {
             Some(dev) => dev,
             None => {
                 let Some(id) = DeviceId::generate() else {
-                    self.refused_devices += 1;
+                    self.refused_devices = self.refused_devices.saturating_add(1);
                     return None;
                 };
                 if !self.make_room_device(now) {
-                    self.refused_devices += 1;
+                    self.refused_devices = self.refused_devices.saturating_add(1);
                     return None;
                 }
                 self.devices.push(Device::new(id, now));
                 if !self.add_interface(id, mac, Link::Auto { score: 100 }, now) {
-                    // No room for its interface: the device made for it goes again.
+                    // No room for its interface: the device made for it goes again, and the
+                    // new entry counts as refused (an eviction for it may already have happened).
                     self.devices.pop();
+                    self.refused_devices = self.refused_devices.saturating_add(1);
                     return None;
                 }
                 id
@@ -572,7 +580,7 @@ impl Registry {
             Self::MAC_HISTORY_TOTAL,
             |s| s.to,
         );
-        self.history_dropped += n;
+        self.history_dropped = self.history_dropped.saturating_add(n);
     }
 
     /// Evidence for a device: the same kind and value key is counted again, a new one is added
@@ -616,7 +624,7 @@ impl Registry {
             Self::EVIDENCE_TOTAL,
             |e| e.last_seen,
         );
-        self.history_dropped += n;
+        self.history_dropped = self.history_dropped.saturating_add(n);
         true
     }
 
@@ -725,7 +733,7 @@ impl Registry {
             Self::EVIDENCE_TOTAL,
             |e| e.last_seen,
         );
-        self.history_dropped += n;
+        self.history_dropped = self.history_dropped.saturating_add(n);
     }
 
     // -- internals ------------------------------------------------------------------------
@@ -757,8 +765,10 @@ impl Registry {
         let d = self.devices.remove(p);
         let before = self.interfaces.len();
         self.interfaces.retain(|i| i.device != d.id);
-        self.evicted_interfaces += (before - self.interfaces.len()) as u64;
-        self.evicted_devices += 1;
+        self.evicted_interfaces = self
+            .evicted_interfaces
+            .saturating_add((before - self.interfaces.len()) as u64);
+        self.evicted_devices = self.evicted_devices.saturating_add(1);
         self.drop_dangling();
         true
     }
@@ -788,11 +798,11 @@ impl Registry {
             return false;
         };
         let gone = self.interfaces.remove(p);
-        self.evicted_interfaces += 1;
+        self.evicted_interfaces = self.evicted_interfaces.saturating_add(1);
         if !self.interfaces.iter().any(|i| i.device == gone.device) {
             if let Some(dp) = self.device_pos(&gone.device) {
                 self.devices.remove(dp);
-                self.evicted_devices += 1;
+                self.evicted_devices = self.evicted_devices.saturating_add(1);
             }
         }
         self.drop_dangling();
@@ -801,7 +811,7 @@ impl Registry {
 
     fn add_interface(&mut self, device: DeviceId, mac: Mac, link: Link, now: u64) -> bool {
         if !self.make_room_interface(now, &device) {
-            self.refused_interfaces += 1;
+            self.refused_interfaces = self.refused_interfaces.saturating_add(1);
             return false;
         }
         self.interfaces.push(Interface {
@@ -854,7 +864,7 @@ impl Registry {
             Self::IP_HISTORY_TOTAL,
             |s| s.to,
         );
-        self.history_dropped += n;
+        self.history_dropped = self.history_dropped.saturating_add(n);
     }
 }
 
@@ -1193,6 +1203,55 @@ mod tests {
         r.add_rejected(d, m(299));
         assert_eq!(r.rejected.len(), 256);
         assert_eq!(r.rejected.front().unwrap().interface, m(44));
+    }
+
+    #[test]
+    fn zero_width_and_line_separator_characters_are_stripped() {
+        // F6: zero-width space, non-joiner, joiner, BOM, line and paragraph separators.
+        let s = "a\u{200b}b\u{200c}c\u{200d}d\u{feff}e\u{2028}f\u{2029}g";
+        assert_eq!(clean_text(s, 63), "abcdefg");
+    }
+
+    #[test]
+    fn counters_saturate_instead_of_wrapping() {
+        // F2: a counter at the maximum stays there.
+        let mut r = Registry::new();
+        r.refused_devices = u64::MAX;
+        r.refused_interfaces = u64::MAX;
+        r.evicted_devices = u64::MAX;
+        r.evicted_interfaces = u64::MAX;
+        r.history_dropped = u64::MAX;
+        for k in 0..(Registry::MAX_DEVICES as u32 + 40) {
+            r.observe(m(k), Some((ip(k), IpSource::Lease)), 1000 + u64::from(k));
+        }
+        // Everything is online at the last time, so the cap refuses the extra devices.
+        assert_eq!(r.refused_devices, u64::MAX);
+        let id = r.devices[0].id;
+        for k in 0..70u64 {
+            r.record_mac(&id, m(900 + k as u32), 5000 + k);
+        }
+        assert_eq!(r.history_dropped, u64::MAX);
+        r.sanitize();
+        assert_eq!(r.history_dropped, u64::MAX);
+        assert_eq!(r.evicted_devices, u64::MAX);
+    }
+
+    #[test]
+    fn a_new_device_refused_for_want_of_an_interface_slot_is_counted() {
+        let mut r = Registry::new();
+        // The device cap has room, the interface cap is full of approved devices' interfaces.
+        let first = r.observe(m(0), None, 1000).unwrap();
+        let mut n = 1u32;
+        while r.interfaces.len() < Registry::MAX_INTERFACES {
+            assert!(r.attach(&first, m(n), Link::Admin, 1000));
+            n += 1;
+        }
+        r.devices[0].approval = Approval::Approved;
+        let before = (r.refused_devices, r.refused_interfaces);
+        assert!(r.observe(m(5000), None, 100_000).is_none());
+        assert_eq!(r.devices.len(), 1, "the device made for it went again");
+        assert_eq!(r.refused_devices, before.0 + 1);
+        assert_eq!(r.refused_interfaces, before.1 + 1);
     }
 
     #[test]

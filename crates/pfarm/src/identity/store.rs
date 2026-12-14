@@ -14,6 +14,7 @@ pub const BAD: &str = "registry.json.bad";
 pub const TMP: &str = "registry.json.tmp";
 pub const DECISIONS: &str = "decisions.jsonl";
 pub const DECISIONS_TMP: &str = "decisions.jsonl.tmp";
+pub const DECISIONS_BAD: &str = "decisions.jsonl.bad";
 pub const KEY: &str = "identity.key";
 
 /// A registry.json over this is refused without being read whole.
@@ -64,7 +65,7 @@ fn not_found(e: &std::io::Error) -> bool {
 /// Creates the directory (mode 0700 on unix); a link or a file in its place is refused.
 pub fn ensure_dir(dir: &Path) -> Result<(), String> {
     match fs::symlink_metadata(dir) {
-        Ok(m) if m.is_dir() => return Ok(()),
+        Ok(m) if m.is_dir() => return tighten_dir(dir, &m),
         Ok(_) => {
             return Err(format!(
                 "identity: {} is not a directory (a link?)",
@@ -82,6 +83,21 @@ pub fn ensure_dir(dir: &Path) -> Result<(), String> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("identity: cannot set mode of {}: {e}", dir.display()))?;
     }
+    Ok(())
+}
+
+/// An existing directory is brought to mode 0700 (unix).
+fn tighten_dir(dir: &Path, meta: &fs::Metadata) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o777 != 0o700 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("identity: cannot set mode of {}: {e}", dir.display()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, meta);
     Ok(())
 }
 
@@ -124,6 +140,18 @@ enum Raw {
     Data(Vec<u8>),
 }
 
+/// Opens for reading without following a link in the last path part (F3, unix).
+fn open_read(path: &Path) -> std::io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+    }
+    o.open(path)
+}
+
 /// A regular file of at most `max` bytes, read without going past `max`.
 fn read_limited(path: &Path, max: u64) -> Raw {
     let meta = match fs::symlink_metadata(path) {
@@ -134,7 +162,7 @@ fn read_limited(path: &Path, max: u64) -> Raw {
     if !meta.is_file() || meta.len() > max {
         return Raw::Bad;
     }
-    let Ok(f) = File::open(path) else {
+    let Ok(f) = open_read(path) else {
         return Raw::Bad;
     };
     let mut buf = Vec::new();
@@ -155,11 +183,17 @@ fn parse(bytes: &[u8]) -> Option<Registry> {
     Some(r)
 }
 
-/// Renames the unusable registry.json to registry.json.bad (replacing an older one).
-fn set_aside(dir: &Path) {
-    let main = dir.join(REGISTRY);
-    if fs::rename(&main, dir.join(BAD)).is_err() {
-        let _ = fs::remove_file(&main);
+/// Renames the unusable registry.json to registry.json.bad (replacing an older one). When the
+/// rename fails the file stays where it is (it is evidence, never deleted) and the error is
+/// returned;  reports it and goes on with registry.json.prev.
+fn set_aside(dir: &Path) -> Result<(), String> {
+    fs::rename(dir.join(REGISTRY), dir.join(BAD))
+        .map_err(|e| format!("identity: cannot set {REGISTRY} aside as {BAD}: {e}"))
+}
+
+fn set_aside_or_say(dir: &Path) {
+    if let Err(e) = set_aside(dir) {
+        eprintln!("{e}");
     }
 }
 
@@ -167,6 +201,10 @@ fn set_aside(dir: &Path) {
 /// version it is set aside as .bad and registry.json.prev is tried. No registry is returned for
 /// `Fresh` and `Reset`; the caller starts a new one.
 pub fn load(dir: &Path) -> (Option<Registry>, LoadOutcome) {
+    // A link in place of the directory is never read through (F4).
+    if matches!(fs::symlink_metadata(dir), Ok(m) if !m.is_dir()) {
+        return (None, LoadOutcome::Reset);
+    }
     let mut trouble = false;
     match read_limited(&dir.join(REGISTRY), MAX_FILE) {
         Raw::Data(b) => {
@@ -174,11 +212,11 @@ pub fn load(dir: &Path) -> (Option<Registry>, LoadOutcome) {
                 return (Some(r), LoadOutcome::Loaded);
             }
             trouble = true;
-            set_aside(dir);
+            set_aside_or_say(dir);
         }
         Raw::Bad => {
             trouble = true;
-            set_aside(dir);
+            set_aside_or_say(dir);
         }
         Raw::Missing => {}
     }
@@ -302,7 +340,7 @@ pub fn append_decision(dir: &Path, d: &Decision) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut f = opts
         .open(&path)
@@ -335,8 +373,10 @@ pub fn load_decisions(dir: &Path) -> Vec<Decision> {
 /// has more.
 pub fn trim_decisions(dir: &Path) -> Result<(), String> {
     let path = dir.join(DECISIONS);
-    let Raw::Data(bytes) = read_limited(&path, MAX_DECISIONS_FILE) else {
-        return Ok(());
+    let bytes = match read_limited(&path, MAX_DECISIONS_FILE) {
+        Raw::Data(b) => b,
+        Raw::Missing => return Ok(()),
+        Raw::Bad => return set_aside_oversize_decisions(dir, &path),
     };
     let lines = decision_lines(&bytes);
     if lines.len() <= MAX_DECISIONS {
@@ -358,6 +398,18 @@ pub fn trim_decisions(dir: &Path) -> Result<(), String> {
     })?;
     sync_dir(dir);
     Ok(())
+}
+
+/// F1: a decisions.jsonl over the read limit is set aside as decisions.jsonl.bad (replacing an
+/// older one) so the file cannot grow without end; any other unreadable state is left alone.
+fn set_aside_oversize_decisions(dir: &Path, path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && m.len() > MAX_DECISIONS_FILE => {
+            fs::rename(path, dir.join(DECISIONS_BAD))
+                .map_err(|e| format!("identity: cannot set {DECISIONS} aside: {e}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn read_key(path: &Path) -> Result<Key, String> {
@@ -413,7 +465,15 @@ pub fn clear(dir: &Path) -> Cleared {
         }
         Err(_) => return out,
     }
-    for name in [REGISTRY, PREV, BAD, TMP, DECISIONS, DECISIONS_TMP] {
+    for name in [
+        REGISTRY,
+        PREV,
+        BAD,
+        TMP,
+        DECISIONS,
+        DECISIONS_TMP,
+        DECISIONS_BAD,
+    ] {
         let path = dir.join(name);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => match fs::remove_file(&path) {
@@ -758,5 +818,90 @@ mod tests {
         r.add_rejected(r.devices[0].id, doc(0));
         save(t.path(), &r).unwrap();
         assert_eq!(load(t.path()).0.unwrap(), r);
+    }
+
+    #[test]
+    fn an_oversize_decisions_file_is_set_aside_not_left_to_grow() {
+        // F1.
+        let t = dir();
+        let big = vec![b'x'; MAX_DECISIONS_FILE as usize + 1];
+        fs::write(t.path().join(DECISIONS), &big).unwrap();
+        trim_decisions(t.path()).unwrap();
+        assert!(!t.path().join(DECISIONS).exists());
+        assert_eq!(
+            fs::metadata(t.path().join(DECISIONS_BAD)).unwrap().len(),
+            big.len() as u64
+        );
+        // A new decision starts a fresh file; a second oversize file replaces the .bad one.
+        append_decision(t.path(), &decision(1)).unwrap();
+        assert_eq!(load_decisions(t.path()).len(), 1);
+        fs::write(t.path().join(DECISIONS), &big).unwrap();
+        save(t.path(), &reg(1)).unwrap();
+        assert!(!t.path().join(DECISIONS).exists());
+        assert!(t.path().join(DECISIONS_BAD).exists());
+        // clear removes it too.
+        assert!(clear(t.path()).files >= 2);
+        assert!(!t.path().join(DECISIONS_BAD).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_identity_directory_is_reset_without_reading_through_it() {
+        // F4.
+        let t = dir();
+        let real = t.path().join("real");
+        save(&real, &reg(2)).unwrap();
+        let link = t.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (r, outcome) = load(&link);
+        assert!(r.is_none());
+        assert_eq!(outcome, LoadOutcome::Reset);
+        assert!(
+            real.join(REGISTRY).exists(),
+            "nothing was renamed or removed"
+        );
+        assert_eq!(load(&real).1, LoadOutcome::Loaded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_set_aside_keeps_the_file_and_an_existing_directory_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = dir();
+        // The .bad name is a non-empty directory, so the rename fails.
+        fs::create_dir(t.path().join(BAD)).unwrap();
+        fs::write(t.path().join(BAD).join("x"), b"x").unwrap();
+        fs::write(t.path().join(REGISTRY), b"garbage").unwrap();
+        assert!(set_aside(t.path()).is_err());
+        let (r, outcome) = load(t.path());
+        assert!(r.is_none());
+        assert_eq!(outcome, LoadOutcome::Reset);
+        assert_eq!(fs::read(t.path().join(REGISTRY)).unwrap(), b"garbage");
+        // ensure_dir tightens an existing directory.
+        let d = t.path().join("open");
+        fs::create_dir(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_dir(&d).unwrap();
+        assert_eq!(
+            fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn a_registry_written_by_r2_without_newer_fields_still_loads() {
+        let t = dir();
+        fs::write(
+            t.path().join(REGISTRY),
+            br#"{"v":1,"devices":[],"interfaces":[]}"#,
+        )
+        .unwrap();
+        let (r, outcome) = load(t.path());
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        let r = r.unwrap();
+        assert_eq!(
+            (r.refused_devices, r.history_dropped, r.next_decision_id),
+            (0, 0, 1)
+        );
     }
 }

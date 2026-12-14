@@ -1,9 +1,10 @@
 //! Device identity: MAC address bits, keyed hashes of identifying values, and the registry of
 //! devices and interfaces with its files.
 //!
-//! There are no collectors, no scoring and no page yet: later rows tick the registry and show it.
+//! The collectors (`collect`) tick the registry every 30 s; there is no scoring and no page yet.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub mod collect;
 pub mod keyed;
 pub mod mac;
 pub mod registry;
@@ -13,8 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use registry::Registry;
+use collect::{Collector, Inputs, SourceStatus, SOURCE_NAMES};
+use keyed::Key;
+use registry::{EvidenceKind, Registry};
 use store::{Cleared, LoadOutcome, SaveThrottle};
+
+/// How often the collectors run.
+pub const IDENTITY_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub fn now_secs() -> u64 {
     SystemTime::now()
@@ -31,6 +37,47 @@ struct Inner {
     registry: Mutex<Registry>,
     throttle: Mutex<SaveThrottle>,
     outcome: LoadOutcome,
+    /// Keyed hashes of client ids; None when the key file could not be used.
+    key: Option<Key>,
+    /// Stamps and the queue: held by the tick for its whole run (the I/O is in it).
+    collector: Mutex<Collector>,
+    /// What Health reads: kept apart so a page never waits for a source.
+    stats: Mutex<Stats>,
+}
+
+#[derive(Debug, Clone)]
+struct Stats {
+    sources: [SourceStatus; 3],
+    queue_drops: u64,
+    write_errors: u64,
+    write_failing: bool,
+}
+
+impl Stats {
+    fn new() -> Stats {
+        Stats {
+            sources: SOURCE_NAMES.map(SourceStatus::new),
+            queue_drops: 0,
+            write_errors: 0,
+            write_failing: false,
+        }
+    }
+}
+
+/// What the Health page shows: counts and states, never an address or a name.
+#[derive(Debug, Clone)]
+pub struct IdentitySnapshot {
+    pub outcome: LoadOutcome,
+    pub devices: usize,
+    pub interfaces: usize,
+    pub sources: Vec<SourceStatus>,
+    pub queue_drops: u64,
+    pub write_errors: u64,
+    pub evicted_devices: u64,
+    pub evicted_interfaces: u64,
+    pub refused_devices: u64,
+    pub refused_interfaces: u64,
+    pub history_dropped: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -39,11 +86,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl IdentityState {
     pub fn new(dir: PathBuf, registry: Registry, outcome: LoadOutcome) -> IdentityState {
+        IdentityState::with_key(dir, registry, outcome, None)
+    }
+
+    fn with_key(
+        dir: PathBuf,
+        registry: Registry,
+        outcome: LoadOutcome,
+        key: Option<Key>,
+    ) -> IdentityState {
         IdentityState(Arc::new(Inner {
             dir,
             registry: Mutex::new(registry),
             throttle: Mutex::new(SaveThrottle::default()),
             outcome,
+            key,
+            collector: Mutex::new(Collector::new()),
+            stats: Mutex::new(Stats::new()),
         }))
     }
 
@@ -56,6 +115,25 @@ impl IdentityState {
         keep_days: u32,
         history_days: u32,
         now: u64,
+    ) -> IdentityState {
+        IdentityState::open_with(
+            dir,
+            leases_file,
+            keep_days,
+            history_days,
+            now,
+            &crate::devices::read_arp,
+        )
+    }
+
+    /// `open` with the ARP table given (tests pass a fixture instead of the host's table).
+    pub fn open_with(
+        dir: PathBuf,
+        leases_file: &Path,
+        keep_days: u32,
+        history_days: u32,
+        now: u64,
+        read_arp: &dyn Fn() -> std::io::Result<String>,
     ) -> IdentityState {
         let key = match store::load_or_create_key(&dir) {
             Ok(k) => Some(k),
@@ -72,7 +150,7 @@ impl IdentityState {
                 let leases = crate::devices::read_small(leases_file)
                     .map(|t| crate::devices::parse_leases_keyed(&t, key.as_ref()))
                     .unwrap_or_default();
-                let arp = crate::devices::read_arp()
+                let arp = read_arp()
                     .map(|t| crate::devices::parse_arp(&t))
                     .unwrap_or_default();
                 Registry::seed(&leases, &arp, now)
@@ -80,7 +158,7 @@ impl IdentityState {
             None => Registry::new(),
         };
         reg.retain(now, keep_days, history_days);
-        let state = IdentityState::new(dir, reg, outcome);
+        let state = IdentityState::with_key(dir, reg, outcome, key);
         if fresh {
             if let Err(e) = state.save_if_due(now) {
                 eprintln!("{e}");
@@ -113,6 +191,83 @@ impl IdentityState {
         lock(&self.0.throttle).save_if_due(&self.0.dir, &reg, now)
     }
 
+    /// One collector run: reads the leases file, the ARP table and the neighbour table, coalesces
+    /// the facts, applies them to the registry and saves it when a save is due. A source that
+    /// fails adds nothing (devices stay as they are) and is shown as not available; a failed
+    /// save is counted and tried again at the next tick. Meant to run on a blocking thread.
+    pub fn tick(&self, leases_file: &Path, now: u64) {
+        let arp = crate::devices::read_arp;
+        let neigh = collect::read_neigh;
+        self.tick_with(
+            &Inputs {
+                leases_file,
+                arp: &arp,
+                neigh: &neigh,
+            },
+            now,
+        );
+    }
+
+    /// `tick` with the readers given.
+    pub fn tick_with(&self, inputs: &Inputs, now: u64) {
+        let mut collector = lock(&self.0.collector);
+        let ok = collector.collect(inputs, self.0.key.as_ref(), now);
+        let observations = collector.queue.drain();
+        let drops = collector.queue.drops();
+        drop(collector);
+        {
+            let mut stats = lock(&self.0.stats);
+            stats.queue_drops = drops;
+            for (status, ok) in stats.sources.iter_mut().zip(ok) {
+                let was_down = !status.available && status.failures > 0;
+                if status.record(ok, now) {
+                    eprintln!("pfarm: identity source {} is not available", status.name);
+                } else if ok && was_down {
+                    eprintln!("pfarm: identity source {} is available again", status.name);
+                }
+            }
+        }
+        self.with_registry(|reg| {
+            for o in &observations {
+                let id = reg.observe(o.mac, o.ip, o.at);
+                if let (Some(id), Some(key)) = (id, o.client_id) {
+                    reg.add_evidence(&id, EvidenceKind::ClientId, key, None, o.at);
+                }
+            }
+        });
+        let saved = self.save_if_due(now);
+        let mut stats = lock(&self.0.stats);
+        match saved {
+            Ok(_) => stats.write_failing = false,
+            Err(_) => {
+                stats.write_errors = stats.write_errors.saturating_add(1);
+                if !stats.write_failing {
+                    // Fixed text: the error itself may name a path.
+                    eprintln!("pfarm: identity registry could not be written; trying again");
+                }
+                stats.write_failing = true;
+            }
+        }
+    }
+
+    /// Counts and states for the Health page.
+    pub fn snapshot(&self) -> IdentitySnapshot {
+        let stats = lock(&self.0.stats).clone();
+        self.with_registry(|r| IdentitySnapshot {
+            outcome: self.0.outcome,
+            devices: r.devices.len(),
+            interfaces: r.interfaces.len(),
+            sources: stats.sources.to_vec(),
+            queue_drops: stats.queue_drops,
+            write_errors: stats.write_errors,
+            evicted_devices: r.evicted_devices,
+            evicted_interfaces: r.evicted_interfaces,
+            refused_devices: r.refused_devices,
+            refused_interfaces: r.refused_interfaces,
+            history_dropped: r.history_dropped,
+        })
+    }
+
     /// Reset data: deletes the identity files (not the key) and empties the registry in memory.
     pub fn reset(&self) -> Cleared {
         let mut reg = lock(&self.0.registry);
@@ -126,6 +281,29 @@ impl IdentityState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
+
+    const ARP_FIXTURE: &str =
+        "IP address       HW type     Flags       HW address            Mask     Device\n\
+         192.0.2.50       0x1         0x2         00:00:5e:00:53:50     *        br-lan\n";
+
+    /// `open` with a fixed ARP table: a test never reads the host's.
+    fn open_fixture(dir: PathBuf, leases: &Path, now: u64) -> IdentityState {
+        let arp = || Ok(ARP_FIXTURE.to_string());
+        IdentityState::open_with(dir, leases, 90, 30, now, &arp)
+    }
+
+    fn doc(n: u8) -> mac::Mac {
+        mac::Mac([0, 0, 0x5e, 0, 0x53, n])
+    }
+
+    fn no_arp() -> io::Result<String> {
+        Err(io::Error::other("none"))
+    }
+
+    fn no_neigh() -> Result<String, String> {
+        Err("none".to_string())
+    }
 
     #[test]
     fn first_start_seeds_from_the_leases_and_saves_once_then_loads() {
@@ -138,17 +316,17 @@ mod tests {
         )
         .unwrap();
         let dir = t.path().join("state/identity");
-        let s = IdentityState::open(dir.clone(), &leases, 90, 30, 5000);
+        let s = open_fixture(dir.clone(), &leases, 5000);
         assert_eq!(s.outcome(), LoadOutcome::Fresh);
         assert_eq!(s.dir(), dir.as_path());
-        // At least the two leased devices (a neighbour table of the machine may add more).
+        // The two leased devices and the one of the ARP fixture.
         let n = s.with_registry(|r| r.devices.len());
-        assert!(n >= 2);
+        assert_eq!(n, 3);
         assert!(dir.join(store::REGISTRY).exists());
         assert!(dir.join(store::KEY).exists());
         // The second start loads and does not seed again.
         std::fs::write(&leases, "").unwrap();
-        let s2 = IdentityState::open(dir.clone(), &leases, 90, 30, 5001);
+        let s2 = open_fixture(dir.clone(), &leases, 5001);
         assert_eq!(s2.outcome(), LoadOutcome::Loaded);
         assert_eq!(s2.with_registry(|r| r.devices.len()), n);
     }
@@ -158,7 +336,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("identity");
         let leases = t.path().join("none");
-        let s = IdentityState::open(dir.clone(), &leases, 90, 30, 5000);
+        let s = open_fixture(dir.clone(), &leases, 5000);
         s.with_registry(|r| {
             r.observe(mac::Mac([0, 0, 0x5e, 0, 0x53, 7]), None, 5000);
         });
@@ -177,13 +355,217 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("identity");
         let leases = t.path().join("none");
-        let s = IdentityState::open(dir.clone(), &leases, 90, 30, 5000);
+        let s = open_fixture(dir.clone(), &leases, 5000);
         s.with_registry(|r| {
             r.observe(mac::Mac([0, 0, 0x5e, 0, 0x53, 7]), None, 5000);
         });
         s.save_if_due(5100).unwrap();
         let later = 5000 + 100 * 86_400;
-        let s2 = IdentityState::open(dir, &leases, 90, 30, later);
+        let s2 = open_fixture(dir, &leases, later);
         assert_eq!(s2.with_registry(|r| r.devices.len()), 0);
+    }
+
+    #[test]
+    fn a_tick_applies_leases_arp_and_neighbours_and_the_client_id_becomes_evidence() {
+        let t = tempfile::tempdir().unwrap();
+        let leases = t.path().join("dhcp.leases");
+        std::fs::write(
+            &leases,
+            "4102444800 00:00:5e:00:53:01 192.0.2.10 host-a 01:00:00:5e:00:53:01\n",
+        )
+        .unwrap();
+        let s = open_fixture(t.path().join("identity"), &leases, 5000);
+        let arp = || Ok(ARP_FIXTURE.to_string());
+        let neigh = || {
+            Ok(
+                r#"[{"dst":"2001:db8::7","lladdr":"00:00:5e:00:53:07","state":["STALE"]},
+{"dst":"192.0.2.10","lladdr":"00:00:5e:00:53:01","state":["REACHABLE"]}]"#
+                    .to_string(),
+            )
+        };
+        s.tick_with(
+            &Inputs {
+                leases_file: &leases,
+                arp: &arp,
+                neigh: &neigh,
+            },
+            6000,
+        );
+        s.with_registry(|r| {
+            assert_eq!(
+                r.devices.len(),
+                3,
+                "the lease, the ARP row, the IPv6 neighbour"
+            );
+            let i = r.interface(&doc(7)).unwrap();
+            assert_eq!(
+                i.ip_history.back().unwrap().src,
+                registry::IpSource::Neighbour
+            );
+            assert!(i.ip_history.back().unwrap().ip.is_ipv6());
+            let one = r.interface(&doc(1)).unwrap();
+            assert_eq!(one.last_seen, 6000);
+            let d = r.device(&one.device).unwrap();
+            assert_eq!(d.evidence.len(), 1);
+            assert_eq!(d.evidence[0].kind, EvidenceKind::ClientId);
+            assert!(r.interface(&doc(0x50)).is_some());
+        });
+        let snap = s.snapshot();
+        assert!(snap.sources.iter().all(|x| x.available && x.failures == 0));
+        assert_eq!(snap.queue_drops, 0);
+    }
+
+    #[test]
+    fn scenario_g_failed_sources_are_not_available_devices_stay_and_nothing_is_decided() {
+        let t = tempfile::tempdir().unwrap();
+        let leases = t.path().join("dhcp.leases");
+        std::fs::write(
+            &leases,
+            "4102444800 00:00:5e:00:53:01 192.0.2.10 host-a *\n\
+             4102444800 00:00:5e:00:53:02 192.0.2.11 host-b *\n",
+        )
+        .unwrap();
+        let dir = t.path().join("identity");
+        let s = open_fixture(dir.clone(), &leases, 5000);
+        let before = s.with_registry(|r| (r.devices.len(), r.interfaces.len()));
+        assert_eq!(before.0, 3);
+        // The leases file goes away and ip fails; the ARP table is still readable.
+        std::fs::remove_file(&leases).unwrap();
+        let arp = || Ok(ARP_FIXTURE.to_string());
+        let neigh = no_neigh;
+        let down = Inputs {
+            leases_file: &leases,
+            arp: &arp,
+            neigh: &neigh,
+        };
+        s.tick_with(&down, 6000);
+        s.tick_with(&down, 6030);
+        let snap = s.snapshot();
+        let by_name = |n: &str| snap.sources.iter().find(|x| x.name == n).copied().unwrap();
+        assert!(!by_name("leases").available);
+        assert!(!by_name("neigh").available);
+        assert!(by_name("arp").available);
+        assert_eq!(
+            (by_name("leases").failures, by_name("neigh").failures),
+            (2, 2)
+        );
+        assert_eq!(by_name("arp").failures, 0);
+        assert_eq!(
+            s.with_registry(|r| (r.devices.len(), r.interfaces.len())),
+            before,
+            "no device or interface came from the failed sources, none was lost"
+        );
+        assert!(
+            !dir.join(store::DECISIONS).exists(),
+            "no decision was written"
+        );
+        assert!(store::load_decisions(&dir).is_empty());
+        // Everything fails: still the same devices.
+        let arp_down = no_arp;
+        let all_down = Inputs {
+            leases_file: &leases,
+            arp: &arp_down,
+            neigh: &neigh,
+        };
+        s.tick_with(&all_down, 6060);
+        assert!(s.snapshot().sources.iter().all(|x| !x.available));
+        assert_eq!(s.with_registry(|r| r.devices.len()), before.0);
+        // The sources come back.
+        std::fs::write(
+            &leases,
+            "4102444800 00:00:5e:00:53:01 192.0.2.10 host-a *\n",
+        )
+        .unwrap();
+        let neigh_up = || Ok("[]".to_string());
+        let up = Inputs {
+            leases_file: &leases,
+            arp: &arp,
+            neigh: &neigh_up,
+        };
+        s.tick_with(&up, 6090);
+        let snap = s.snapshot();
+        assert!(snap.sources.iter().all(|x| x.available), "{snap:?}");
+        let leases_now = snap.sources.iter().find(|x| x.name == "leases").unwrap();
+        assert_eq!(leases_now.failures, 3, "the count of the outage is kept");
+        assert_eq!(leases_now.last_ok, Some(6090));
+        assert_eq!(s.with_registry(|r| r.devices.len()), before.0);
+    }
+
+    #[test]
+    fn a_failed_save_is_counted_and_tried_again_at_the_next_tick() {
+        let t = tempfile::tempdir().unwrap();
+        // A file where the directory should be: every save fails.
+        let dir = t.path().join("identity");
+        std::fs::write(&dir, b"in the way").unwrap();
+        let s = IdentityState::new(dir.clone(), Registry::new(), LoadOutcome::Fresh);
+        let leases = t.path().join("none");
+        let (arp, neigh) = (no_arp, no_neigh);
+        let inp = Inputs {
+            leases_file: &leases,
+            arp: &arp,
+            neigh: &neigh,
+        };
+        s.tick_with(&inp, 1000);
+        s.tick_with(&inp, 1030);
+        assert_eq!(
+            s.snapshot().write_errors,
+            2,
+            "not throttled after a failure"
+        );
+        std::fs::remove_file(&dir).unwrap();
+        s.tick_with(&inp, 1060);
+        assert!(dir.join(store::REGISTRY).exists());
+        assert_eq!(s.snapshot().write_errors, 2);
+        // Within a minute of the good save no further write is tried.
+        s.tick_with(&inp, 1070);
+        assert_eq!(s.snapshot().write_errors, 2);
+    }
+
+    #[test]
+    fn sixty_devices_from_three_sources_apply_quickly() {
+        let t = tempfile::tempdir().unwrap();
+        let leases = t.path().join("dhcp.leases");
+        let mut text = String::new();
+        let mut arp_text = String::from("IP address HW type Flags HW address Mask Device\n");
+        let mut neigh_items = Vec::new();
+        for n in 1..=60u32 {
+            text.push_str(&format!(
+                "4102444800 00:00:5e:00:53:{n:02x} 192.0.2.{n} h{n} *\n"
+            ));
+            arp_text.push_str(&format!(
+                "192.0.2.{n} 0x1 0x2 00:00:5e:00:53:{n:02x} * br-lan\n"
+            ));
+            neigh_items.push(format!(
+                r#"{{"dst":"2001:db8::{n:x}","lladdr":"00:00:5e:00:53:{n:02x}","state":["REACHABLE"]}}"#
+            ));
+        }
+        let neigh_text = format!("[{}]", neigh_items.join(","));
+        std::fs::write(&leases, text).unwrap();
+        let s = IdentityState::new(
+            t.path().join("identity"),
+            Registry::new(),
+            LoadOutcome::Fresh,
+        );
+        assert_eq!(
+            s.save_if_due(1000),
+            Ok(true),
+            "so the tick below does not write"
+        );
+        let (arp, neigh) = (|| Ok(arp_text.clone()), || Ok(neigh_text.clone()));
+        let start = std::time::Instant::now();
+        s.tick_with(
+            &Inputs {
+                leases_file: &leases,
+                arp: &arp,
+                neigh: &neigh,
+            },
+            1001,
+        );
+        let took = start.elapsed();
+        assert_eq!(s.with_registry(|r| r.devices.len()), 60);
+        // Not a benchmark (R4 owns the 5 ms one): a bound that a debug build on a loaded
+        // machine still meets.
+        eprintln!("collect and apply, 60 devices, 3 sources: {took:?}");
+        assert!(took < std::time::Duration::from_millis(50), "{took:?}");
     }
 }
