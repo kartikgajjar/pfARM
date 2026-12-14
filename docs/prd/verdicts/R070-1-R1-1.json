@@ -1,0 +1,53 @@
+{
+  "item": "R070-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "397a61c6548ab612ea231c178eb50fa6649740881f3d31a91c50e09d130cb22f",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/devices.rs": "a1de2d747ae7ba5ec8407122666d802124471734",
+    "crates/pfarm/src/identity.rs": "6cd249630acdc995ccb9e8ae40cd038f060b8244",
+    "crates/pfarm/src/identity/keyed.rs": "cf29ea7f40a023401c67f11d5d7e04a2d2d1fdde",
+    "crates/pfarm/src/identity/mac.rs": "d8ccf47f071deb0ff7c17b415f311dbdc98150f6",
+    "crates/pfarm/src/main.rs": "03abb0af45d39a4cdb772e264bd2384d37bfbeb8"
+  },
+  "head": "c0e12d4a8b76e8c4e75af0e2aaab1f6861fa34b8",
+  "checked": [
+    {
+      "bar": "A pure function classifies a MAC as broadcast, invalid (all zero), multicast (bit 0 of the first octet), local unicast (bit 1) or global unicast; a table test covers every class with MACs from 00:00:5e:00:53:00/24 and edge octets (02, 03, fe, ff).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity/mac.rs classify(): checks broadcast, then all-zero, then bit 0, then bit 1, otherwise global, as the brief orders them. Test identity::mac::tests::classify_table covers ff..ff (Broadcast), 00..00 (Invalid), 00:00:5e:00:53:00 and :ff (GlobalUnicast), and first octets 00/01/02/03/fc/fe/ff with the 00:5e:00:53:01 tail. All five classes are covered. cargo test --all exited 0."
+    },
+    {
+      "bar": "parse_leases keeps the dnsmasq client-id field (absent shown as \"*\" gives None); it is never shown, only a keyed hash (per-install random key) is kept; tests with missing, \"*\", over-long and non-hex client-ids; existing lease tests still pass.",
+      "result": "met",
+      "evidence": "devices.rs: Lease.client_id is Option<ValueKey>. parse_leases_keyed stores only value_key(k, b\"client-id\", bytes). decode_client_id returns None for '*', empty/odd/non-hex groups and more than 255 bytes. The raw text is never stored. ValueKey and Key Debug print '..' (keyed.rs). Key::generate uses getrandom. parse_leases(text) calls parse_leases_keyed(text, None), as the brief's interface says. Tests: client_id_missing_star_and_unkeyed_give_none, client_id_bad_forms_give_none (zz, 0x, empty group, 3-digit, trailing/leading colon, 255 accepted, 256 and 1000 refused), client_id_hash_depends_on_key_and_value. The existing lease, ARP and merge tests are unchanged and pass (linux_proof 334 passed, 0 failed). SipHash-2-4 is checked against reference vectors for lengths 0, 1, 7, 8, 15 and 63; the constants match vectors.h and the paper example."
+    },
+    {
+      "bar": "Multicast, broadcast and invalid MACs never become interfaces (test); the page wording for a local unicast MAC is \"Private MAC\", never \"suspicious\"; python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "identity::mac::tests::only_unicast_becomes_interface checks is_interface false for Broadcast/Invalid/Multicast (including octets 01/03/ff) and true for unicast. identity::mac::tests::labels checks label(LocalUnicast) == \"Private MAC\" and that no label contains 'suspicious'. Proof: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof exit 0 (4 binaries, 0 failed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "is_interface and label are not yet wired into devices.rs or any page. The Bar is met at the function level, as the brief intended ('no page change'). R2 must actually use is_interface in the device merge, and use label for the page wording, so the Bar's intent holds end to end.",
+      "file": "crates/pfarm/src/identity/mac.rs"
+    },
+    {
+      "severity": "note",
+      "text": "siphash24 uses slice::as_chunks, stable since Rust 1.88. The pinned toolchain is 1.99.1 (.github/rust-version), so this is fine; it only matters if the toolchain pin is ever lowered.",
+      "file": "crates/pfarm/src/identity/keyed.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Scope, privacy and security are clean. Only the five listed product files changed, and no Cargo files were touched (no new dependency). Test data uses only 00:00:5e:00:53:xx, 192.0.2.10 and synthetic client-ids. No secrets, no shell or nft calls, nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R070-1-R1-1",
+  "time": "2026-12-14T00:18:24-08:00"
+}
