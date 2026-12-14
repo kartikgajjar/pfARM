@@ -1,0 +1,59 @@
+{
+  "item": "R060-2",
+  "row": "R2",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "7943ca86725c6763d57e21180105e7c20c295dc35bda07997d38953825f70dd9",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/snapshot.rs": "c53a2f2aaf888263048a6dcb6042839689c48b9a",
+    "crates/pfarm/src/traffic.rs": "bb6d38cb7883399e55aca727b4e69a279e39c6a9",
+    "crates/pfarm/src/trends.rs": "ef8dc235b80e294cd2a5d81b957b128388dd7dde",
+    "crates/pfarm/src/trends/heat.rs": "f1c78b35c834df44cd0ee0c76bd5e4bd53fa7a84",
+    "crates/pfarm/static/style.css": "a1daec3c3cc6652aa397f1eb7233fcabfea58daf",
+    "crates/pfarm/templates/trends.html": "07b6f7d2fc4f2c5b696db095266fa1dae604ff3f"
+  },
+  "head": "7f2e26d45e4705f5b97579b6e46cc0a979a36f90",
+  "checked": [
+    {
+      "bar": "Overview shows a weekday x hour table of 168 cells in the display zone over the last 28 complete days. Each cell shows the average WAN bytes per hour over present samples, the sample count in its title, one of 6 shade classes and the value as text. A cell with no present sample is hatched, says no data and never shows 0 (tests).",
+      "result": "met",
+      "evidence": "snapshot.rs:213-216 builds heat[weekday(day)][hour_of_day] only for (today-HEAT_DAYS..today), which is 28 complete display days computed with snapshot::local(hour, offset). Cell::average (snapshot.rs:77-79) returns None when count==0. The trends.rs test the_overview_heatmap_has_168_cells_and_marks_missing_ones checks 168 cells, 161 heat-none, the caption with the zone and the pass count. heat.rs unit tests cover the quantile shades (all equal, one cell, all missing, typical, zero is heat-0). The template renders a td class/title with the sample count, span.sr text, and 'no data' for heat-none. style.css hatches heat-none with repeating-linear-gradient."
+    },
+    {
+      "bar": "/trends?device=<ip> shows the same table for that device (test).",
+      "result": "met",
+      "evidence": "heat.rs device_cells uses the same 28-day window and weekday/hour mapping over snap.daily hours with DailyHour::device(ip). The trends.rs:949 test the_device_heatmap_equals_the_overview_on_one_device_data passes. Further tests check device name escaping, the folded-device note and no heatmap before the first load."
+    },
+    {
+      "bar": "The table is read from the snapshot only, scrolls in its own box, and causes no horizontal page overflow at 390/820/1280 px. No <script>, no on*, no style=. python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "page_heat reads only snap.heat / snap.daily from the Arc snapshot, and traffic.rs trends_with sets page.heat from the snapshot. The template wraps each table in <div class=\"scroll\"><table class=\"heat\">, and the template test asserts both tables sit inside div.scroll and the template has no style= or <script. The assert_no_event_attributes / assert_plain_svg_page checks pass. The CSS uses 1.25rem cells, a flex-wrap legend and no min-width. fmt, clippy -D warnings, cargo test --all and linux_proof (294 passed, 0 failed) all exit 0. The pixel widths come from CSS reasoning and were not measured in a browser (see note)."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "The 390/820/1280 px no-overflow claim rests on the CSS: a 24 x 1.25rem table inside div.scroll (overflow-x auto) and a flex-wrap legend. No rendered page was measured. The lab or the user may want a visual check at those widths.",
+      "file": "crates/pfarm/static/style.css"
+    },
+    {
+      "severity": "note",
+      "text": "On the device page an hour with a WAN line where the device is absent counts as a present sample with 0 B (DailyHour::device returns [0,0]). A device never seen in the window therefore gets a table of '0 B' cells rather than 'no data' or a note. A test asserts this for 192.0.2.99. It can be defended (the hour was recorded and the device moved nothing), but it differs from the overview's 'never 0 for missing' semantics and could be stated in the page text or DECISIONS.",
+      "file": "crates/pfarm/src/trends/heat.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Scope stays within the brief's files: snapshot.rs (doc comment only), trends/heat.rs (new), trends.rs, traffic.rs (two old tests set heat=None), style.css and templates/trends.html. No home-network values: the tests use 192.0.2.x. No live router was touched, there are no new routes and no shell or nft calls."
+    }
+  ],
+  "evidence": ".factory/evidence/R060-2-R2-1",
+  "time": "2026-12-13T19:20:36-08:00"
+}
