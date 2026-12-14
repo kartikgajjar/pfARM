@@ -1729,17 +1729,18 @@
           "human_look": false,
           "brief": "docs/briefs/R080-1-R2.md",
           "timing": {
-            "wall_s": 1579,
+            "wall_s": 1975,
             "first": "2026-12-14T13:43:52-08:00",
-            "last": "2026-12-14T14:10:11-08:00",
+            "last": "2026-12-14T14:16:47-08:00",
             "steps": {
               "status.ready": 1.2,
               "start.worktree_add": 0.3,
               "dispatch.start": 1.2,
-              "verify.proof": 295.9,
-              "verify.verifier_call": 247.8,
-              "dispatch.verify": 547.7,
-              "dispatch.integrate": 1.5
+              "verify.proof": 414.6,
+              "verify.verifier_call": 323.0,
+              "dispatch.verify": 742.9,
+              "dispatch.integrate": 9.6,
+              "integrate.gate": 0.8
             },
             "marks": [
               "lead.brief_ready",
@@ -1747,6 +1748,8 @@
               "lead.dev_done",
               "lead.dev_returned",
               "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned",
               "lead.dev_done",
               "lead.dev_returned",
               "lead.dev_done"
@@ -1769,9 +1772,9 @@
           "human_look": true,
           "brief": "docs/briefs/R080-1-R3.md",
           "timing": {
-            "wall_s": 405,
+            "wall_s": 931,
             "first": "2026-12-14T14:00:03-08:00",
-            "last": "2026-12-14T14:06:48-08:00",
+            "last": "2026-12-14T14:15:34-08:00",
             "steps": {
               "status.ready": 3.9,
               "dispatch.start": 2.3,
@@ -1779,7 +1782,8 @@
             },
             "marks": [
               "lead.brief_ready",
-              "lead.dev_spawned"
+              "lead.dev_spawned",
+              "lead.dev_done"
             ]
           }
         },
@@ -1829,9 +1833,9 @@
           "human_look": false,
           "brief": "docs/briefs/R080-1-R6.md",
           "timing": {
-            "wall_s": 23,
+            "wall_s": 340,
             "first": "2026-12-14T14:09:46-08:00",
-            "last": "2026-12-14T14:10:09-08:00",
+            "last": "2026-12-14T14:15:26-08:00",
             "steps": {
               "status.ready": 1.8,
               "start.worktree_add": 0.3,
@@ -1839,7 +1843,8 @@
             },
             "marks": [
               "lead.brief_ready",
-              "lead.dev_spawned"
+              "lead.dev_spawned",
+              "lead.dev_done"
             ]
           }
         }
