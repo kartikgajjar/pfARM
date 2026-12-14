@@ -1687,7 +1687,28 @@
             "python tools/dev.py check passes"
           ],
           "human_look": false,
-          "brief": "docs/briefs/R080-1-R1.md"
+          "brief": "docs/briefs/R080-1-R1.md",
+          "timing": {
+            "wall_s": 1285,
+            "first": "2026-12-14T13:43:51-08:00",
+            "last": "2026-12-14T14:05:16-08:00",
+            "steps": {
+              "status.ready": 2.5,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.8,
+              "verify.proof": 158.4,
+              "verify.verifier_call": 114.9,
+              "dispatch.verify": 275.4,
+              "dispatch.integrate": 0.1
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_spawned",
+              "lead.dev_done"
+            ]
+          }
         },
         {
           "id": "R2",
@@ -1705,7 +1726,28 @@
             "python tools/dev.py check passes"
           ],
           "human_look": false,
-          "brief": "docs/briefs/R080-1-R2.md"
+          "brief": "docs/briefs/R080-1-R2.md",
+          "timing": {
+            "wall_s": 1246,
+            "first": "2026-12-14T13:43:52-08:00",
+            "last": "2026-12-14T14:04:38-08:00",
+            "steps": {
+              "status.ready": 1.2,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.2,
+              "verify.proof": 234.0,
+              "verify.verifier_call": 151.0,
+              "dispatch.verify": 387.8
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned",
+              "lead.dev_spawned",
+              "lead.dev_done"
+            ]
+          }
         },
         {
           "id": "R3",
@@ -1720,7 +1762,19 @@
             "A render test builds a page of 50 rows within 20 ms at 60 and at 256 devices",
             "python tools/dev.py check passes"
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/R080-1-R3.md",
+          "timing": {
+            "wall_s": 11,
+            "first": "2026-12-14T14:00:03-08:00",
+            "last": "2026-12-14T14:00:14-08:00",
+            "steps": {
+              "status.ready": 1.7
+            },
+            "marks": [
+              "lead.brief_ready"
+            ]
+          }
         },
         {
           "id": "R4",
