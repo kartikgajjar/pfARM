@@ -1286,7 +1286,26 @@
             "No horizontal page overflow at 390, 820 and 1280 px wide (the human look checks it)."
           ],
           "human_look": true,
-          "brief": "docs/briefs/R060-1-R2.md"
+          "brief": "docs/briefs/R060-1-R2.md",
+          "timing": {
+            "wall_s": 2759,
+            "first": "2026-12-13T17:55:15-08:00",
+            "last": "2026-12-13T18:41:14-08:00",
+            "steps": {
+              "status.ready": 0.7,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 0.9,
+              "verify.proof": 142.9,
+              "verify.verifier_call": 125.4,
+              "dispatch.verify": 270.4,
+              "dispatch.look": 0.1
+            },
+            "marks": [
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned"
+            ]
+          }
         },
         {
           "id": "R3",
