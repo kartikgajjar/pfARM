@@ -210,3 +210,10 @@
 {"time": "2026-12-13T19:57:57-08:00", "item": "R060-2", "kind": "human-look", "row": "R3", "note": "User looked at screenshots of R3 (overview sparklines and the device drill-down, synthetic data, 1280 px) and said: Integrate R3"}
 {"time": "2026-12-13T19:58:00-08:00", "item": "R060-2", "kind": "integrate-start", "pid": 108200, "note": "working level A0"}
 {"time": "2026-12-13T19:58:02-08:00", "item": "R060-2", "kind": "merged", "row": "R3"}
+{"time": "2026-12-13T17:24:50-08:00", "item": "R060-3", "kind": "item-added", "note": "Trends phase 3, simple insights: deterministic findings precomputed with the aggregates (#11)"}
+{"time": "2026-12-13T18:46:54-08:00", "item": "R060-3", "kind": "row-added", "row": "R1", "note": "Findings F1 to F5 computed in the hourly rebuild, shown on the overview and the drill-down"}
+{"time": "2026-12-13T19:58:46-08:00", "item": "R060-3", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-13T20:10:16-08:00", "item": "R060-3", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-13T23:03:16-08:00", "item": "R060-3", "kind": "human-look", "row": "R1", "note": "User looked at screenshots of the overview and device Findings sections and answered Integrate"}
+{"time": "2026-12-13T23:03:18-08:00", "item": "R060-3", "kind": "integrate-start", "pid": 105104, "note": "working level A0"}
+{"time": "2026-12-13T23:03:21-08:00", "item": "R060-3", "kind": "merged", "row": "R1"}
