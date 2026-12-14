@@ -89,7 +89,15 @@ pub struct Config {
     pub lan_if: Option<String>,
     /// Time zone of the Trends page as a fixed offset from UTC, `"+05:30"`; default UTC.
     pub display_utc_offset: UtcOffset,
+    /// Days an unreviewed, unlabelled device may go unseen before the identity registry drops
+    /// it (1 to 3650).
+    pub identity_keep_days: u32,
+    /// Days of MAC and IP history the identity registry keeps (1 to 3650).
+    pub identity_history_days: u32,
 }
+
+/// Range of the two identity retention keys, in days.
+const IDENTITY_DAYS: std::ops::RangeInclusive<u32> = 1..=3650;
 
 impl Default for Config {
     fn default() -> Self {
@@ -103,6 +111,8 @@ impl Default for Config {
             wan_if: None,
             lan_if: None,
             display_utc_offset: UtcOffset::UTC,
+            identity_keep_days: 90,
+            identity_history_days: 30,
         }
     }
 }
@@ -112,7 +122,16 @@ pub const DEFAULT_HASH_FILE: &str = "/var/lib/pfarm/admin.hash";
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
-        toml::from_str(text).map_err(|e| format!("config: {e}"))
+        let c: Config = toml::from_str(text).map_err(|e| format!("config: {e}"))?;
+        for (key, days) in [
+            ("identity_keep_days", c.identity_keep_days),
+            ("identity_history_days", c.identity_history_days),
+        ] {
+            if !IDENTITY_DAYS.contains(&days) {
+                return Err(format!("config: {key} must be from 1 to 3650 (days)"));
+            }
+        }
+        Ok(c)
     }
 
     pub fn load(path: &Path) -> Result<Config, String> {
@@ -233,6 +252,30 @@ mod tests {
         // Not a string.
         let e = Config::parse("display_utc_offset = 5").unwrap_err();
         assert!(e.contains("display_utc_offset"), "{e}");
+    }
+
+    #[test]
+    fn identity_retention_keys_are_optional_and_ranged() {
+        let c = Config::parse("").unwrap();
+        assert_eq!((c.identity_keep_days, c.identity_history_days), (90, 30));
+        let c = Config::parse("identity_keep_days = 7\nidentity_history_days = 3650\n").unwrap();
+        assert_eq!((c.identity_keep_days, c.identity_history_days), (7, 3650));
+        let c = Config::parse("identity_history_days = 1\n").unwrap();
+        assert_eq!((c.identity_keep_days, c.identity_history_days), (90, 1));
+        for bad in [
+            "identity_keep_days = 0",
+            "identity_keep_days = 3651",
+            "identity_history_days = 0",
+            "identity_history_days = 4000000000",
+            "identity_keep_days = -1",
+            "identity_keep_days = \"90\"",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
+        let e = Config::parse("identity_keep_days = 0").unwrap_err();
+        assert!(e.contains("identity_keep_days"), "{e}");
+        // Unknown keys are still refused next to the new ones.
+        assert!(Config::parse("identity_keep_days = 7\nidentity_keep = 7").is_err());
     }
 
     #[test]

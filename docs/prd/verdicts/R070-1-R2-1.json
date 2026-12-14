@@ -1,0 +1,76 @@
+{
+  "item": "R070-1",
+  "row": "R2",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "d83e731ae286bdb68f250a85549b52b849d106e0687d714f70ecc4fa53fececf",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/config.rs": "81d1a4805f5b77e2e43038557db0a4817063992b",
+    "crates/pfarm/src/devices.rs": "fcee38093507d44b13ac045109d12b4e4f26e388",
+    "crates/pfarm/src/identity.rs": "ae1cebd9d0d03f5fbe79e64b00951fdc72e19327",
+    "crates/pfarm/src/identity/registry.rs": "021a9e666efe245734b7bead4e48beab0c83a10f",
+    "crates/pfarm/src/identity/store.rs": "70f9f2e325b00407fac8cd1c3628536112e20dd4",
+    "crates/pfarm/src/server.rs": "4451ef464a343de489214140b82e3852ece00d1b",
+    "crates/pfarm/src/web.rs": "5adc3eee46e7c4dc13749b6a42382faff0f362c8"
+  },
+  "head": "15bf5b1435eec92972cbd8e0d72f346f6a050cb2",
+  "checked": [
+    {
+      "bar": "Device, Interface, MacHistory (64 per device), IpHistory (32 per interface), Evidence (32 per device), Decision and RejectedPair as in design section 5; device ids are 128-bit random from getrandom.",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity/registry.rs:212-309 define MacSpan{mac,from,to}, IpSpan{ip,from,to,src}, Evidence{kind,value_key,display,first_seen,last_seen,count}, Device{id,label,created,last_seen,identity,approval,archived,mac_history,evidence}, Interface{mac,device,kind,first_seen,last_seen,link,ip_history}, Decision{id,at,actor,action,before,after,reverted_by}, RejectedPair{device,interface}; these match docs/design/R070-1.md:88-101 and the brief's interface (docs/briefs/R070-1-R2.md:18). Constants MAC_HISTORY 64, IP_HISTORY 32, EVIDENCE 32; tests rings_drop_the_oldest. DeviceId::generate uses getrandom::fill on 16 bytes with v4/variant bits, no fallback; test device_id_is_a_version_4_uuid."
+    },
+    {
+      "bar": "Caps 256 devices and 1024 interfaces (U73): a test feeds past each cap and shows only unreviewed, offline, unlabelled entries are evicted, oldest first, approved or labelled never, evictions counted.",
+      "result": "met",
+      "evidence": "registry.rs tests caps_evict_only_unreviewed_offline_unlabelled_oldest_first (300 devices, 44 evicted, approved and labelled kept, evicted_devices counted), interface_cap_evicts_only_... (1100 interfaces, 76 evicted), nothing_evictable_refuses_and_counts (refused, no panic), a_flood_of_random_macs...; Amendment 1 totals covered by registry_wide_totals_drop_the_oldest_and_count (history_dropped)."
+    },
+    {
+      "bar": "registry.json carries \"v\": 1, written at most once a minute (tmp, fsync, rename, previous kept as .prev); decisions.jsonl appended with fsync; corrupt or unknown-version file renamed .bad, .prev tried, outcome reported for Health (tests for each); worst-case size at caps asserted under 1 MiB at compile time.",
+      "result": "met",
+      "evidence": "identity/store.rs: save writes tmp (create_new 0600, sync_all), renames old to .prev, renames tmp, syncs dir; SaveThrottle 60 s tested with a given now; append_decision O_APPEND + sync_data, torn-line test; parse requires v==1, tests for corrupt->.bad+RecoveredFromPrev, v2, missing v, both bad->Reset, missing main with prev, >1 MiB refused; LoadOutcome kept in IdentityState::outcome() for Health. registry.rs `const _: () = assert!(MAX_JSON_BYTES < 1024 * 1024)` (1,014,784 bytes; per-entry maxima rechecked by hand and honest) plus worst_case_json_fits_one_mebibyte_and_the_bound filling every cap and budget."
+    },
+    {
+      "bar": "Config keys identity_keep_days (default 90) and identity_history_days (default 30) optional, deny_unknown_fields kept (U72); retention tests; first start seeds one Provisional device per MAC in leases and neighbour tables; reset-data action also clears identity files; python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "config.rs test identity_retention_keys_are_optional_and_ranged (absent->90/30, range 1..=3650, unknown key still refused); registry.rs retention_removes_old_unreviewed_and_old_history_only and identity.rs retention_applies_at_start; seed_makes_one_provisional_device_per_unicast_mac and first_start_seeds...; web.rs settings_reset calls identity.reset, ResetFixture asserts identity files gone, key kept, session kept. Proof: cargo fmt, clippy -D warnings, cargo test --all exit 0; linux_proof 368 passed, 0 failed."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "Design section 5 (docs/design/R070-1.md:89-94) also lists Device.policy, Interface.behaviour: MacBehaviour, and a decision reference on Link::Auto/Admin. The brief's interface (docs/briefs/R070-1-R2.md:18) leaves these out and the code follows the brief, so the Bar is met. Whoever adds them in R3/R4 must give them #[serde(default)] so v:1 files written now still load.",
+      "file": "crates/pfarm/src/identity/registry.rs"
+    },
+    {
+      "severity": "note",
+      "text": "observe(): if make_room_device evicts a device and the interface add that follows is then refused, the new device is popped but the evicted device is already gone and no refused counter goes up. This is a rare edge case at both caps.",
+      "file": "crates/pfarm/src/identity/registry.rs"
+    },
+    {
+      "severity": "note",
+      "text": "store.rs set_aside removes registry.json when the rename to .bad fails, so the evidence of the corruption is lost. ensure_dir sets 0700 only when it creates the directory: an existing identity dir with looser permissions is not tightened.",
+      "file": "crates/pfarm/src/identity/store.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The first-start seed test in identity.rs reads the host's real /proc/net/arp (asserts n >= 2), so it depends on the machine it runs on. It writes only to a temp dir and nothing is persisted or logged, but the brief prefers an injected ARP fixture.",
+      "file": "crates/pfarm/src/identity.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Volume tests build synthetic locally administered MACs (02:00:5e:..) and constructed multicast/broadcast values instead of only 00:00:5e:00:53:00/24. This is needed to reach 300/1100 entries. They are not home-network values, and no IPs, hostnames or keys from a real network appear.",
+      "file": "crates/pfarm/src/identity/registry.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Neighbour seeding uses the IPv4 ARP table only (devices::read_arp made pub(crate)), not IPv6 neighbours. This matches the sources DevicesState reads today. LoadOutcome has no Health consumer yet, which is by design (R3/R4).",
+      "file": "crates/pfarm/src/identity.rs"
+    }
+  ],
+  "evidence": ".factory/evidence/R070-1-R2-1",
+  "time": "2026-12-14T00:44:09-08:00"
+}

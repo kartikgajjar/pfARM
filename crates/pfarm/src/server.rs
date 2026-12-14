@@ -45,13 +45,21 @@ pub fn run(config: &Config) -> Result<(), String> {
         apps_file: crate::apps::DEFAULT_OVERRIDE.into(),
         display_utc_offset: config.display_utc_offset,
     });
+    let identity = crate::identity::IdentityState::open(
+        config.state_dir.join("identity"),
+        &config.leases_file,
+        config.identity_keep_days,
+        config.identity_history_days,
+        crate::identity::now_secs(),
+    );
     let state = AppState::new(hash)
         .with_devices(crate::devices::DevicesState::new(
             config.leases_file.clone(),
             config.query_log.clone(),
         ))
         .with_traffic(traffic.clone())?
-        .with_hash_file(config.hash_file.clone())?;
+        .with_hash_file(config.hash_file.clone())?
+        .with_identity(identity)?;
     state.set_helper_socket(&config.helper_socket);
     let app = web::router(state);
 
