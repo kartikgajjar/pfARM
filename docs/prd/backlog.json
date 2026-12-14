@@ -1177,7 +1177,7 @@
     {
       "id": "R052-1",
       "title": "Trends: legend and axis labels in every chart, and a top 3 with each chart (#10)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-13",
       "rows": [
         {
@@ -1200,20 +1200,24 @@
           "human_look": true,
           "brief": "docs/briefs/R052-1-R1.md",
           "timing": {
-            "wall_s": 902,
+            "wall_s": 10769,
             "first": "2026-12-13T13:59:37-08:00",
-            "last": "2026-12-13T14:14:39-08:00",
+            "last": "2026-12-13T16:59:06-08:00",
             "steps": {
               "status.ready": 0.9,
               "start.worktree_add": 0.4,
               "dispatch.start": 1.3,
-              "verify.proof": 140.6,
-              "verify.verifier_call": 152.3,
-              "dispatch.verify": 296.2
+              "verify.proof": 191.6,
+              "verify.verifier_call": 201.9,
+              "dispatch.verify": 397.9,
+              "dispatch.look": 0.1,
+              "integrate.gate": 1.0
             },
             "marks": [
               "lead.brief_ready",
               "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned",
               "lead.dev_done",
               "lead.dev_returned",
               "lead.dev_done",

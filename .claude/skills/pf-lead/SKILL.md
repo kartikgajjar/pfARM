@@ -25,6 +25,9 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
      that proposes the change, and commit `docs/prd/approvals/<item>-<row>-<what>.json` before verify.
 4. **Brief.** Write `docs/briefs/<item>-<row>.md` with `Fact: <path>[@sha]: <exact text>` lines, `Interface:`
    lines and `Bar:` lines; then `status.py ready <item> <row> --brief <file>`.
+   A brief for a row whose tests read a repository file says: `include_str!` or `std::env::var("CARGO_MANIFEST_DIR")`
+   with `env!` as fallback (the Linux proof has another path); a brief for a chart or SVG text row asks for a test
+   that every label lies inside the viewBox (R052-1: two verify FAILs on exactly these).
 5. **Start.** `python tools/dispatch.py start <item> <row>` (at most 3 at once), then spawn pf-dev with the worktree
    path, the bar and the brief. About ten minutes after each spawn (when the author is not done by then), and again whenever you wake while a
    packet runs, run `python tools/dispatch.py stalled`: it lists each running packet with the minutes since a
@@ -47,6 +50,9 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
      or a note that only names the script, and the command then waits for the user (2026-12-13: a commit on
      `main` waited 31 min). Give commit messages with `git commit -F <file>`, and keep the names of prompting
      commands out of every other command line.
+   - **The lead's own prompts.** The 10-minute bound holds for the lead too: give a lead command that may prompt
+     a timeout of at most 10 minutes (`.timeout(600000)`), and read a factory script's usage from its file instead
+     of running it with `--help` (R052-1: a lead script holding `browser_check.py --help` waited 2 h on a prompt).
    - **Prompts while the user is away.** Commands that prompt (scp, ssh, a sudo window, AskUserQuestion) wait
      for the user. Say in the message before them that they will prompt, and batch them together. When the user
      has not answered for a while, do not queue more prompting commands; finish the non-prompting work, then
