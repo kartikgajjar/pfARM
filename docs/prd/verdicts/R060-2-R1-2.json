@@ -1,0 +1,79 @@
+{
+  "item": "R060-2",
+  "row": "R1",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "dbbc58147d9ead5c193acc31b399d6d246fbf09198d086217f4b3820a485e510",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/daily.rs": "f6b9d75b6762b4b801accc19d2d434dbe4ef09b2",
+    "crates/pfarm/src/history.rs": "24fd42f89189d1087a37a686064fc1fc403007a7",
+    "crates/pfarm/src/main.rs": "0fa93fe4e55d694b51947c192e35ef00ca4df470",
+    "crates/pfarm/src/snapshot.rs": "2ad30c60f616ddebd11e0f664b176e3e3bd25f7e",
+    "crates/pfarm/src/traffic.rs": "28a0408735faff8305c32f1c77d9565ed8a3acc1",
+    "crates/pfarm/src/trends.rs": "b1aeb01ae927df94ee24fbc46b48a440c31204b0"
+  },
+  "head": "f544fdf798d40f7ba152057eba65efeb7ca3a09b",
+  "checked": [
+    {
+      "bar": "At start the history files are read once on the sampler's blocking task; each hour the hour is appended (oldest dropped past MAX_CACHED_HOURS), one Snapshot rebuilt and published whole behind an Arc; a request clones the Arc and never opens a file or rebuilds (test).",
+      "result": "met",
+      "evidence": "traffic.rs:1068-1069 run_sampler -> every() runs sample_now via spawn_blocking (traffic.rs:1063). update_history loads on !loaded, else append_line + Daily::advance (retain window, drain excess past MAX_CACHED_HOURS) + snapshot::build + publish (Mutex<Arc<Snapshot>> swap). trends_with only calls snapshot() (Arc clone). Test traffic::tests::a_request_after_the_hour_reads_no_file_and_starts_no_build asserts (daily_reads, builds) stay (1,2) across requests after the hour and after the history dir is deleted."
+    },
+    {
+      "bar": "While a rebuild has not run or has failed, requests use the previous snapshot (test).",
+      "result": "met",
+      "evidence": "traffic::tests::a_blocked_or_failed_build_serves_the_previous_snapshot: the failing hook keeps Arc::ptr_eq(first, snapshot()) and shows the error note; the blocked hook (mpsc channels) shows a request during the build gets the previous Arc. a_failed_append_brings_the_hour_back_from_its_file covers a failed append."
+    },
+    {
+      "bar": "Snapshot holds per display day WAN and per-device down/up with present-hour counts, the 168 weekday x hour cells of the last 28 complete days with sample counts, and per-device 7-day series; tests compare with hourly files covering missing hours, partial periods and a counter reset.",
+      "result": "met",
+      "evidence": "snapshot.rs Day{present,wan,devices,other}, heat:[[Cell{sum,count};24];7] over (today-28..today), Series{first,present,devices} over 8 days (7 + today, as the brief asks). Tests built from hand-made files via daily::read: days_hold_the_hourly_sums_with_present_hours (missing hours, partial today, lower hour after a higher one, u64::MAX, offsets -05:00/+14:00), heat_cells_sum_the_last_28_complete_days (+05:30, count 0 -> average None), series_hold_the_last_days_per_device_with_presence, devices_beyond_the_day_cut_go_to_other."
+    },
+    {
+      "bar": "The Trends page takes its hourly data from the snapshot instead of Cache::get on the request path; summary, chart and device section give the same output as before on the same data (test).",
+      "result": "met",
+      "evidence": "daily::Cache is removed. trends_with -> trends_from(&snap.daily, ...). Test traffic::tests::the_page_from_the_snapshot_is_the_page_from_the_files compares rendered HTML from the snapshot against a fresh daily::read for every Range::ALL x 3 device queries; assert_eq!(b, c)."
+    },
+    {
+      "bar": "Compile-time worst-case snapshot size under 1 MiB with a test; rebuild is one pass over at most MAX_CACHED_HOURS hours; no new collection, no new file, no version change; dev.py check passes.",
+      "result": "met",
+      "evidence": "snapshot.rs: const _: () = assert!(WORST_CASE_BYTES < 1024 * 1024). Tests the_worst_case_snapshot_stays_within_its_bound (744 hours x 64 devices) and the_build_is_one_pass_over_the_cached_hours (HOURS_VISITED == hours.len()). Cargo.toml and version are unchanged, no new crate. Proof: fmt exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof 284 passed / 0 failed. 'No new file' is read as no new on-disk data file; snapshot.rs is the module the brief asks for."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The brief says not to edit trends.rs, but trends.rs is in the diff. Every hunk is inside mod tests: load_history_now calls are added, and the read-once-an-hour tests are rewritten because Cache was removed. Production code in trends.rs is unchanged. The scope deviation is unavoidable once Cache goes. R3 is already on main (9842eb8), so integrate should confirm the merge is clean."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Besides the start load, the files are also read again after a failed update (stale) and after a clock step (hour goes back, or forward by more than 24 h). This runs only on the sampler task, never on a request, and is tested (a_clock_set_after_start_reads_the_history_again, a_clock_stepped_back_reads_the_history_again). It goes beyond the literal 'read once' in the Bar, but it is a sound recovery path."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Each hourly update clones the whole Daily (up to about 2.3 MB worst case). A request may still hold the old Arc, so peak memory during a rebuild is about 2-3x the Daily bound. This is acceptable for now."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Lock order checked: history -> core -> snapshot. snapshot() is always released before core is taken in update_history and trends_with. A request never takes the history lock, so no deadlock and no request waits on a build."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/snapshot.rs",
+      "text": "The per-device heatmap is not built. It is documented as deferred, which the brief allows ('else computed later')."
+    },
+    {
+      "severity": "note",
+      "text": "Security and privacy are clean. There is no shell or nft call and no new route. The trends and reset handlers stay on spawn_blocking (web.rs:626, web.rs:1061). Test data uses only documentation address ranges (192.0.2.0/24, 2001:db8::) and placeholder names. There are no secrets and nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R060-2-R1-2",
+  "time": "2026-12-13T19:11:27-08:00"
+}

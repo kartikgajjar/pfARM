@@ -16,15 +16,23 @@
 //!   counted;
 //! - numbers that do not fit in a u64 make the line invalid; sums saturate.
 //!
-//! The result is kept in memory with the hour it was read in (`Cache`), one `Hour` per hour that
-//! has at least one valid line (two lines of one hour are added). A missing hour is missing,
-//! not zero: `Daily::hour` gives `None` for it.
+//! The result holds one `Hour` per hour that has at least one valid line (two lines of one hour
+//! are added). A missing hour is missing, not zero: `Daily::hour` gives `None` for it. The files
+//! are read once, at the sampler's first run (`traffic.rs`); after that each hour's line is
+//! appended to a copy (`Daily::append_line`, the line `HistoryFile::tick` just wrote, parsed by
+//! the same parser and under the same limits) and hours older than the window are dropped
+//! (`Daily::advance`); the copy is published in a `Snapshot` (`snapshot.rs`).
+//!
+//! Limits of the incremental copy against a fresh read: the directory check, a file's size and
+//! type are taken at the read only (a file that grows past `MAX_FILE_BYTES` later is still taken
+//! hour by hour), and names of addresses no longer in any hour are dropped but the `MAX_NAMES`
+//! cap may keep a different set of names than a fresh read would.
 //!
 //! Worst case in memory (`WORST_CASE_BYTES`, about 2.3 MB): at most `MAX_CACHED_HOURS` = 31
 //! days x 24 hours = 744 hours, each with at most `MAX_DEVICES` = 64 devices of 40 bytes
 //! (devices beyond that in one hour are left out) and a 64-byte header, plus at most
 //! `MAX_NAMES` = 1024 device names of at most `MAX_NAME` characters, kept once per read and not
-//! per hour. Nothing here writes or deletes.
+//! per hour, plus one small record per day file. Nothing here writes or deletes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -58,8 +66,22 @@ pub const MAX_NAMES: usize = 1024;
 /// The most memory one read holds (bytes, as the sizes of the parts: no allocator overhead).
 pub const WORST_CASE_BYTES: usize = MAX_CACHED_HOURS
     * (std::mem::size_of::<Hour>() + MAX_DEVICES * std::mem::size_of::<(IpAddr, [u64; 2])>())
-    + MAX_NAMES * (MAX_NAME * 4 + std::mem::size_of::<(IpAddr, String)>());
+    + MAX_NAMES * (MAX_NAME * 4 + std::mem::size_of::<(IpAddr, String)>())
+    + MAX_CACHED_DAYS * std::mem::size_of::<DayFile>();
 const _: () = assert!(WORST_CASE_BYTES < 3 * 1024 * 1024);
+
+/// What was found for one UTC day's file (the counts on the page are their sums).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DayFile {
+    /// Days since the epoch (UTC).
+    pub day: i64,
+    /// Present but not read: not a regular file, or too large.
+    pub skipped: bool,
+    /// Lines taken (at most `MAX_LINES`).
+    pub taken: usize,
+    /// Lines skipped.
+    pub skipped_lines: usize,
+}
 
 /// One UTC hour that had at least one valid line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -107,9 +129,110 @@ pub struct Daily {
     pub skipped_lines: usize,
     /// The history directory is not a directory (a symbolic link, say), so it was not read.
     pub dir_refused: bool,
+    /// One record per day file found, oldest first (`files`, `skipped_files` and
+    /// `skipped_lines` are their sums).
+    pub day_files: Vec<DayFile>,
 }
 
 impl Daily {
+    /// Nothing read yet, at `now`.
+    pub fn empty(now: u64) -> Daily {
+        Daily {
+            hour: now / HOUR,
+            read_at: now,
+            today: (now / DAY) as i64,
+            ..Daily::default()
+        }
+    }
+
+    /// Sets `files`, `skipped_files` and `skipped_lines` from `day_files`.
+    fn recount(&mut self) {
+        self.files = self.day_files.iter().filter(|f| !f.skipped).count();
+        self.skipped_files = self.day_files.iter().filter(|f| f.skipped).count();
+        self.skipped_lines = self.day_files.iter().map(|f| f.skipped_lines).sum();
+    }
+
+    /// Adds the line `HistoryFile::tick` has just appended to its day file, parsed and limited
+    /// as `read` would (the hour must be in the file's day, at most `MAX_LINES` lines a file,
+    /// `MAX_LINE_DEVICES` devices a line, `MAX_NAMES` names); a line of an hour already held is
+    /// added to it. Nothing is added when the directory or that day's file was refused at the
+    /// read, as a read would not take it either. A line that does not parse is an error (the
+    /// console wrote it, so it is a fault): its file has it, a read would count it skipped.
+    pub fn append_line(&mut self, line: &str) -> Result<(), String> {
+        if self.dir_refused {
+            return Ok(());
+        }
+        let Some((line, hour)) = serde_json::from_str::<Line>(line).ok().and_then(|l| {
+            let hour = l.hour.as_deref().and_then(parse_hour)?;
+            Some((l, hour))
+        }) else {
+            return Err("the hour's history line could not be read back".to_string());
+        };
+        let day = (hour / 24) as i64;
+        let i = match self.day_files.binary_search_by_key(&day, |f| f.day) {
+            Ok(i) => i,
+            Err(i) => {
+                self.day_files.insert(
+                    i,
+                    DayFile {
+                        day,
+                        ..DayFile::default()
+                    },
+                );
+                i
+            }
+        };
+        let f = &mut self.day_files[i];
+        if f.skipped {
+            return Ok(());
+        }
+        if f.taken >= MAX_LINES {
+            f.skipped_lines += 1;
+            self.recount();
+            return Ok(());
+        }
+        f.taken += 1;
+        self.recount();
+        let mut one = BTreeMap::new();
+        let at = self.hours.binary_search_by_key(&hour, |h| h.hour);
+        if let Ok(i) = at {
+            one.insert(hour, self.hours.remove(i));
+        }
+        add_line(&mut one, &mut self.names, hour, line);
+        if let Some(mut h) = one.remove(&hour) {
+            h.devices.shrink_to_fit();
+            let i = at.unwrap_or_else(|i| i);
+            self.hours.insert(i, h);
+        }
+        Ok(())
+    }
+
+    /// Moves the copy to `now`: the hour and day of the read become those of `now`, and hours,
+    /// day files and names outside the days a read at `now` opens (`DAYS` + 1 UTC days, today
+    /// included) are dropped; at most `MAX_CACHED_HOURS` hours stay (the oldest go first).
+    pub fn advance(&mut self, now: u64) {
+        let today = (now / DAY) as i64;
+        self.hour = now / HOUR;
+        self.read_at = now;
+        self.today = today;
+        let (first, last) = ((today - DAYS) * 24, (today + 1) * 24);
+        let before = self.hours.len();
+        self.hours
+            .retain(|h| i64::try_from(h.hour).is_ok_and(|x| (first..last).contains(&x)));
+        let excess = self.hours.len().saturating_sub(MAX_CACHED_HOURS);
+        self.hours.drain(..excess);
+        self.day_files
+            .retain(|f| (today - DAYS..=today).contains(&f.day));
+        if self.hours.len() != before {
+            let held: std::collections::HashSet<IpAddr> = self
+                .hours
+                .iter()
+                .flat_map(|h| h.devices.iter().map(|(ip, _)| *ip))
+                .collect();
+            self.names.retain(|ip, _| held.contains(ip));
+        }
+        self.recount();
+    }
     /// The line sums of an epoch hour, or `None` when the files have none for it.
     pub fn hour(&self, hour: u64) -> Option<&Hour> {
         self.hours
@@ -131,40 +254,6 @@ impl Daily {
                 .all(|h| (first..last).contains(&(h.hour as i64)) && h.devices.len() <= MAX_DEVICES)
             && self.names.len() <= MAX_NAMES
             && self.names.values().all(|n| n.chars().count() <= MAX_NAME)
-    }
-}
-
-/// The last read, kept until the hour changes.
-#[derive(Debug, Default)]
-pub struct Cache {
-    current: Option<Daily>,
-    /// Reads of the directory since start.
-    reads: u64,
-}
-
-impl Cache {
-    /// Forgets the totals in memory (the reset): the next `get` reads the directory again.
-    pub fn clear(&mut self) {
-        self.current = None;
-    }
-
-    /// The hourly sums for `now`: from memory when they were read in the same hour, else read
-    /// again (blocking).
-    pub fn get(&mut self, dir: &Path, now: u64) -> &Daily {
-        let hour = now / HOUR;
-        if !self.current.as_ref().is_some_and(|d| d.hour == hour) {
-            self.current = None;
-        }
-        let reads = &mut self.reads;
-        self.current.get_or_insert_with(|| {
-            *reads += 1;
-            read(dir, now)
-        })
-    }
-
-    #[cfg(test)]
-    pub fn reads(&self) -> u64 {
-        self.reads
     }
 }
 
@@ -287,12 +376,12 @@ fn add_line(
     }
 }
 
-/// The hours of one file's content (UTC day `day`), and the number of lines skipped.
+/// The hours of one file's content (UTC day `day`), and the lines taken and skipped.
 fn parse_day(
     day: i64,
     bytes: &[u8],
     names: &mut HashMap<IpAddr, String>,
-) -> (BTreeMap<u64, Hour>, usize) {
+) -> (BTreeMap<u64, Hour>, usize, usize) {
     let mut out = BTreeMap::new();
     let mut taken = 0;
     let mut skipped = 0;
@@ -319,7 +408,7 @@ fn parse_day(
     for h in out.values_mut() {
         h.devices.shrink_to_fit();
     }
-    (out, skipped)
+    (out, taken, skipped)
 }
 
 enum Opened {
@@ -367,13 +456,8 @@ fn open(path: &Path) -> Opened {
 /// Reads the files of the `DAYS` + 1 last UTC days (today included) from `dir` (blocking): one day
 /// more than is shown, so a display zone ahead of UTC finds the hours at the start of its first day.
 pub fn read(dir: &Path, now: u64) -> Daily {
-    let today = (now / DAY) as i64;
-    let mut out = Daily {
-        hour: now / HOUR,
-        read_at: now,
-        today,
-        ..Daily::default()
-    };
+    let mut out = Daily::empty(now);
+    let today = out.today;
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.file_type().is_dir() => {}
         Ok(_) => {
@@ -389,15 +473,24 @@ pub fn read(dir: &Path, now: u64) -> Daily {
         let path = dir.join(format!("{}.jsonl", history::date_of(d * DAY)));
         match open(&path) {
             Opened::Missing => {}
-            Opened::Skipped => out.skipped_files += 1,
+            Opened::Skipped => out.day_files.push(DayFile {
+                day,
+                skipped: true,
+                ..DayFile::default()
+            }),
             Opened::Read(bytes) => {
-                out.files += 1;
-                let (hours, skipped) = parse_day(day, &bytes, &mut out.names);
-                out.skipped_lines += skipped;
+                let (hours, taken, skipped_lines) = parse_day(day, &bytes, &mut out.names);
+                out.day_files.push(DayFile {
+                    day,
+                    skipped: false,
+                    taken,
+                    skipped_lines,
+                });
                 out.hours.extend(hours.into_values());
             }
         }
     }
+    out.recount();
     out
 }
 
@@ -890,19 +983,158 @@ mod tests {
         assert!(d.within_bounds());
     }
 
+    /// Every field a page reads, side by side.
+    fn same(a: &Daily, b: &Daily) {
+        assert_eq!(a.hours, b.hours);
+        assert_eq!(a.names, b.names);
+        assert_eq!(a.day_files, b.day_files);
+        assert_eq!(
+            (a.hour, a.read_at, a.today, a.files, a.skipped_files),
+            (b.hour, b.read_at, b.today, b.files, b.skipped_files)
+        );
+        assert_eq!(
+            (a.skipped_lines, a.dir_refused),
+            (b.skipped_lines, b.dir_refused)
+        );
+    }
+
+    /// The copy read once and then fed the lines `tick` writes, hour by hour across a day
+    /// change, holds what a fresh read of the files gives: the line the cache takes is the line
+    /// the file got (one source), the oldest day goes when the day changes, and the per-file
+    /// counts follow.
     #[test]
-    fn the_cache_reads_once_an_hour() {
+    fn appended_lines_give_what_a_fresh_read_gives() {
         let (_d, hist) = hist();
-        put(&hist, 0, &format!("{}\n", line([1, 1], &[])));
-        let mut c = Cache::default();
-        assert_eq!(c.get(&hist, T0 + 5).hours[0].wan, [1, 1]);
-        put(&hist, 0, &format!("{}\n", line([9, 9], &[])));
-        assert_eq!(c.get(&hist, T0 + HOUR - 1).hours[0].wan, [1, 1]);
-        assert_eq!(c.reads(), 1);
-        assert_eq!(c.get(&hist, T0 + HOUR).hours[0].wan, [9, 9]);
-        assert_eq!(c.reads(), 2);
-        // A clock that steps back reads again too.
-        c.get(&hist, T0);
-        assert_eq!(c.reads(), 3);
+        put(
+            &hist,
+            30,
+            &format!(
+                "{}\n",
+                line_back(30, 9, [7, 7], &[("192.0.2.30", Some("old"), 3, 3)])
+            ),
+        );
+        put(
+            &hist,
+            5,
+            &format!("{}\nnot json\n", line_back(5, 1, [5, 5], &[])),
+        );
+        put(
+            &hist,
+            0,
+            &format!("{}\n", line([9, 1], &[("192.0.2.10", Some("a"), 4, 4)])),
+        );
+        let mut d = read(&hist, T0);
+        assert_eq!((d.files, d.skipped_lines), (3, 1));
+        let mut s = Stats::default();
+        s.set_name(ip("192.0.2.11"), Some("host-b".into()));
+        let mut file = history::HistoryFile::new(hist.clone());
+        let mut lines = 0;
+        // 10:00 to 02:00 the next day: 16 hours, then one more sample.
+        for h in 0..=16u64 {
+            let now = T0 + h * HOUR + 5;
+            if let Some(l) = file.tick(&s, now).unwrap() {
+                // The same line is in the file.
+                let text = std::fs::read_to_string(
+                    hist.join(format!("{}.jsonl", date_of((now / HOUR - 1) * HOUR))),
+                )
+                .unwrap();
+                assert!(text.ends_with(&format!("{l}\n")));
+                d.append_line(&l).unwrap();
+                lines += 1;
+            }
+            d.advance(now);
+            // Some traffic in this hour; none in hour 12 (a quiet hour is still written).
+            if h != 2 {
+                s.wan.add(now + 60, 1000 + h, 10);
+                s.devices.add(&ip("192.0.2.11"), now + 60, 100 + h, h);
+            }
+            assert!(d.within_bounds());
+        }
+        assert_eq!(lines, 16);
+        let now = T0 + 16 * HOUR + 5;
+        let fresh = read(&hist, now);
+        same(&d, &fresh);
+        // The day 30 back went with the day change; its name too.
+        assert!(d.hours.iter().all(|h| h.hour != nine(30)));
+        assert!(!d.names.contains_key(&ip("192.0.2.30")));
+        assert_eq!(d.names[&ip("192.0.2.11")], "host-b");
+        assert_eq!(d.hours.last().unwrap().hour, now / HOUR - 1);
+    }
+
+    #[test]
+    fn an_appended_line_follows_the_read_limits() {
+        let (_d, h1) = hist();
+        // A full file: the next line of that day is skipped and counted, as a read would.
+        put(
+            &h1,
+            0,
+            &format!("{}\n", line([1, 1], &[])).repeat(MAX_LINES),
+        );
+        let mut d = read(&h1, T0);
+        d.append_line(&line_back(0, 9, [5, 5], &[])).unwrap();
+        assert_eq!(d.skipped_lines, 1);
+        assert_eq!(d.hours[0].wan, [MAX_LINES as u64; 2]);
+        // A second line of an hour held is added to it, with saturation and the device cap.
+        let (_d2, hist2) = hist();
+        put(
+            &hist2,
+            0,
+            &format!("{}\n", line([u64::MAX, 1], &[("192.0.2.10", None, 1, 1)])),
+        );
+        let mut d = read(&hist2, T0);
+        let addrs: Vec<String> = (0..80).map(|i| format!("2001:db8::{:x}", i + 1)).collect();
+        let devs: Vec<Dev> = addrs.iter().map(|a| (a.as_str(), None, 1, 1)).collect();
+        d.append_line(&line([1, 1], &devs)).unwrap();
+        assert_eq!(d.hours[0].wan, [u64::MAX, 2]);
+        assert_eq!(d.hours[0].devices.len(), MAX_DEVICES);
+        assert!(d.within_bounds());
+        // A line that does not parse is an error and changes nothing.
+        let before = d.hours.clone();
+        assert!(d.append_line("{\"wan\":").is_err());
+        assert!(d
+            .append_line(&line_h("2026-12-11T09:30Z", [1, 1], &[]))
+            .is_err());
+        assert_eq!(d.hours, before);
+        // A refused file or directory takes no line.
+        let (_d3, hist3) = hist();
+        std::fs::create_dir(file(&hist3, 0)).unwrap();
+        let mut d = read(&hist3, T0);
+        d.append_line(&line([1, 1], &[])).unwrap();
+        assert!(d.hours.is_empty());
+        assert_eq!((d.files, d.skipped_files), (0, 1));
+        let mut refused = Daily {
+            dir_refused: true,
+            ..Daily::empty(T0)
+        };
+        refused.append_line(&line([1, 1], &[])).unwrap();
+        assert!(refused.hours.is_empty());
+    }
+
+    #[test]
+    fn advance_drops_hours_outside_the_window_and_keeps_the_cap() {
+        let mut d = Daily::empty(T0);
+        // An hour from the future (a clock that stepped back) and one too old.
+        for back in [0u64, 31] {
+            d.append_line(&line_back(
+                back,
+                9,
+                [1, 1],
+                &[("192.0.2.10", Some("x"), 1, 1)],
+            ))
+            .unwrap();
+        }
+        d.append_line(&line_back(0, 9, [1, 1], &[])).unwrap();
+        assert_eq!((d.hours.len(), d.files), (2, 2));
+        // The next day: the hour 31 days back is out, the name stays with the hour kept.
+        d.advance(T0 + DAY);
+        assert_eq!(d.hours.len(), 1);
+        assert_eq!(d.hours[0].hour, nine(0));
+        assert_eq!(d.hours[0].wan, [2, 2]);
+        assert_eq!((d.files, d.names.len()), (1, 1));
+        assert!(d.within_bounds());
+        // A clock that steps back: today's hour lies in the future and goes, its name too.
+        d.advance(T0 - DAY);
+        assert!(d.hours.is_empty() && d.names.is_empty() && d.day_files.is_empty());
+        assert!(d.within_bounds());
     }
 }

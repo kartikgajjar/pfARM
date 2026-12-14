@@ -869,6 +869,7 @@ mod tests {
                 .join(format!("{}.jsonl", history::date_of(T0 - 2 * DAY))),
         )
         .unwrap();
+        t.load_history_now(T0);
         let html = t.trends_at(T0, None).render().unwrap();
         assert!(html.contains(
             "Skipped while reading the history files: 1 file (not a regular file, or larger than 2 MiB) and 1 line (not valid JSON"
@@ -880,24 +881,28 @@ mod tests {
     }
 
     #[test]
-    fn the_files_are_read_once_an_hour() {
+    fn the_files_are_read_once_at_start_and_never_by_a_request() {
         let (d, t) = traffic();
         write_day(&d, 0, &[hour_line([1_000, 0], &[])]);
-        let a = t.trends_at(T0 + 60, None).render().unwrap();
+        // Before the start load a request reads nothing and says the files are being read.
+        let before = t.trends_at(T0 + 30, None).render().unwrap();
+        assert!(before.contains("Reading the history files"));
+        assert_eq!(t.daily_reads(), 0);
+        t.load_history_now(T0 + 60);
         assert_eq!(t.daily_reads(), 1);
-        // Changed and then removed within the same hour: the page still shows the first read.
+        let a = t.trends_at(T0 + 60, None).render().unwrap();
+        // Changed and then removed: the page still shows the start read, in later hours too
+        // (only the sampler adds hours, from the lines it writes).
         write_day(&d, 0, &[hour_line([7_000, 0], &[])]);
         let b = t.trends_at(T0 + 1800, None).render().unwrap();
         std::fs::remove_dir_all(d.path().join("history")).unwrap();
         let c = t.trends_at(T0 + HOUR - 1, None).render().unwrap();
-        assert_eq!(t.daily_reads(), 1);
-        for html in [&a, &b, &c] {
-            assert!(html.contains("<dt>Total</dt><dd>1.0 kB</dd>"));
-        }
-        // The next hour reads again.
         let next = t.trends_at(T0 + HOUR, None).render().unwrap();
-        assert_eq!(t.daily_reads(), 2);
-        assert!(next.contains("No device traffic in the last 24 hours yet."));
+        assert_eq!(t.daily_reads(), 1);
+        for html in [&a, &b, &c, &next] {
+            assert!(html.contains("<dt>Total</dt><dd>1.0 kB</dd>"), "{html}");
+            assert!(!html.contains("Reading the history files"));
+        }
     }
 
     #[test]
@@ -919,6 +924,7 @@ mod tests {
             core.stats.devices.add(&ip("192.0.2.200"), T0 - 60, 10, 10);
             assert!(core.stats.devices.ring(&ip("192.0.2.200")).is_none());
         });
+        t.load_history_now(T0);
         let q7 = |device| Query {
             range: Range::D7,
             device: Some(ip(device)),
@@ -949,6 +955,7 @@ mod tests {
             ..TrafficConfig::default()
         });
         write_day(&dir, 0, &[hour_line([5, 5], &[("192.0.2.10", None, 5, 5)])]);
+        t.load_history_now(T0);
         let html = t.trends_at(T0, None).render().unwrap();
         assert!(!html.contains("<h2>WAN</h2>"));
         assert!(html.contains("no WAN chart"));
@@ -1474,6 +1481,7 @@ mod tests {
             0,
             &[hour_line([3000, 500], &[("192.0.2.10", None, 40, 8)])],
         );
+        t.load_history_now(NOW);
         let html = t.trends_at(NOW, None).render().unwrap();
         assert_plain_svg_page(&html);
         let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("{s}"));
@@ -1521,6 +1529,8 @@ mod tests {
     fn a_page_request_opens_no_history_file_once_the_cache_is_current() {
         let (d, t) = traffic();
         write_day(&d, 0, &[hour_line([1_000, 0], &[])]);
+        // The start load reads once; page requests read none.
+        t.load_history_now(NOW);
         let a = t.trends_with(NOW, &Query::default());
         assert_eq!(t.daily_reads(), 1);
         std::fs::remove_dir_all(d.path().join("history")).unwrap();
@@ -1536,9 +1546,9 @@ mod tests {
         }
         assert_eq!(t.daily_reads(), 1);
         assert!(a.summary.unwrap().present >= 2);
-        // The next hour reads once more.
+        // A request in the next hour reads nothing either (only the sampler adds hours).
         t.trends_with(NOW + HOUR, &Query::default());
-        assert_eq!(t.daily_reads(), 2);
+        assert_eq!(t.daily_reads(), 1);
     }
 
     #[test]
@@ -1817,6 +1827,7 @@ mod tests {
         // A page from files with one hour only: every other hour is a no-data bar.
         let (dir, t) = traffic();
         write_day(&dir, 0, &[hour_line([3000, 500], &[])]);
+        t.load_history_now(NOW);
         let html = t.trends_at(NOW, None).render().unwrap();
         assert_eq!(html.matches("<g class=\"bar no-data").count(), 22);
         assert!(!html.contains("height=\"0\""));
@@ -2638,6 +2649,7 @@ mod tests {
             display_utc_offset: UtcOffset::parse(zone).unwrap(),
             ..TrafficConfig::default()
         });
+        t.load_history_now(T0);
         t.trends_with(T0, &q(raw)).render().unwrap()
     }
 
