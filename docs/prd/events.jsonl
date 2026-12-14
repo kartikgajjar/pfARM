@@ -181,3 +181,8 @@
 {"time": "2026-12-13T17:53:56-08:00", "item": "R060-1", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "2"}
 {"time": "2026-12-13T17:54:23-08:00", "item": "R060-1", "kind": "integrate-start", "pid": 105996, "note": "working level A0"}
 {"time": "2026-12-13T17:54:25-08:00", "item": "R060-1", "kind": "merged", "row": "R1"}
+{"time": "2026-12-13T17:55:30-08:00", "item": "R060-1", "kind": "packet-start", "row": "R2", "note": "open"}
+{"time": "2026-12-13T18:19:01-08:00", "item": "R060-1", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-13T18:41:14-08:00", "item": "R060-1", "kind": "human-look", "row": "R2", "note": "User looked at the R2 charts (24h, 7d, 30d; synthetic 30-day data, offset -08:00) on a local scratch console and said: integrate r2"}
+{"time": "2026-12-13T18:41:21-08:00", "item": "R060-1", "kind": "integrate-start", "pid": 96576, "note": "working level A0"}
+{"time": "2026-12-13T18:41:23-08:00", "item": "R060-1", "kind": "merged", "row": "R2"}
