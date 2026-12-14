@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,11 +26,13 @@ use pfarm_classify::engine::{self, Flow as EngineFlow, Known, Transport};
 
 use crate::apps::{self, Apps};
 use crate::conntrack::{self, Flow, FlowTracker};
+use crate::daily::Daily;
 use crate::dnslog::{DnsAnswers, LogTail};
 use crate::handshakes::{self, Names};
 use crate::history::{self, FlowMark, HistoryFile, NameFrom, Stats, DAY, HOUR, OTHER};
 use crate::netdev::{self, IfCounters, Speed};
 use crate::rdns::{self, RdnsCache};
+use crate::snapshot::{self, Snapshot};
 
 /// Time between two samples.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(60);
@@ -203,6 +206,9 @@ struct Status {
     log_error: bool,
     local_known: bool,
     history_error: Option<String>,
+    /// The last update of the history snapshot failed (kept in `history_error` until the next
+    /// update succeeds).
+    cache_error: Option<String>,
     /// Handshake capture state from the last answer (`on`, `off`, `failed`).
     capture: Option<String>,
     /// Handshake packets the helper dropped since start.
@@ -279,6 +285,7 @@ impl Core {
         self.status.partial_samples = 0;
         self.status.handshakes_dropped = 0;
         self.status.history_error = None;
+        self.status.cache_error = None;
         self.resets += 1;
     }
 
@@ -423,8 +430,9 @@ impl Core {
     }
 
     /// Second half: stores the reverse lookups and counts every flow under its domain, app and
-    /// category, then keeps the history (pruning and the hourly file).
-    pub fn finish(&mut self, mut pending: Pending, mut answers: Lookups) {
+    /// category, then keeps the history (pruning and the hourly file). Returns the hourly line
+    /// when one was written (the history cache appends it).
+    pub fn finish(&mut self, mut pending: Pending, mut answers: Lookups) -> Option<String> {
         let now = pending.now;
         if pending.resets != self.resets {
             // Prepared before a reset: its bytes and lookups belong to the data just emptied.
@@ -478,7 +486,12 @@ impl Core {
             self.status.counted += 1;
         }
         self.stats.prune(now);
-        self.status.history_error = self.history.tick(&self.stats, now).err();
+        let (line, error) = match self.history.tick(&self.stats, now) {
+            Ok(line) => (line, None),
+            Err(e) => (None, Some(e)),
+        };
+        self.status.history_error = error.or_else(|| self.status.cache_error.clone());
+        line
     }
 
     /// A whole sample with `lookup` doing the reverse lookups (tests pass a fake).
@@ -503,12 +516,33 @@ impl Core {
 #[derive(Clone)]
 pub struct Traffic(Arc<Inner>);
 
+/// The sampler's side of the history snapshot.
+#[derive(Default)]
+struct HistoryState {
+    /// The epoch hour of the last update (tried, whether it worked or not).
+    last_hour: Option<u64>,
+}
+
+/// A test stands in for the build: it may block (to show a request meanwhile) or fail.
+#[cfg(test)]
+type BuildHook = Box<dyn FnMut() -> Result<(), String> + Send>;
+
 struct Inner {
     cfg: TrafficConfig,
     core: Mutex<Core>,
     speed: Mutex<Speed>,
-    /// Daily totals of the history files for the Trends page, read at most once an hour.
-    daily: Mutex<crate::daily::Cache>,
+    /// The published history snapshot for the Trends page. Held only to clone the `Arc` (a
+    /// request) or to swap in a new one (the sampler, the reset); never while building.
+    snapshot: Mutex<Arc<Snapshot>>,
+    /// Taken by the sampler while it updates the snapshot, and by the reset; never by a
+    /// request. Lock order: `history`, then `core`, then `snapshot`.
+    history: Mutex<HistoryState>,
+    /// Reads of the history directory since start.
+    reads: AtomicU64,
+    /// Snapshots built since start.
+    builds: AtomicU64,
+    #[cfg(test)]
+    build_hook: Mutex<Option<BuildHook>>,
 }
 
 fn now_secs() -> u64 {
@@ -534,8 +568,131 @@ impl Traffic {
             cfg,
             core: Mutex::new(core),
             speed: Mutex::new(Speed::default()),
-            daily: Mutex::new(crate::daily::Cache::default()),
+            snapshot: Mutex::new(Arc::new(Snapshot::default())),
+            history: Mutex::new(HistoryState::default()),
+            reads: AtomicU64::new(0),
+            builds: AtomicU64::new(0),
+            #[cfg(test)]
+            build_hook: Mutex::new(None),
         }))
+    }
+
+    /// The published snapshot: one `Arc` clone under a lock held for nothing else.
+    fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::clone(
+            &self
+                .0
+                .snapshot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// Swaps in `s`; the old one is dropped after the lock is released.
+    fn publish(&self, s: Snapshot) {
+        let new = Arc::new(s);
+        let old = std::mem::replace(
+            &mut *self
+                .0
+                .snapshot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            new,
+        );
+        drop(old);
+    }
+
+    fn build(&self, daily: Daily, now: u64) -> Snapshot {
+        self.0.builds.fetch_add(1, Ordering::Relaxed);
+        snapshot::build(daily, now, self.0.cfg.display_utc_offset)
+    }
+
+    /// The start: reads the history files once and publishes the first snapshot (blocking; the
+    /// sampler's first run). The caller holds `history`.
+    fn load_history(&self, state: &mut HistoryState, now: u64) {
+        self.0.reads.fetch_add(1, Ordering::Relaxed);
+        let daily = crate::daily::read(&self.0.cfg.history_dir, now);
+        state.last_hour = Some(now / HOUR);
+        let s = self.build(daily, now);
+        self.publish(s);
+    }
+
+    /// After a sample, with the core unlocked (blocking; the sampler's task): at the first run
+    /// reads the files (`load_history`); after that, when a line was written (`line`, by a
+    /// sample with `resets` resets) or the hour changed, appends the line to a copy of the
+    /// cache, drops what has left the window, builds one snapshot and swaps it in. A request
+    /// meanwhile gets the previous one; on a failure the previous one stays and the error is
+    /// shown as a history note until an update works. A line written before a reset that ran
+    /// in between is not taken (its file is gone).
+    fn update_history(&self, now: u64, line: Option<String>, resets: u64) {
+        let mut state = self
+            .0
+            .history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = self.snapshot();
+        if !current.loaded {
+            self.load_history(&mut state, now);
+            return;
+        }
+        let hour = now / HOUR;
+        if line.is_none() && state.last_hour == Some(hour) {
+            return;
+        }
+        state.last_hour = Some(hour);
+        let line = line.filter(|_| self.core().resets == resets);
+        let mut daily = current.daily.clone();
+        drop(current);
+        let result = line.map_or(Ok(()), |l| daily.append_line(&l));
+        daily.advance(now);
+        #[cfg(test)]
+        let result = result.and_then(|()| self.run_build_hook());
+        let error = match result {
+            Ok(()) => {
+                let s = self.build(daily, now);
+                self.publish(s);
+                None
+            }
+            Err(e) => Some(format!("the Trends history was not updated ({e})")),
+        };
+        let mut core = self.core();
+        let st = &mut core.status;
+        if error.is_some() || st.history_error == st.cache_error {
+            // A file error from this sample's `tick` stays; the old cache error goes.
+            st.history_error = error.clone();
+        }
+        st.cache_error = error;
+    }
+
+    /// Runs the start load now, as the sampler's first run does (tests have no sampler).
+    #[cfg(test)]
+    pub fn load_history_now(&self, now: u64) {
+        let mut state = self
+            .0
+            .history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.load_history(&mut state, now);
+    }
+
+    /// Lets a test block or fail the next builds.
+    #[cfg(test)]
+    fn set_build_hook(&self, hook: Option<BuildHook>) {
+        *self
+            .0
+            .build_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = hook;
+    }
+
+    #[cfg(test)]
+    fn run_build_hook(&self) -> Result<(), String> {
+        let mut hook = self
+            .0
+            .build_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        hook.as_mut().map_or(Ok(()), |h| h())
     }
 
     fn core(&self) -> MutexGuard<'_, Core> {
@@ -558,8 +715,10 @@ impl Traffic {
         Some(info)
     }
 
-    /// One sample (blocking: the helper call takes up to 5 s, reverse lookups up to 1 s).
-    /// The counting state is locked only while counting, not while waiting.
+    /// One sample (blocking: the helper call takes up to 5 s, reverse lookups up to 1 s), then
+    /// the history snapshot's update (`update_history`: the read of the files at the first run,
+    /// a rebuild once an hour). The counting state is locked only while counting, not while
+    /// waiting, reading or building.
     pub fn sample_now(&self) {
         let cfg = &self.0.cfg;
         let input = SampleInput {
@@ -577,6 +736,24 @@ impl Traffic {
             netdev: read_proc("/proc/net/dev").map(|t| netdev::parse(&t)),
             local: self.read_local(),
         };
+        self.sample_at(
+            None,
+            input,
+            &mut |ask| match rdns::RESOLVER.parse::<SocketAddr>() {
+                Ok(r) => rdns::resolve(r, ask, rdns::TIMEOUT),
+                Err(_) => Vec::new(),
+            },
+        );
+    }
+
+    /// A sample of `input` at `at` (the clock when `None`), then the history update.
+    fn sample_at(
+        &self,
+        at: Option<u64>,
+        input: SampleInput,
+        lookup: &mut dyn FnMut(&[IpAddr]) -> Lookups,
+    ) {
+        let cfg = &self.0.cfg;
         let pending = {
             let mut core = self.core();
             let fed = File::open(&cfg.query_log).and_then(|mut f| {
@@ -584,31 +761,53 @@ impl Traffic {
                 core.feed_log(&mut f, meta.len(), crate::devices::file_ident(&meta))
             });
             core.status.log_error = fed.is_err();
-            core.prepare(now_secs(), input)
+            core.prepare(at.unwrap_or_else(now_secs), input)
         };
-        let answers = match rdns::RESOLVER.parse::<SocketAddr>() {
-            Ok(r) if !pending.ask.is_empty() => rdns::resolve(r, &pending.ask, rdns::TIMEOUT),
-            _ => Vec::new(),
+        let now = pending.now;
+        let answers = if pending.ask.is_empty() {
+            Vec::new()
+        } else {
+            lookup(&pending.ask)
         };
-        self.core().finish(pending, answers);
+        let (line, resets) = {
+            let mut core = self.core();
+            let line = core.finish(pending, answers);
+            (line, core.resets)
+        };
+        self.update_history(now, line, resets);
+    }
+
+    /// A sample with no input at `now` (the rings as the test left them), then the history
+    /// update: what the sampler does each minute.
+    #[cfg(test)]
+    pub fn sample_empty_at(&self, now: u64) {
+        self.sample_at(Some(now), SampleInput::default(), &mut |_| Vec::new());
     }
 
     /// Reset all data (blocking: deletes files; the handler runs it in `spawn_blocking`). Lock
-    /// order as `trends_at`: the daily cache, then the core. Both are held while the history
-    /// files are deleted, so no hourly line is written in between and no page reads a half
-    /// deleted directory. Deletes only regular `YYYY-MM-DD.jsonl` files directly in the
-    /// configured history directory (`history::delete_day_files`); empties the counting state
-    /// (`Core::reset`) and the 30-day totals in memory.
+    /// order: `history` (no snapshot update runs meanwhile, and none starts from data read
+    /// before the reset), then the core (no hourly line is written while the files are
+    /// deleted), then `snapshot`, only for the swap. Deletes only regular `YYYY-MM-DD.jsonl`
+    /// files directly in the configured history directory (`history::delete_day_files`);
+    /// empties the counting state (`Core::reset`) and publishes an empty, loaded snapshot (the
+    /// files are gone, so there is nothing to read again).
     pub fn reset(&self) -> history::Deleted {
-        let mut cache = self.0.daily.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = now_secs();
+        let mut state = self
+            .0
+            .history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut core = self.core();
         let deleted = history::delete_day_files(&self.0.cfg.history_dir);
         core.reset();
-        cache.clear();
+        state.last_hour = Some(now / HOUR);
+        let s = self.build(Daily::empty(now), now);
+        self.publish(s);
         deleted
     }
 
-    /// The Trends page for now (blocking: may read the history files; the handler runs it in
+    /// The Trends page for now (blocking only on the core lock; the handler runs it in
     /// `spawn_blocking`).
     pub fn trends(&self, q: &crate::trends::Query) -> crate::trends::TrendsPage {
         self.trends_with(now_secs(), q)
@@ -627,13 +826,29 @@ impl Traffic {
     }
 
     /// The Trends page for a given time and parameters: the last 24 hours from the rings, the
-    /// 30-day section and the summary from the hourly cache. Lock order: the daily cache, then
-    /// the core; the files are read (at most once an hour, never otherwise) before the core is
-    /// locked, so the sampler is never held up by the disk.
+    /// 30-day section and the summary from the published snapshot. The request clones the
+    /// snapshot's `Arc` (the `snapshot` lock is released before the core is locked); it never
+    /// reads a file, builds or waits for a build.
     pub fn trends_with(&self, now: u64, q: &crate::trends::Query) -> crate::trends::TrendsPage {
+        let snap = self.snapshot();
+        let mut page = self.trends_from(&snap.daily, now, q);
+        if !snap.loaded {
+            page.month.notes.push(
+                "Reading the history files: the hourly history shows after the first sample."
+                    .to_string(),
+            );
+        }
+        page
+    }
+
+    /// The page from `daily` (the snapshot's, or a fresh read in a test).
+    fn trends_from(
+        &self,
+        daily: &Daily,
+        now: u64,
+        q: &crate::trends::Query,
+    ) -> crate::trends::TrendsPage {
         let wan = self.0.cfg.wan_if.is_some();
-        let mut cache = self.0.daily.lock().unwrap_or_else(PoisonError::into_inner);
-        let daily = cache.get(&self.0.cfg.history_dir, now);
         let core = self.core();
         let mut page = crate::trends::page(&core.stats, now, wan, q.device);
         page.month = crate::trends::month(daily, &core.stats, q.device);
@@ -656,11 +871,13 @@ impl Traffic {
     /// Reads of the history directory since start.
     #[cfg(test)]
     pub fn daily_reads(&self) -> u64 {
-        self.0
-            .daily
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reads()
+        self.0.reads.load(Ordering::Relaxed)
+    }
+
+    /// Snapshots built since start.
+    #[cfg(test)]
+    pub fn builds(&self) -> u64 {
+        self.0.builds.load(Ordering::Relaxed)
     }
 
     /// The page (blocking: reads /proc/net/dev for the speed).
@@ -1785,6 +2002,184 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         assert!(trends.contains("class=\"bar no-data\""), "{trends}");
         assert!(trends.contains("No device traffic in the last 24 hours yet"));
         assert!(trends.contains("No history file yet"), "{trends}");
+    }
+
+    /// Writes yesterday's history file (two hours) under the fixture's history directory.
+    fn yesterday_file(t: &Traffic) {
+        let dir = &t.0.cfg.history_dir;
+        std::fs::create_dir_all(dir).unwrap();
+        let day = history::date_of(T0 - DAY);
+        let text: String = [(5, 7_000_000u64), (6, 900)]
+            .iter()
+            .map(|(h, b)| {
+                format!(
+                    "{{\"hour\":\"{day}T{h:02}:00Z\",\"wan\":{{\"in\":{b},\"out\":{}}},\"devices\":[{{\"ip\":\"192.0.2.10\",\"name\":\"host-a\",\"down\":{b},\"up\":3}},{{\"ip\":\"2001:db8::a\",\"down\":5,\"up\":5}}]}}\n",
+                    b / 10
+                )
+            })
+            .collect();
+        std::fs::write(dir.join(format!("{day}.jsonl")), text).unwrap();
+    }
+
+    fn error(t: &Traffic) -> Option<String> {
+        t.with_core(|c| c.status.history_error.clone())
+    }
+
+    /// Bar 1: the files are read once, at the sampler's first run; each hour's line is
+    /// appended and one snapshot built; a page request reads no file and builds nothing.
+    #[test]
+    fn a_request_after_the_hour_reads_no_file_and_starts_no_build() {
+        let f = fixture();
+        let t = &f.traffic;
+        yesterday_file(t);
+        // Before the first run: an empty snapshot, and the page says the files are being read.
+        let page = t.trends_at(T0 + 90, None);
+        assert!(page.month.notes.iter().any(|n| n.starts_with("Reading")));
+        assert_eq!((t.daily_reads(), t.builds()), (0, 0));
+        t.sample_empty_at(T0 + 120);
+        assert_eq!((t.daily_reads(), t.builds()), (1, 1));
+        let first = t.snapshot();
+        assert!(first.loaded);
+        assert_eq!(first.daily.hours.len(), 2);
+        assert_eq!(first.built_at, T0 + 120);
+        // The same hour, no line: nothing to do.
+        t.sample_empty_at(T0 + 180);
+        assert_eq!((t.daily_reads(), t.builds()), (1, 1));
+        // The next hour: hour 10's line is written, appended and one snapshot built.
+        t.sample_empty_at(T0 + HOUR + 60);
+        assert_eq!((t.daily_reads(), t.builds()), (1, 2));
+        let snap = t.snapshot();
+        assert_eq!(snap.daily.hours.last().unwrap().hour, T0 / HOUR);
+        assert_eq!(snap.daily.hours.len(), 3);
+        assert_eq!(snap.today, (T0 / DAY) as i64);
+        assert_eq!(snap.days.last().unwrap().present, 1);
+        // Requests after the hour: no read, no build; they see the hour just added.
+        for k in 0..5 {
+            let page = t.trends_at(T0 + HOUR + 70 + k, None);
+            assert!(page.month.notes.iter().all(|n| !n.starts_with("Reading")));
+            page.render().unwrap();
+        }
+        let q = crate::trends::Query {
+            range: crate::trends::Range::D30,
+            ..crate::trends::Query::default()
+        };
+        t.trends_with(T0 + HOUR + 90, &q).render().unwrap();
+        assert_eq!((t.daily_reads(), t.builds()), (1, 2));
+        // The files may go: a request still answers from the snapshot.
+        std::fs::remove_dir_all(&t.0.cfg.history_dir).unwrap();
+        let after = t.trends_with(T0 + HOUR + 95, &q).render().unwrap();
+        let before = t
+            .trends_from(&snap.daily, T0 + HOUR + 95, &q)
+            .render()
+            .unwrap();
+        assert_eq!(after, before);
+        assert_eq!((t.daily_reads(), t.builds()), (1, 2));
+    }
+
+    /// Bar 2: a build that fails, or one still running, leaves the previous snapshot served.
+    #[test]
+    fn a_blocked_or_failed_build_serves_the_previous_snapshot() {
+        let f = fixture();
+        let t = &f.traffic;
+        yesterday_file(t);
+        t.load_history_now(T0 + 120);
+        let first = t.snapshot();
+        // Failed: the previous snapshot stays, the error shows as the history note.
+        t.set_build_hook(Some(Box::new(|| Err("test failure".to_string()))));
+        t.sample_empty_at(T0 + HOUR + 60);
+        assert!(Arc::ptr_eq(&first, &t.snapshot()));
+        assert_eq!(t.builds(), 1);
+        let e = error(t).unwrap();
+        assert!(e.contains("test failure"), "{e}");
+        // The next minute's sample keeps the note (the hour's file was written fine).
+        t.sample_empty_at(T0 + HOUR + 120);
+        assert_eq!(error(t), Some(e.clone()));
+        let html = t
+            .page_with(T0 + HOUR + 130, Instant::now(), None, None)
+            .render()
+            .unwrap();
+        assert!(html.contains("test failure"), "{html}");
+        // Blocked: a request while the build waits gets the previous snapshot at once.
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let (go, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        t.set_build_hook(Some(Box::new(move || {
+            started_tx.send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+            Ok(())
+        })));
+        let sampler = {
+            let t = t.clone();
+            std::thread::spawn(move || t.sample_empty_at(T0 + 2 * HOUR + 60))
+        };
+        started.recv().unwrap();
+        let during = t.trends_at(T0 + 2 * HOUR + 61, None);
+        assert!(Arc::ptr_eq(&first, &t.snapshot()));
+        assert_eq!(t.builds(), 1);
+        assert!(during.month.notes.iter().all(|n| !n.starts_with("Reading")));
+        go.send(()).unwrap();
+        sampler.join().unwrap();
+        // Done: the new snapshot has the hour written now; the note is gone.
+        let snap = t.snapshot();
+        assert!(!Arc::ptr_eq(&first, &snap));
+        assert_eq!(t.builds(), 2);
+        assert_eq!(snap.daily.hours.last().unwrap().hour, T0 / HOUR + 1);
+        assert_eq!(error(t), None);
+    }
+
+    /// Bar 4: the page from the snapshot, kept current hour by hour, is the page a fresh read
+    /// of the files gives (summary, chart and device section).
+    #[test]
+    fn the_page_from_the_snapshot_is_the_page_from_the_files() {
+        let f = fixture();
+        let t = &f.traffic;
+        yesterday_file(t);
+        t.sample_empty_at(T0 + 120);
+        for k in 1..=5 {
+            t.sample_empty_at(T0 + k * HOUR + 60);
+        }
+        assert_eq!(t.snapshot().daily.hours.len(), 2 + 5);
+        let now = T0 + 5 * HOUR + 90;
+        let fresh = crate::daily::read(&t.0.cfg.history_dir, now);
+        let mut queries = Vec::new();
+        for range in crate::trends::Range::ALL {
+            for device in [None, Some(ip("192.0.2.10")), Some(ip("2001:db8::a"))] {
+                queries.push(crate::trends::Query {
+                    range,
+                    device,
+                    ..crate::trends::Query::default()
+                });
+            }
+        }
+        for q in &queries {
+            let snap = t.snapshot();
+            let a = t.trends_from(&snap.daily, now, q).render().unwrap();
+            let b = t.trends_with(now, q).render().unwrap();
+            let c = t.trends_from(&fresh, now, q).render().unwrap();
+            assert_eq!(a, b);
+            assert_eq!(b, c, "{q:?}");
+        }
+        assert_eq!(t.daily_reads(), 1);
+    }
+
+    /// A reset publishes an empty, loaded snapshot, and a line written before it is not taken.
+    #[test]
+    fn a_reset_empties_the_snapshot_and_drops_a_line_from_before_it() {
+        let f = fixture();
+        let t = &f.traffic;
+        yesterday_file(t);
+        t.load_history_now(T0 + 120);
+        let resets = t.with_core(|c| c.resets);
+        t.reset();
+        let snap = t.snapshot();
+        assert!(snap.loaded && snap.daily.hours.is_empty());
+        let line = "{\"hour\":\"2026-12-11T09:00Z\",\"wan\":{\"in\":1,\"out\":1},\"devices\":[]}";
+        t.update_history(T0 + HOUR, Some(line.to_string()), resets);
+        assert!(t.snapshot().daily.hours.is_empty());
+        // A line from after the reset is taken.
+        t.update_history(T0 + 2 * HOUR, Some(line.to_string()), resets + 1);
+        assert_eq!(t.snapshot().daily.hours.len(), 1);
+        assert_eq!(t.daily_reads(), 1);
     }
 
     #[test]

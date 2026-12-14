@@ -527,16 +527,17 @@ impl HistoryFile {
     }
 
     /// Called after every sample. When a new hour has begun, writes one line with the totals of
-    /// the hour that ended and deletes files older than `KEEP_DAYS` days. The hour in which the
-    /// console started is written too (partly filled).
-    pub fn tick(&mut self, stats: &Stats, now: u64) -> Result<bool, String> {
+    /// the hour that ended and deletes files older than `KEEP_DAYS` days, and returns the line
+    /// written (the history cache appends that same line, so the file and the cache agree). The
+    /// hour in which the console started is written too (partly filled).
+    pub fn tick(&mut self, stats: &Stats, now: u64) -> Result<Option<String>, String> {
         let hour = now / HOUR;
         let Some(last) = self.hour else {
             self.hour = Some(hour);
-            return Ok(false);
+            return Ok(None);
         };
         if hour <= last {
-            return Ok(false);
+            return Ok(None);
         }
         self.hour = Some(hour);
         let start = (hour - 1) * HOUR;
@@ -552,7 +553,7 @@ impl HistoryFile {
             .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         prune_files(&self.dir, now);
-        Ok(true)
+        Ok(Some(line))
     }
 }
 
@@ -940,19 +941,21 @@ mod tests {
         let d = ip("192.0.2.10");
         s.set_name(d, Some("host-a".into()));
         let start = T0 + 10 * HOUR;
-        let mut writes = 0;
+        let mut written = Vec::new();
         // Samples every minute for three hours.
         for m in 0..180u64 {
             let now = start + m * MINUTE + 5;
             s.record(now, d, "www.example.com", "Web", "web", 1000, 100);
             s.wan.add(now, 2000, 200);
-            if h.tick(&s, now).unwrap() {
-                writes += 1;
+            if let Some(line) = h.tick(&s, now).unwrap() {
+                written.push(line);
             }
         }
         // Hours 10 and 11 ended; hour 12 is still open.
-        assert_eq!(writes, 2);
+        assert_eq!(written.len(), 2);
         let text = std::fs::read_to_string(hist.join("2026-12-11.jsonl")).unwrap();
+        // The lines returned are the lines written.
+        assert_eq!(text, format!("{}\n{}\n", written[0], written[1]));
         let lines: Vec<serde_json::Value> = text
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())

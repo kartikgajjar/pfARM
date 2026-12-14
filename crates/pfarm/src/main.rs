@@ -15,6 +15,7 @@ mod netdev;
 mod rdns;
 mod rules;
 mod server;
+mod snapshot;
 mod tls;
 mod traffic;
 mod trends;
