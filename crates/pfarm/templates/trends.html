@@ -12,6 +12,12 @@
 {% endfor %}
 {% if !updated.is_empty() %}<p class="note">Last updated {{ updated }}. <a href="{{ refresh }}">Refresh</a></p>
 {% endif %}
+{% if let Some(f) = findings %}<section class="findings">
+<h2>Findings</h2>
+{% if f.lines.is_empty() %}<p class="note">{{ f.empty }}</p>
+{% else %}<ul class="findings">{% for l in f.lines %}<li>{% if !l.ip.is_empty() %}{% if !l.name.is_empty() %}{{ l.name }} ({{ l.ip }}){% else %}{{ l.ip }}{% endif %} {% endif %}{{ l.text }}</li>{% endfor %}</ul>
+{% endif %}</section>
+{% endif %}
 {% if let Some(s) = summary %}<section class="summary">
 <h2>Summary</h2>
 <p>{% for l in s.links %}{% if !loop.first %} | {% endif %}{% if l.current %}<strong>{{ l.label }}</strong>{% else %}<a href="{{ l.href }}">{{ l.label }}</a>{% endif %}{% endfor %}</p>

@@ -904,6 +904,7 @@ impl Traffic {
         if let Some(ip) = q.device {
             page.drill = Some(crate::trends::drill(snap, &core.stats, &ip, offset));
         }
+        page.findings = crate::trends::findings_view(snap, &core.stats, q.device);
         page.updated = crate::trends::updated_text(daily, offset);
         page.refresh = q.href();
         page.summary = Some(summary);
