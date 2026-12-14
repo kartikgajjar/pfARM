@@ -273,3 +273,7 @@
 {"time": "2026-12-14T14:31:43-08:00", "item": "R080-1", "kind": "verdict", "row": "R6", "verdict": "PASS+NOTES", "run": "3"}
 {"time": "2026-12-14T14:31:47-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 104908, "note": "working level A0"}
 {"time": "2026-12-14T14:31:50-08:00", "item": "R080-1", "kind": "merged", "row": "R6"}
+{"time": "2026-12-14T14:35:13-08:00", "item": "R080-1", "kind": "verdict", "row": "R3", "verdict": "PASS+NOTES", "run": "3"}
+{"time": "2026-12-14T15:00:09-08:00", "item": "R080-1", "kind": "human-look", "row": "R3", "note": "Devices inventory at 1280 and 390 px on a 127.0.0.1 scratch console with 5 placeholder devices: summary line, filters, table, pages, help text. At 390 px the table overflows to the right (fix in R4). Detail links answer 404 until R4. Traffic and Trends shown in their empty states."}
+{"time": "2026-12-14T15:00:47-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 132832, "note": "working level A0"}
+{"time": "2026-12-14T15:00:50-08:00", "item": "R080-1", "kind": "merged", "row": "R3"}
