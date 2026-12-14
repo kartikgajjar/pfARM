@@ -1364,16 +1364,17 @@
           "human_look": false,
           "brief": "docs/briefs/R060-2-R1.md",
           "timing": {
-            "wall_s": 1427,
+            "wall_s": 1440,
             "first": "2026-12-13T18:47:41-08:00",
-            "last": "2026-12-13T19:11:28-08:00",
+            "last": "2026-12-13T19:11:41-08:00",
             "steps": {
               "status.ready": 1.2,
               "start.worktree_add": 0.3,
               "dispatch.start": 1.1,
               "verify.proof": 178.2,
               "verify.verifier_call": 108.0,
-              "dispatch.verify": 288.9
+              "dispatch.verify": 288.9,
+              "integrate.gate": 0.9
             },
             "marks": [
               "lead.dev_spawned",
@@ -1394,7 +1395,29 @@
             "/trends?device=<ip> shows the same table for that device (test).",
             "The table is read from the snapshot only, scrolls in its own box, and the page has no horizontal overflow at 390, 820 and 1280 px; no <script>, no on* attribute, no style= attribute; python tools/dev.py check passes."
           ],
-          "human_look": true
+          "human_look": true,
+          "brief": "docs/briefs/R060-2-R2.md",
+          "timing": {
+            "wall_s": 828,
+            "first": "2026-12-13T19:12:26-08:00",
+            "last": "2026-12-13T19:26:14-08:00",
+            "steps": {
+              "status.ready": 1.1,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 1.1,
+              "verify.proof": 125.4,
+              "verify.verifier_call": 54.5,
+              "dispatch.verify": 181.2,
+              "dispatch.look": 0.1
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.user_asked",
+              "lead.user_answered"
+            ]
+          }
         },
         {
           "id": "R3",

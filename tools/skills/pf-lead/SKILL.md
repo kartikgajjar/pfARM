@@ -46,6 +46,9 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 6. **Verify.** When pf-dev has committed: `python tools/dispatch.py verify <item> <row>`. On FAIL, read the cause,
    fix the brief or the bar (lead-side causes) or send pf-dev back, then verify again.
 7. **Look.** For a human_look row, show the user the page and record their answer with `dispatch.py look`.
+   The user may look from another device: send screenshots (saved page with the CSS inlined, headless Edge,
+   `SendUserFile`) with the question instead of a 127.0.0.1 link. The scratch config needs `wan_if` set, or the
+   WAN chart and heatmap are hidden (R060-2 R2).
 8. **Integrate.** `python tools/dispatch.py integrate <item>` (no prompt, U32). It merges, runs the gate and the
    proof on the merge result, pushes `main`, and removes the packet worktrees.
 8a. **Deploy.** Before any deploy to a router, run `python tools/dispatch.py deploy-check <item>`. It refuses
