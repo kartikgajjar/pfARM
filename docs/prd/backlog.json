@@ -1177,7 +1177,7 @@
     {
       "id": "R052-1",
       "title": "Trends: legend and axis labels in every chart, and a top 3 with each chart (#10)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-13",
       "rows": [
         {

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.0 (2026-12-13)
+
+R052-1: Trends: legend and axis labels in every chart, and a top 3 with each chart (#10)
+
+- Legend and axis labels in every Trends chart, a top 3 with each chart; version 0.6.0
+
 ## v0.5.2 (2026-12-13)
 
 R051-1: Product name: write it pfARM (#9)
