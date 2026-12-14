@@ -833,7 +833,7 @@ impl Traffic {
         let snap = self.snapshot();
         let mut page = self.trends_from(&snap.daily, now, q);
         if !snap.loaded {
-            page.month.notes.push(
+            page.notes.push(
                 "Reading the history files: the hourly history shows after the first sample."
                     .to_string(),
             );
@@ -2035,7 +2035,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         yesterday_file(t);
         // Before the first run: an empty snapshot, and the page says the files are being read.
         let page = t.trends_at(T0 + 90, None);
-        assert!(page.month.notes.iter().any(|n| n.starts_with("Reading")));
+        assert!(page.notes.iter().any(|n| n.starts_with("Reading")));
         assert_eq!((t.daily_reads(), t.builds()), (0, 0));
         t.sample_empty_at(T0 + 120);
         assert_eq!((t.daily_reads(), t.builds()), (1, 1));
@@ -2057,7 +2057,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         // Requests after the hour: no read, no build; they see the hour just added.
         for k in 0..5 {
             let page = t.trends_at(T0 + HOUR + 70 + k, None);
-            assert!(page.month.notes.iter().all(|n| !n.starts_with("Reading")));
+            assert!(page.notes.iter().all(|n| !n.starts_with("Reading")));
             page.render().unwrap();
         }
         let q = crate::trends::Query {
@@ -2117,7 +2117,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         let during = t.trends_at(T0 + 2 * HOUR + 61, None);
         assert!(Arc::ptr_eq(&first, &t.snapshot()));
         assert_eq!(t.builds(), 1);
-        assert!(during.month.notes.iter().all(|n| !n.starts_with("Reading")));
+        assert!(during.notes.iter().all(|n| !n.starts_with("Reading")));
         go.send(()).unwrap();
         sampler.join().unwrap();
         // Done: the new snapshot has the hour written now; the note is gone.
