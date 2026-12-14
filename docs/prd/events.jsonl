@@ -200,3 +200,8 @@
 {"time": "2026-12-13T19:11:28-08:00", "item": "R060-2", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "2"}
 {"time": "2026-12-13T19:11:38-08:00", "item": "R060-2", "kind": "integrate-start", "pid": 97796, "note": "working level A0"}
 {"time": "2026-12-13T19:11:41-08:00", "item": "R060-2", "kind": "merged", "row": "R1"}
+{"time": "2026-12-13T19:12:36-08:00", "item": "R060-2", "kind": "packet-start", "row": "R2", "note": "open"}
+{"time": "2026-12-13T19:20:36-08:00", "item": "R060-2", "kind": "verdict", "row": "R2", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-13T19:26:14-08:00", "item": "R060-2", "kind": "human-look", "row": "R2", "note": "User looked at screenshots of the R2 heatmap (overview and device page, synthetic data, 1280 px; scratch console not reachable over Tailscale) and said: Integrate R2"}
+{"time": "2026-12-13T19:26:19-08:00", "item": "R060-2", "kind": "integrate-start", "pid": 29508, "note": "working level A0"}
+{"time": "2026-12-13T19:26:22-08:00", "item": "R060-2", "kind": "merged", "row": "R2"}
