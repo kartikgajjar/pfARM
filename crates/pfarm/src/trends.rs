@@ -1,6 +1,9 @@
-//! The Trends page. Last 24 hours: 144 buckets of 10 minutes from the in-memory rings. Last 30
-//! days: one bar per UTC day from the daily totals of the history files (`daily.rs`, read at
-//! most once an hour by `Traffic`). Both are drawn as inline SVG by the Askama template.
+//! The Trends page. The summary and the one chart under it (`chart.rs`: 24 hourly bars, or 7 or
+//! 30 daily bars in the display zone) come from the hourly cache of the history files
+//! (`daily.rs`, read at most once an hour by `Traffic`) and the live rings. The busiest devices
+//! below it (until row R3 replaces them): last 24 hours, 144 buckets of 10 minutes from the
+//! rings, and one bar pair per UTC day for 30 days. All are inline SVG drawn by the Askama
+//! template.
 //! Geometry (numbers in a fixed viewBox) is computed here; every text is written by the
 //! template, so Askama's escaping covers device names. Nothing here reads or writes files.
 
@@ -13,6 +16,9 @@ use crate::config::UtcOffset;
 use crate::daily::{self, Daily};
 use crate::history::{self, Ring, Stats, DAY};
 use crate::traffic::{bytes, domain_totals};
+
+mod chart;
+pub use chart::{range_chart, RangeChart};
 
 /// Seconds in one bucket.
 pub const BUCKET: u64 = 600;
@@ -253,10 +259,6 @@ pub struct Chart {
     pub class_name: &'static str,
     /// Two or more buckets hold data: the chart is drawn.
     pub drawn: bool,
-    /// Buckets that hold data.
-    pub filled: usize,
-    /// The device has no ring of its own: it is counted under "other" (one-device view).
-    pub folded: bool,
     pub down: String,
     pub up: String,
     pub frame: Frame,
@@ -300,14 +302,13 @@ pub struct DayChart {
     pub top: Top,
 }
 
-/// The "Last 30 days" section.
+/// The "Last 30 days" section: the busiest devices by UTC day.
 pub struct Month {
     pub intro: String,
     /// Skipped files and lines, a refused directory.
     pub notes: Vec<String>,
     /// No history file could be read: the section says so instead of drawing.
     pub no_files: bool,
-    pub wan: Option<DayChart>,
     pub devices: Vec<DayChart>,
 }
 
@@ -317,7 +318,6 @@ impl Default for Month {
             intro: String::new(),
             notes: Vec::new(),
             no_files: true,
-            wan: None,
             devices: Vec::new(),
         }
     }
@@ -329,12 +329,16 @@ pub struct TrendsPage {
     pub notes: Vec<String>,
     /// The one-device view (`?device=`).
     pub one_device: bool,
-    pub wan: Option<Chart>,
+    /// One-device view: the device has no ring of its own, it is counted under "other".
+    pub folded: bool,
+    /// The busiest devices of the last 24 hours (overview only; row R3 replaces them).
     pub devices: Vec<Chart>,
     /// Set by `month` (the page alone has an empty one).
     pub month: Month,
     /// The numbers at the top, set by `Traffic::trends_with` (the page alone has none).
     pub summary: Option<Summary>,
+    /// The chart under the summary, set by `Traffic::trends_with`.
+    pub chart: Option<RangeChart>,
     /// Set by `web.rs` when the page is rendered for a session.
     pub csrf: crate::web::Csrf,
 }
@@ -409,8 +413,6 @@ fn chart(
         link,
         class_name,
         drawn: filled >= 2,
-        filled,
-        folded: false,
         down: points(&down, max),
         up: points(&up, max),
         frame: frame(false),
@@ -465,51 +467,29 @@ fn website_top(stats: &Stats, now: u64, ip: &IpAddr) -> Top {
     )
 }
 
-/// The page for `now`: the WAN chart and the top devices, or one device.
+/// The page for `now`: the busiest devices of the last 24 hours (overview), or the one-device
+/// frame. The chart under the summary is `range_chart`.
 pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr>) -> TrendsPage {
     let start = window_start(now);
     let name = |ip: &IpAddr| format!("{} ({ip})", stats.name_of(ip).unwrap_or("-"));
     let link = |ip: &IpAddr| format!("/trends?device={ip}");
     let mut notes = Vec::new();
     if let Some(ip) = device {
-        let ring = stats.devices.ring(&ip);
-        let mut one = chart(
-            name(&ip),
-            String::new(),
-            ring,
-            start,
-            "chart",
-            website_top(stats, now, &ip),
-        );
-        one.folded = ring.is_none() && stats.devices.has_other();
         return TrendsPage {
             notes,
             one_device: true,
-            wan: None,
-            devices: vec![one],
+            folded: stats.devices.ring(&ip).is_none() && stats.devices.has_other(),
+            devices: Vec::new(),
             month: Month::default(),
             summary: None,
+            chart: None,
             csrf: crate::web::Csrf::default(),
         };
     }
-    let (ranked, other) = ranked_devices(stats, now);
-    let wan = if wan_configured {
-        let all: Vec<_> = ranked
-            .iter()
-            .map(|(ip, t)| (name(ip), link(ip), *t))
-            .collect();
-        Some(chart(
-            "WAN".to_string(),
-            String::new(),
-            Some(&stats.wan),
-            start,
-            "chart",
-            device_top("Top 3 devices, last 24 hours", &all, other),
-        ))
-    } else {
+    let (ranked, _) = ranked_devices(stats, now);
+    if !wan_configured {
         notes.push("The WAN interface is not set in the config, so there is no WAN chart.".into());
-        None
-    };
+    }
     let devices = ranked
         .iter()
         .take(TOP_DEVICES)
@@ -527,10 +507,11 @@ pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr
     TrendsPage {
         notes,
         one_device: false,
-        wan,
+        folded: false,
         devices,
         month: Month::default(),
         summary: None,
+        chart: None,
         csrf: crate::web::Csrf::default(),
     }
 }
@@ -660,9 +641,9 @@ thread_local! {
     static SERIES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The "Last 30 days" section from the hourly sums, cut at UTC days: the WAN chart and the five
-/// devices with the most traffic in those days, or one device.
-pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAddr>) -> Month {
+/// The "Last 30 days" section from the hourly sums, cut at UTC days: the five devices with the
+/// most traffic in those days (row R3 replaces it). The one-device view has only the notes.
+pub fn month(d: &Daily, stats: &Stats, device: Option<IpAddr>) -> Month {
     let n = daily::DAYS as usize;
     let first = d.today - daily::DAYS + 1;
     let index = |day: i64| usize::try_from(day - first).ok().filter(|i| *i < n);
@@ -694,6 +675,14 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
         crate::devices::format_utc(d.read_at),
         day_date(d.today)
     );
+    if device.is_some() {
+        return Month {
+            intro,
+            notes,
+            no_files: false,
+            devices: Vec::new(),
+        };
+    }
     if d.files == 0 {
         return Month {
             intro,
@@ -701,14 +690,12 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
             ..Month::default()
         };
     }
-    let mut wan = vec![[0u64; 2]; n];
     let mut totals: HashMap<IpAddr, [u64; 2]> = HashMap::new();
-    let mut other = [0u64; 2];
     let day_index = |h: &daily::Hour| index((h.hour / 24) as i64);
     for hr in &d.hours {
-        let Some(i) = day_index(hr) else { continue };
-        wan[i] = daily::add(wan[i], hr.wan);
-        other = daily::add(other, hr.other);
+        if day_index(hr).is_none() {
+            continue;
+        }
         for (ip, t) in &hr.devices {
             let e = totals.entry(*ip).or_default();
             *e = daily::add(*e, *t);
@@ -729,23 +716,6 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
     let heading = |ip: &IpAddr, file_name: Option<&str>| {
         format!("{} ({ip})", stats.name_of(ip).or(file_name).unwrap_or("-"))
     };
-    if let Some(ip) = device {
-        let (values, name) = series(&ip);
-        return Month {
-            intro,
-            notes,
-            no_files: false,
-            wan: None,
-            devices: vec![day_chart(
-                heading(&ip, name),
-                String::new(),
-                &values,
-                first,
-                "chart",
-                busiest_days(&values, first),
-            )],
-        };
-    }
     let mut top: Vec<(IpAddr, [u64; 2])> = totals
         .into_iter()
         .filter(|(_, t)| history::total(*t) > 0)
@@ -774,35 +744,10 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
             )
         })
         .collect();
-    let wan_top = || {
-        // Only the first `TOP_N` rank: `device_top` looks at no more than those.
-        let all: Vec<_> = top
-            .iter()
-            .take(TOP_N)
-            .map(|(ip, t)| {
-                (
-                    heading(ip, d.names.get(ip).map(String::as_str)),
-                    format!("/trends?device={ip}"),
-                    *t,
-                )
-            })
-            .collect();
-        device_top("Top 3 devices, last 30 days", &all, other)
-    };
     Month {
         intro,
         notes,
         no_files: false,
-        wan: wan_configured.then(|| {
-            day_chart(
-                "WAN".to_string(),
-                String::new(),
-                &wan,
-                first,
-                "chart",
-                wan_top(),
-            )
-        }),
         devices,
     }
 }
@@ -1057,6 +1002,8 @@ pub struct DayTotal {
     pub total: [u64; 2],
     /// Hours of the day that are in the range and present.
     pub present: usize,
+    /// Hours of the day that are in the range (24, fewer for today).
+    pub hours: usize,
 }
 
 /// The change from the previous period of equal length.
@@ -1089,7 +1036,7 @@ impl Change {
 
 /// The numbers at the top of the page, for one range (and one device) in the display zone.
 /// The text fields are numbers and fixed words only. The raw fields (`slots`, `days`, `change`
-/// and others) are for the chart of the next row and for the tests.
+/// and others) feed the chart (`range_chart`) and the tests.
 #[allow(dead_code)]
 pub struct Summary {
     pub range: Range,
@@ -1221,11 +1168,15 @@ pub fn summary(daily: &Daily, stats: &Stats, now: u64, q: &Query, offset: UtcOff
                     day,
                     total: [0, 0],
                     present: 0,
+                    hours: 0,
                 });
             }
-            if let (Some(v), Some(d)) = (s.value, days.last_mut()) {
-                d.total = daily::add(d.total, v);
-                d.present += 1;
+            if let Some(d) = days.last_mut() {
+                d.hours += 1;
+                if let Some(v) = s.value {
+                    d.total = daily::add(d.total, v);
+                    d.present += 1;
+                }
             }
         }
     }
@@ -1294,9 +1245,9 @@ pub fn summary(daily: &Daily, stats: &Stats, now: u64, q: &Query, offset: UtcOff
             _ => Change::Incomplete,
         }
     };
+    // The range links keep the direction (and the device); sort and page start again.
     let link = |range: Range| Query {
         range,
-        dir: Dir::default(),
         sort: Sort::default(),
         page: 1,
         ..*q
@@ -1391,19 +1342,20 @@ mod tests {
         let html = page.render().unwrap();
         assert_plain_svg_page(&html);
         assert!(html.contains("<h1>Trends</h1>"));
-        assert_eq!(html.matches("<svg").count(), 2);
-        assert_eq!(html.matches("<polyline class=\"down\"").count(), 2);
-        assert_eq!(html.matches("<polyline class=\"up\"").count(), 2);
-        assert!(
-            html.contains("<title>WAN: download and upload per 10 minutes, last 24 hours</title>")
-        );
-        assert!(html.contains("24-hour total: 6.0 MB down, 1.5 MB up."));
+        // The device chart only: the WAN chart is the one under the summary.
+        assert_eq!(html.matches("<svg").count(), 1);
+        assert_eq!(html.matches("<polyline class=\"down\"").count(), 1);
+        assert_eq!(html.matches("<polyline class=\"up\"").count(), 1);
         assert!(html.contains(
-            "Peak 10-minute bucket: 4.0 MB down, 1.0 MB up, starting 2026-12-11 10:31 UTC."
+            "<title>host-a (192.0.2.10): download and upload per 10 minutes, last 24 hours</title>"
+        ));
+        assert!(html.contains("24-hour total: 1.0 kB down, 150 B up."));
+        assert!(html.contains(
+            "Peak 10-minute bucket: 900 B down, 100 B up, starting 2026-12-11 10:31 UTC."
         ));
         assert!(!html.contains("Solid line"));
         assert!(!html.contains("Scale:"));
-        assert!(html.contains(">4.0 MB per 10 minutes</text>"));
+        assert!(html.contains(">900 B per 10 minutes</text>"));
         assert!(html.contains(">11:01 UTC</text>"));
         assert!(html.contains(">10:51 UTC</text>"));
         assert!(html.contains("<a href=\"/trends?device=192.0.2.10\">host-a (192.0.2.10)</a>"));
@@ -1439,7 +1391,7 @@ mod tests {
         let now = T0;
         let html = t
             .with_core(|core| {
-                core.stats.wan.add(now - 60, 10, 10);
+                core.stats.devices.add(&ip("192.0.2.10"), now - 60, 10, 10);
                 page(&core.stats, now, true, None)
             })
             .render()
@@ -1450,24 +1402,26 @@ mod tests {
     }
 
     #[test]
-    fn one_device_view_and_an_empty_state() {
+    fn one_device_view_has_the_chart_and_no_device_charts() {
         let (_d, t) = traffic();
         let now = T0;
-        let html = t
-            .with_core(|core| {
-                core.stats.devices.add(&ip("192.0.2.10"), now - 600, 5, 5);
-                core.stats.devices.add(&ip("192.0.2.10"), now - 60, 5, 5);
-                page(&core.stats, now, true, Some(ip("192.0.2.10")))
-            })
-            .render()
-            .unwrap();
+        t.with_core(|core| {
+            core.stats.devices.add(&ip("192.0.2.10"), now - 600, 5, 5);
+            core.stats.devices.add(&ip("192.0.2.10"), now - 60, 5, 5);
+        });
+        let html = t.trends_at(now, Some(ip("192.0.2.10"))).render().unwrap();
+        // One svg: the chart under the summary; no 24-hour or 30-day device chart.
         assert_eq!(html.matches("<svg").count(), 1);
-        assert!(html.contains("- (192.0.2.10)"));
+        assert_eq!(html.matches("<polyline").count(), 0);
+        assert!(html.contains("<h2>- (192.0.2.10)</h2>"));
         assert!(html.contains("All trends"));
+        assert!(!html.contains("<h2>Last 30 days</h2>"));
+        assert!(!html.contains("Busiest devices"));
+        // A device with no traffic at all still gets its chart (hours with no line are no-data).
         let none = t.trends_at(now, Some(ip("192.0.2.99"))).render().unwrap();
-        assert!(!none.contains("<svg"));
-        assert!(none.contains("No traffic recorded for this device"));
+        assert_eq!(none.matches("<svg").count(), 1);
         assert!(none.contains("192.0.2.99"));
+        assert!(none.contains("class=\"nodata"));
     }
 
     #[test]
@@ -1475,23 +1429,18 @@ mod tests {
         let (_d, t) = traffic();
         let now = T0;
         let bad = "<script>\"x\"</script>";
-        let render = |device: Option<IpAddr>| {
-            t.with_core(|core| {
-                core.stats.devices.add(&ip("192.0.2.10"), now - 600, 5, 5);
-                core.stats.devices.add(&ip("192.0.2.10"), now - 60, 5, 5);
-                core.stats.set_name(ip("192.0.2.10"), Some(bad.into()));
-                page(&core.stats, now, true, device)
-            })
-            .render()
-            .unwrap()
-        };
+        t.with_core(|core| {
+            core.stats.devices.add(&ip("192.0.2.10"), now - 600, 5, 5);
+            core.stats.devices.add(&ip("192.0.2.10"), now - 60, 5, 5);
+            core.stats.set_name(ip("192.0.2.10"), Some(bad.into()));
+        });
+        let render = |device: Option<IpAddr>| t.trends_at(now, device).render().unwrap();
         for html in [render(None), render(Some(ip("192.0.2.10")))] {
             assert!(!html.contains("<script"));
             assert!(!html.contains("\"x\""));
             assert!(html.contains("&#60;script&#62;&#34;x&#34;&#60;/script&#62; (192.0.2.10)"));
             // Inside the svg title too.
-            let svg_title = html.split("<svg").nth(1).unwrap();
-            assert!(svg_title.contains("<title>&#60;script&#62;"));
+            assert!(html.contains("<title>&#60;script&#62;"));
             assert_plain_svg_page(&html);
         }
     }
@@ -1500,7 +1449,6 @@ mod tests {
     fn without_a_wan_interface_the_page_says_so() {
         let (_d, t) = traffic();
         let page = t.with_core(|core| page(&core.stats, T0, false, None));
-        assert!(page.wan.is_none());
         assert!(page.render().unwrap().contains("no WAN chart"));
     }
 
@@ -1598,21 +1546,22 @@ mod tests {
         let html = t.trends_at(T0, None).render().unwrap();
         assert_plain_svg_page(&html);
         let m = month_part(&html);
-        // No 24-hour data: the only charts are the 30-day WAN chart and five devices.
+        // No 24-hour data: the charts are the one under the summary and the five devices of the
+        // 30-day section (the WAN 30-day chart is gone).
         assert_eq!(html.matches("<svg").count(), 6);
-        assert_eq!(m.matches("<svg").count(), 6);
-        assert!(m.contains("<title>WAN: download and upload per day, last 30 days</title>"));
-        assert!(m.contains("30-day total: 5.0 MB down, 1.4 MB up."));
-        assert!(m.contains("Busiest day: 2026-11-12, 3.0 MB down, 1.0 MB up."));
+        assert_eq!(m.matches("<svg").count(), 5);
+        assert!(!m.contains("<title>WAN"));
+        assert!(m.contains("30-day total: 8.0 kB down, 110 B up."));
+        assert!(m.contains("Busiest day: 2026-11-12, 7.0 kB down, 10 B up."));
         assert!(!m.contains("Scale:"));
         assert!(!m.contains("Left bar of each day"));
-        assert!(m.contains(">3.0 MB per day</text>"));
+        assert!(m.contains(">7.0 kB per day</text>"));
         assert!(m.contains(">2026-11-12</text>"));
         assert!(m.contains(">2026-12-11</text>"));
         assert!(m.contains("The bar for today, 2026-12-11, is partial"));
         assert!(m.contains("last read 2026-12-11 10:00 UTC"));
-        // WAN: two days, two bars each; today's are the partial ones.
-        let wan_svg = m
+        // The first device: two days, two bars each; today's are the partial ones.
+        let dev_svg = m
             .split("<svg")
             .nth(1)
             .unwrap()
@@ -1620,15 +1569,9 @@ mod tests {
             .next()
             .unwrap();
         // Four bars, the legend box and its two samples.
-        assert_eq!(wan_svg.matches("<rect").count(), 7);
-        assert_eq!(wan_svg.matches("class=\"down partial\"").count(), 1);
-        assert_eq!(wan_svg.matches("class=\"up partial\"").count(), 1);
-        assert!(wan_svg.contains(
-            "<rect class=\"down\" x=\"114.0\" y=\"72.0\" width=\"9\" height=\"120.0\"/>"
-        ));
-        assert!(wan_svg.contains(
-            "<rect class=\"down partial\" x=\"810.0\" y=\"112.0\" width=\"9\" height=\"80.0\"/>"
-        ));
+        assert_eq!(dev_svg.matches("<rect").count(), 7);
+        assert_eq!(dev_svg.matches("class=\"down partial\"").count(), 1);
+        assert_eq!(dev_svg.matches("class=\"up partial\"").count(), 1);
         // The five busiest devices, the name from the file escaped.
         assert!(m.contains(
             "<a href=\"/trends?device=192.0.2.10\">&#60;b&#62;&#34;x&#34;&#60;/b&#62; (192.0.2.10)</a>"
@@ -1654,8 +1597,10 @@ mod tests {
         assert!(!m.contains("<svg"));
         assert!(!m.contains("Skipped"));
         assert_plain_svg_page(&html);
+        // The one-device view has no 30-day section.
         let one = t.trends_at(T0, Some(ip("192.0.2.10"))).render().unwrap();
-        assert!(month_part(&one).contains("No history file yet"));
+        assert!(!one.contains("<h2>Last 30 days</h2>"));
+        assert!(!one.contains("No history file yet"));
         // The page alone (without the files) says so too.
         let alone = t.with_core(|core| page(&core.stats, T0, true, None));
         assert!(alone.render().unwrap().contains("No history file yet"));
@@ -1676,7 +1621,7 @@ mod tests {
         assert!(m.contains(
             "Skipped while reading the history files: 1 file (not a regular file, or larger than 2 MiB) and 1 line (not valid JSON"
         ));
-        assert_eq!(m.matches("<svg").count(), 1);
+        assert_eq!(m.matches("<svg").count(), 0);
         assert_plain_svg_page(&html);
     }
 
@@ -1693,7 +1638,7 @@ mod tests {
         let c = t.trends_at(T0 + HOUR - 1, None).render().unwrap();
         assert_eq!(t.daily_reads(), 1);
         for html in [&a, &b, &c] {
-            assert!(month_part(html).contains("30-day total: 1.0 kB down"));
+            assert!(html.contains("<dt>Total</dt><dd>1.0 kB</dd>"));
         }
         // The next hour reads again.
         let next = t.trends_at(T0 + HOUR, None).render().unwrap();
@@ -1702,7 +1647,7 @@ mod tests {
     }
 
     #[test]
-    fn one_device_view_has_its_30_day_chart_and_says_when_it_is_folded() {
+    fn one_device_view_charts_the_cache_and_says_when_it_is_folded() {
         let (d, t) = traffic();
         write_day(
             &d,
@@ -1720,26 +1665,29 @@ mod tests {
             core.stats.devices.add(&ip("192.0.2.200"), T0 - 60, 10, 10);
             assert!(core.stats.devices.ring(&ip("192.0.2.200")).is_none());
         });
-        let html = t.trends_at(T0, Some(ip("192.0.2.200"))).render().unwrap();
+        let q7 = |device| Query {
+            range: Range::D7,
+            device: Some(ip(device)),
+            ..Query::default()
+        };
+        let html = t.trends_with(T0, &q7("192.0.2.200")).render().unwrap();
         assert_plain_svg_page(&html);
         assert!(html.contains(&format!(
             "no 24-hour history of its own: the console keeps one for at most {} devices",
             history::MAX_DEVICES
         )));
-        assert!(!html.contains("No traffic recorded for this device in the last 24 hours"));
-        let m = month_part(&html);
-        assert_eq!(m.matches("<svg").count(), 1);
-        assert!(m.contains("<h3>host-z (192.0.2.200)</h3>"));
-        assert!(m.contains("30-day total: 4.0 kB down, 400 B up."));
-        // A device absent from the files.
-        let none = t.trends_at(T0, Some(ip("192.0.2.99"))).render().unwrap();
-        assert!(month_part(&none).contains(
-            "No traffic recorded for this device in the history files of the last 30 days."
-        ));
+        assert_eq!(html.matches("<svg").count(), 1);
+        // The name is the one the history file gave the address.
+        assert!(html.contains("<h2>host-z (192.0.2.200)</h2>"));
+        assert!(html.contains("<dt>Total</dt><dd>4.4 kB</dd>"));
+        // A device absent from the files: its chart shows zero, not an error.
+        let none = t.trends_with(T0, &q7("192.0.2.99")).render().unwrap();
+        assert_eq!(none.matches("<svg").count(), 1);
+        assert!(none.contains("<dt>Total</dt><dd>0 B</dd>"));
     }
 
     #[test]
-    fn without_a_wan_interface_there_is_no_30_day_wan_chart() {
+    fn without_a_wan_interface_there_is_no_wan_chart() {
         let dir = tempfile::tempdir().unwrap();
         let t = Traffic::new(TrafficConfig {
             apps_file: dir.path().join("apps.toml"),
@@ -1748,9 +1696,11 @@ mod tests {
         });
         write_day(&dir, 0, &[hour_line([5, 5], &[("192.0.2.10", None, 5, 5)])]);
         let html = t.trends_at(T0, None).render().unwrap();
-        let m = month_part(&html);
-        assert!(!m.contains("WAN: download and upload per day"));
-        assert_eq!(m.matches("<svg").count(), 1);
+        assert!(!html.contains("<h2>WAN</h2>"));
+        assert!(html.contains("no WAN chart"));
+        // The device of the 30-day section is the only chart.
+        assert_eq!(html.matches("<svg").count(), 1);
+        assert_eq!(month_part(&html).matches("<svg").count(), 1);
     }
 
     /// The `<svg>` elements of a page.
@@ -1820,6 +1770,12 @@ mod tests {
         .unwrap()
     }
 
+    /// The whole page (summary, chart, lists) after `fill_24h`.
+    fn full_24h(t: &Traffic, now: u64, device: Option<IpAddr>) -> String {
+        t.with_core(|core| fill_24h(&mut core.stats, now));
+        t.trends_at(now, device).render().unwrap()
+    }
+
     fn assert_labels(svg: &str, down: &str, up: &str, unit: &str) {
         assert!(svg.contains("<title>"), "{svg}");
         assert!(svg.contains(&format!(">{down}</text>")), "{svg}");
@@ -1836,19 +1792,17 @@ mod tests {
     fn every_24_hour_chart_has_a_legend_and_axis_labels() {
         let (_d, t) = traffic();
         let now = T0 + 3600;
-        for device in [None, Some(ip("192.0.2.10"))] {
-            let html = page_24h(&t, now, device);
-            assert_plain_svg_page(&html);
-            let charts = svgs(&html);
-            assert_eq!(charts.len(), if device.is_some() { 1 } else { 5 });
-            for svg in charts {
-                assert_labels(svg, "Download", "Upload", "per 10 minutes");
-                assert!(svg.contains("<line class=\"key-down\""));
-                assert!(svg.contains("<line class=\"key-up\""));
-                assert!(svg.matches(" UTC</text>").count() >= 3);
-            }
-        }
+        // The four busiest devices (the WAN and device charts of 24 hours are the main chart now).
         let html = page_24h(&t, now, None);
+        assert_plain_svg_page(&html);
+        let charts = svgs(&html);
+        assert_eq!(charts.len(), 4);
+        for svg in charts {
+            assert_labels(svg, "Download", "Upload", "per 10 minutes");
+            assert!(svg.contains("<line class=\"key-down\""));
+            assert!(svg.contains("<line class=\"key-up\""));
+            assert!(svg.matches(" UTC</text>").count() >= 3);
+        }
         assert!(!html.contains("Solid line"));
         assert!(!html.contains("Dashed line"));
         assert!(!html.contains("Scale:"));
@@ -1858,7 +1812,7 @@ mod tests {
     #[test]
     fn the_24_hour_wan_top_3_lists_the_three_busiest_devices() {
         let (_d, t) = traffic();
-        let html = page_24h(&t, T0 + 3600, None);
+        let html = full_24h(&t, T0 + 3600, None);
         let list = list_after(&html, "<h2>WAN</h2>", "Top 3 devices, last 24 hours</h4>");
         assert_order(
             list,
@@ -1879,12 +1833,12 @@ mod tests {
         let (_d2, t2) = traffic();
         let now = T0 + 3600;
         let overview = page_24h(&t, now, None);
-        let one = page_24h(&t2, now, Some(ip("192.0.2.10")));
+        let one = full_24h(&t2, now, Some(ip("192.0.2.10")));
         let chart_a = "<h3><a href=\"/trends?device=192.0.2.10\">host-a (192.0.2.10)</a></h3>";
         let h4 = "Top 3 websites, last 24 hours</h4>";
         for list in [
             list_after(&overview, chart_a, h4),
-            list_after(&one, "<h3>host-a (192.0.2.10)</h3>", h4),
+            list_after(&one, "<h2>host-a (192.0.2.10)</h2>", h4),
         ] {
             assert_order(
                 list,
@@ -1932,17 +1886,14 @@ mod tests {
         assert!(none.contains("There is no traffic yet."));
         // The WAN has two devices only here: no padding either.
         let (_d2, t2) = traffic();
-        let html = t2
-            .with_core(|core| {
-                core.stats.wan.add(now - 1200, 5, 5);
-                core.stats.wan.add(now - 60, 5, 5);
-                for a in ["192.0.2.10", "192.0.2.11"] {
-                    core.stats.devices.add(&ip(a), now - 60, 50, 5);
-                }
-                page(&core.stats, now, true, None)
-            })
-            .render()
-            .unwrap();
+        t2.with_core(|core| {
+            core.stats.wan.add(now - 1200, 5, 5);
+            core.stats.wan.add(now - 60, 5, 5);
+            for a in ["192.0.2.10", "192.0.2.11"] {
+                core.stats.devices.add(&ip(a), now - 60, 50, 5);
+            }
+        });
+        let html = t2.trends_at(now, None).render().unwrap();
         let list = list_after(&html, "<h2>WAN</h2>", "Top 3 devices, last 24 hours</h4>");
         assert_eq!(list.matches("<li>").count(), 2);
     }
@@ -1962,10 +1913,8 @@ mod tests {
                 .devices
                 .add(&ip("192.0.2.200"), now - 60, other, 0);
             assert!(core.stats.devices.ring(&ip("192.0.2.200")).is_none());
-            page(&core.stats, now, true, None)
-        })
-        .render()
-        .unwrap()
+        });
+        t.trends_at(now, None).render().unwrap()
     }
 
     #[test]
@@ -1986,15 +1935,12 @@ mod tests {
     fn a_device_name_with_markup_is_escaped_in_a_top_3_entry() {
         let (_d, t) = traffic();
         let now = T0 + 3600;
-        let html = t
-            .with_core(|core| {
-                fill_24h(&mut core.stats, now);
-                core.stats
-                    .set_name(ip("192.0.2.10"), Some("<i>a</i>&\"x\"".into()));
-                page(&core.stats, now, true, None)
-            })
-            .render()
-            .unwrap();
+        t.with_core(|core| {
+            fill_24h(&mut core.stats, now);
+            core.stats
+                .set_name(ip("192.0.2.10"), Some("<i>a</i>&\"x\"".into()));
+        });
+        let html = t.trends_at(now, None).render().unwrap();
         let list = list_after(&html, "<h2>WAN</h2>", "Top 3 devices, last 24 hours</h4>");
         assert!(list.contains("&#60;i&#62;a&#60;/i&#62;&#38;&#34;x&#34; (192.0.2.10)</a>"));
         assert!(!list.contains("<i>"));
@@ -2028,21 +1974,28 @@ mod tests {
     fn every_30_day_chart_has_a_legend_and_axis_labels() {
         let (d, t) = traffic();
         write_month(&d);
-        for device in [None, Some(ip("192.0.2.10"))] {
-            let html = t.trends_at(T0, device).render().unwrap();
-            assert_plain_svg_page(&html);
-            let m = month_part(&html);
-            let charts = svgs(m);
-            assert_eq!(charts.len(), if device.is_some() { 1 } else { 5 });
-            for svg in charts {
-                assert_labels(svg, "Download, left bar", "Upload, right bar", "per day");
-                assert!(svg.contains("<rect class=\"key-down\""));
-                assert!(svg.contains("<rect class=\"key-up\""));
-                assert!(svg.contains(">2026-11-12</text>"));
-                assert!(svg.contains(">2026-12-11</text>"));
-            }
-            assert!(!m.contains("Left bar of each day"));
-            assert!(m.contains("30-day total: "));
+        // The four devices of the 30-day section (the WAN and device charts are the main chart).
+        let html = t.trends_at(T0, None).render().unwrap();
+        assert_plain_svg_page(&html);
+        let m = month_part(&html);
+        let charts = svgs(m);
+        assert_eq!(charts.len(), 4);
+        for svg in charts {
+            assert_labels(svg, "Download, left bar", "Upload, right bar", "per day");
+            assert!(svg.contains("<rect class=\"key-down\""));
+            assert!(svg.contains("<rect class=\"key-up\""));
+            assert!(svg.contains(">2026-11-12</text>"));
+            assert!(svg.contains(">2026-12-11</text>"));
+        }
+        assert!(!m.contains("Left bar of each day"));
+        assert!(m.contains("30-day total: "));
+    }
+
+    fn q30(device: Option<IpAddr>) -> Query {
+        Query {
+            range: Range::D30,
+            device,
+            ..Query::default()
         }
     }
 
@@ -2050,12 +2003,8 @@ mod tests {
     fn the_30_day_wan_top_3_lists_devices_and_the_other_line() {
         let (d, t) = traffic();
         write_month(&d);
-        let html = t.trends_at(T0, None).render().unwrap();
-        let list = list_after(
-            month_part(&html),
-            "<h3>WAN</h3>",
-            "Top 3 devices, last 30 days</h4>",
-        );
+        let html = t.trends_with(T0, &q30(None)).render().unwrap();
+        let list = list_after(&html, "<h2>WAN</h2>", "Top 3 devices, last 30 days</h4>");
         assert_order(
             list,
             &[
@@ -2094,9 +2043,22 @@ mod tests {
         let one = list_after(month_part(&html), d_chart, h4);
         assert_eq!(one.matches("<li>").count(), 1);
         assert!(one.contains(&format!("<li>{}: 1.0 kB down, 0 B up</li>", day(5))));
-        // The one-device view has the same list.
-        let html = t.trends_at(T0, Some(ip("192.0.2.10"))).render().unwrap();
-        let list = list_after(month_part(&html), "<h3>- (192.0.2.10)</h3>", h4);
+        // The one-device view lists the busiest days of the range under its chart, as the weekday
+        // and date of the display zone.
+        let html = t
+            .trends_with(T0, &q30(Some(ip("192.0.2.10"))))
+            .render()
+            .unwrap();
+        let list = list_after(&html, "<h2>- (192.0.2.10)</h2>", h4);
+        let label = |back: u64| chart::day_label(((T0 - back * DAY) / DAY) as i64);
+        assert_order(
+            list,
+            &[
+                &format!("<li>{}: 7.0 kB down, 0 B up</li>", label(2)),
+                &format!("<li>{}: 5.0 kB down, 100 B up</li>", label(5)),
+                &format!("<li>{}: 200 B down, 0 B up</li>", label(9)),
+            ],
+        );
         assert_eq!(list.matches("<li>").count(), 3);
     }
 
@@ -2105,12 +2067,8 @@ mod tests {
         let (d, t) = traffic();
         write_day(&d, 0, &[hour_line([1000, 0], &[])]);
         // One day alone draws a chart with bars.
-        let html = t.trends_at(T0, None).render().unwrap();
-        let list = list_after(
-            month_part(&html),
-            "<h3>WAN</h3>",
-            "Top 3 devices, last 30 days</h4>",
-        );
+        let html = t.trends_with(T0, &q30(None)).render().unwrap();
+        let list = list_after(&html, "<h2>WAN</h2>", "Top 3 devices, last 30 days</h4>");
         assert!(list.contains("There is no traffic yet."));
         assert_eq!(list.matches("<li>").count(), 0);
     }
@@ -2154,13 +2112,10 @@ mod tests {
             page(&core.stats, now, true, None)
         });
         let p30 = t.trends_at(T0, None);
-        let mut sets: Vec<(&str, &Vec<Label>)> = vec![
-            ("24h wan", &p24.wan.as_ref().unwrap().x_labels),
+        let sets: Vec<(&str, &Vec<Label>)> = vec![
             ("24h device", &p24.devices[0].x_labels),
-            ("30d wan", &p30.month.wan.as_ref().unwrap().x_labels),
             ("30d device", &p30.month.devices[0].x_labels),
         ];
-        sets.dedup_by_key(|s| s.0);
         for (name, labels) in sets {
             assert_eq!(labels.len(), 5, "{name}");
             for size in [14.0, SMALL_LABEL] {
@@ -2188,12 +2143,8 @@ mod tests {
     fn only_other_traffic_still_says_there_is_no_traffic_yet() {
         let (d, t) = traffic();
         write_day(&d, 0, &[hour_line([1000, 0], &[("other", None, 4000, 0)])]);
-        let html = t.trends_at(T0, None).render().unwrap();
-        let list = list_after(
-            month_part(&html),
-            "<h3>WAN</h3>",
-            "Top 3 devices, last 30 days</h4>",
-        );
+        let html = t.trends_with(T0, &q30(None)).render().unwrap();
+        let list = list_after(&html, "<h2>WAN</h2>", "Top 3 devices, last 30 days</h4>");
         assert!(list.contains("no traffic yet"));
         assert!(list.contains("Other devices, counted together: 4.0 kB down, 0 B up."));
         assert_eq!(list.matches("<li>").count(), 0);
@@ -2231,8 +2182,9 @@ mod tests {
         let now = T0 + 3600;
         let html = t
             .with_core(|core| {
-                core.stats.wan.add(now - 1200, 999_900_000_000, 5);
-                core.stats.wan.add(now - 60, 5, 5);
+                let dev = ip("192.0.2.10");
+                core.stats.devices.add(&dev, now - 1200, 999_900_000_000, 5);
+                core.stats.devices.add(&dev, now - 60, 5, 5);
                 page(&core.stats, now, true, None)
             })
             .render()
@@ -2256,7 +2208,7 @@ mod tests {
         let html30 = t.trends_at(T0, None).render().unwrap();
         let m = month_part(&html30);
         let mut seen = 0;
-        for (html, wan_max) in [(html24.as_str(), "4.0 MB"), (m, "1.0 MB")] {
+        for (html, first_max) in [(html24.as_str(), "1.0 MB"), (m, "7.0 kB")] {
             let charts = svgs(html);
             assert!(charts.len() >= 2);
             for svg in &charts {
@@ -2273,26 +2225,13 @@ mod tests {
                 assert!(svg.contains(">0</text>"));
                 seen += 1;
             }
-            // The WAN chart: 0, 1/4, 1/2, 3/4 and the full scale, from the same maximum.
-            assert!(charts[0].contains(&format!(">{wan_max}</text>")));
+            // The busiest device: 0, 1/4, 1/2, 3/4 and the full scale, from the same maximum.
+            assert!(charts[0].contains(&format!(">{first_max}</text>")));
         }
-        assert!(seen >= 10);
-        // 24-hour WAN: maximum 4.0 MB (largest bucket); the labels run from 0 up to it.
-        let wan = svgs(&html24)[0];
+        assert!(seen >= 8);
+        // 24 hours: host-a, maximum 1.0 MB (largest bucket); the labels run from 0 up to it.
         assert_order(
-            wan,
-            &[
-                ">0</text>",
-                ">1.0 MB</text>",
-                ">2.0 MB</text>",
-                ">3.0 MB</text>",
-                ">4.0 MB</text>",
-            ],
-        );
-        // 30-day WAN: maximum 1.0 MB (largest day).
-        let wan30 = svgs(m)[0];
-        assert_order(
-            wan30,
+            svgs(&html24)[0],
             &[
                 ">0</text>",
                 ">250.0 kB</text>",
@@ -2300,6 +2239,15 @@ mod tests {
                 ">750.0 kB</text>",
                 ">1.0 MB</text>",
             ],
+        );
+        // The chart under the summary has its five grid lines and labels too.
+        let (_d3, t3) = traffic();
+        let full = full_24h(&t3, now, None);
+        let main = svgs(&full)[0];
+        assert_eq!(main.matches("<line class=\"grid\"").count(), 5);
+        assert_eq!(
+            main.matches("<text class=\"ylab t-end central\"").count(),
+            5
         );
     }
 
@@ -2781,9 +2729,12 @@ mod tests {
         assert!(html.contains("<strong>Last 24 hours</strong>"));
         assert!(html.contains("<a href=\"/trends?range=7d\">Last 7 days</a>"));
         assert!(html.contains("<a href=\"/trends?range=30d\">Last 30 days</a>"));
-        // The charts and the 30-day section are still there.
+        // The zone is named once, the old UTC note is gone; the chart and the 30-day section of
+        // the busiest devices are there.
+        assert_eq!(html.matches("times in ").count(), 1);
+        assert!(!html.contains("10-minute buckets, times in UTC"));
         assert!(html.contains("<h2>Last 30 days</h2>"));
-        assert!(html.contains("30-day total: 3.0 kB down, 500 B up."));
+        assert!(html.contains("30-day total: 40 B down, 8 B up."));
         // The links of one device keep the device.
         let one = t
             .trends_with(
@@ -2934,7 +2885,7 @@ mod tests {
             daily::parse_hour("2026-11-11T19:00Z").unwrap()
         );
         // The extra file is not shown by the 30-day section by UTC day.
-        let m = month(&d, &Stats::default(), true, None);
+        let m = month(&d, &Stats::default(), None);
         assert!(!m.no_files);
     }
 
@@ -2963,18 +2914,36 @@ mod tests {
         d.hours = hours;
         d.names.insert(biggest, "host-top".to_string());
         SERIES_CALLS.with(|c| c.set(0));
-        let m = month(&d, &Stats::default(), true, None);
+        let m = month(&d, &Stats::default(), None);
         // Only the five charts of the busiest devices read the hours again, none for the names.
         assert_eq!(SERIES_CALLS.with(|c| c.get()), TOP_DEVICES);
         assert_eq!(m.devices.len(), TOP_DEVICES);
-        let wan = m.wan.unwrap();
-        assert_eq!(wan.top.entries.len(), TOP_N);
-        assert_eq!(wan.top.entries[0].label, format!("host-top ({biggest})"));
-        assert!(wan.top.entries[1].label.starts_with("- ("));
-        // One device: one pass.
+        // The one-device view has no 30-day chart: no pass at all.
         SERIES_CALLS.with(|c| c.set(0));
-        month(&d, &Stats::default(), true, Some(biggest));
-        assert_eq!(SERIES_CALLS.with(|c| c.get()), 1);
+        let one = month(&d, &Stats::default(), Some(biggest));
+        assert_eq!(SERIES_CALLS.with(|c| c.get()), 0);
+        assert!(one.devices.is_empty() && !one.no_files);
+        // The WAN top of the 30-day range: one bounded pass over the hours, the name from the
+        // name map, entries cut to the three that are shown.
+        let q30 = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        let s = summary(&d, &Stats::default(), NOW, &q30, UtcOffset::UTC);
+        let (from, to) = (s.slots[0].hour, s.slots[s.slots.len() - 1].hour);
+        // The hour in progress is not in the cache: the biggest device of the range is the last
+        // one of the hour before it.
+        let in_range = (to - 1 - first_hour + 1) as u128 * history::MAX_DEVICES as u128;
+        let best = IpAddr::V6(std::net::Ipv6Addr::from((0x2001_0db8u128 << 96) | in_range));
+        d.names.insert(best, "host-top".to_string());
+        let top = chart::devices_top(&d, &Stats::default(), from, to, "Top 3 devices");
+        assert_eq!(top.entries.len(), TOP_N);
+        assert_eq!(top.entries[0].label, format!("host-top ({best})"));
+        assert!(top.entries[1].label.starts_with("- ("));
+        // An empty or reversed range gives an empty list and no panic.
+        assert!(chart::devices_top(&d, &Stats::default(), to, from, "x")
+            .entries
+            .is_empty());
     }
 
     #[test]
@@ -2990,6 +2959,555 @@ mod tests {
             "stroke-dasharray",
         ] {
             assert!(css.contains(class), "{class}");
+        }
+    }
+
+    // ---- The chart under the summary ----
+
+    /// A chart from a summary alone (it needs nothing else), WAN heading, no list.
+    fn chart_of(s: &Summary, q: &Query, off: i64) -> RangeChart {
+        chart::build_chart(
+            s,
+            q,
+            off,
+            "WAN".to_string(),
+            plain_top("List", Vec::new()),
+            String::new(),
+        )
+    }
+
+    fn num(s: &str) -> f64 {
+        s.parse().unwrap()
+    }
+
+    /// A page with `c` as its chart, rendered.
+    fn page_with(c: RangeChart) -> String {
+        let mut p = page(&Stats::default(), NOW, true, None);
+        p.chart = Some(c);
+        p.render().unwrap()
+    }
+
+    #[test]
+    fn the_chart_has_one_bar_per_period_for_every_range_and_direction() {
+        let hn = NOW / HOUR;
+        let d = mk_daily(span(hn - 24 * 35, hn - 1, [3000, 1000]));
+        let mut stats = Stats::default();
+        live(&mut stats, 600, 200);
+        for (range, bars) in [(Range::H24, 24), (Range::D7, 7), (Range::D30, 30)] {
+            for dir in [Dir::Total, Dir::Down, Dir::Up] {
+                let q = Query {
+                    range,
+                    dir,
+                    ..Query::default()
+                };
+                let s = sum(&q, &d, &stats, "+00:00");
+                let c = chart_of(&s, &q, 0);
+                assert_eq!(c.bars.len(), bars, "{range:?} {dir:?}");
+                assert!(c.bars.iter().all(|b| !b.no_data));
+                let seg = |i: usize, k: usize| &c.bars[i].segs[k];
+                match dir {
+                    Dir::Total => {
+                        // Download at the bottom (on the axis), upload stacked on top of it.
+                        assert_eq!(c.bars[0].segs.len(), 2);
+                        assert_eq!(seg(0, 0).class, "bar-down");
+                        assert_eq!(seg(0, 1).class, "bar-up");
+                        let (yd, hd) = (num(&seg(0, 0).y), num(&seg(0, 0).h));
+                        let (yu, hu) = (num(&seg(0, 1).y), num(&seg(0, 1).h));
+                        assert!((yd + hd - num(&c.base)).abs() < 0.2);
+                        assert!((yu + hu - yd).abs() < 0.2);
+                        // Download is three times the upload in the data.
+                        assert!((hd / hu - 3.0).abs() < 0.2, "{hd} {hu}");
+                    }
+                    Dir::Down => {
+                        assert_eq!(c.bars[0].segs.len(), 1);
+                        assert_eq!(seg(0, 0).class, "bar-down");
+                    }
+                    Dir::Up => {
+                        assert_eq!(c.bars[0].segs.len(), 1);
+                        assert_eq!(seg(0, 0).class, "bar-up");
+                    }
+                }
+                // The legend names what is drawn.
+                let keys: Vec<&str> = c.keys.iter().map(|k| k.text).collect();
+                let want: &[&str] = match dir {
+                    Dir::Total => &["Download", "Upload", "No data", "So far"],
+                    Dir::Down => &["Download", "No data", "So far"],
+                    Dir::Up => &["Upload", "No data", "So far"],
+                };
+                assert_eq!(keys, want);
+                assert!(c.title.contains(match dir {
+                    Dir::Total => "download and upload",
+                    Dir::Down => "download per",
+                    Dir::Up => "upload per",
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_draws_that_chart_for_the_wan_and_for_a_device() {
+        let (d, t) = traffic();
+        write_every_hour(&d.path().join("history"));
+        for (range, bars) in [(Range::H24, 24), (Range::D7, 7), (Range::D30, 30)] {
+            for dir in [Dir::Total, Dir::Down, Dir::Up] {
+                for device in [None, Some(ip("192.0.2.10"))] {
+                    let q = Query {
+                        range,
+                        dir,
+                        device,
+                        ..Query::default()
+                    };
+                    let html = t.trends_with(NOW, &q).render().unwrap();
+                    assert_plain_svg_page(&html);
+                    assert_eq!(html.matches("<svg class=\"chart main\"").count(), 1);
+                    assert_eq!(html.matches("<g class=\"bar").count(), bars);
+                    // It replaces the WAN and device charts of 24 hours and 30 days: no
+                    // polyline, and the 30-day WAN and one-device charts are not there.
+                    let h2 = if device.is_some() {
+                        "<h2>- ("
+                    } else {
+                        "<h2>WAN</h2>"
+                    };
+                    assert!(html.contains(h2), "{h2}");
+                    if device.is_some() {
+                        assert!(!html.contains("<h2>Last 30 days</h2>"));
+                        assert_eq!(html.matches("<svg").count(), 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_periods_are_outlined_no_data_bars_and_today_is_so_far() {
+        let hn = NOW / HOUR;
+        let mut hours = span(hn - 23, hn - 1, [100, 10]);
+        hours.retain(|(h, _)| *h != hn - 2 && *h != hn - 9);
+        let mut stats = Stats::default();
+        live(&mut stats, 50, 5);
+        let q = Query::default();
+        let s = sum(&q, &mk_daily(hours), &stats, "+00:00");
+        let c = chart_of(&s, &q, 0);
+        for (h, i) in [(hn - 2, 21), (hn - 9, 14)] {
+            assert_eq!(s.slots[i].hour, h);
+            let b = &c.bars[i];
+            assert!(b.no_data);
+            assert_eq!(b.segs.len(), 1);
+            assert_eq!(b.segs[0].class, "nodata");
+            // A fixed height, never zero, and it sits on the axis.
+            assert_eq!(b.segs[0].h, "14.0");
+            assert!((num(&b.segs[0].y) + 14.0 - num(&c.base)).abs() < 0.2);
+            assert!(b.title.contains("no data"), "{}", b.title);
+        }
+        assert_eq!(c.bars.iter().filter(|b| b.no_data).count(), 2);
+        assert!(c.bars.iter().flat_map(|b| &b.segs).all(|g| num(&g.h) > 0.0));
+        // The hour in progress is marked in class and in text.
+        let last = c.bars.last().unwrap();
+        assert!(last.so_far && !last.no_data);
+        assert!(last.segs.iter().all(|g| g.class.ends_with("so-far")));
+        assert!(last.title.contains(", so far: "), "{}", last.title);
+        assert!(c.bars[..23].iter().all(|b| !b.so_far));
+        assert!(c.so_far_note.contains("so far"));
+        let html = page_with(c);
+        assert_eq!(html.matches("<g class=\"bar no-data\">").count(), 2);
+        assert_eq!(html.matches("<g class=\"bar so-far\">").count(), 1);
+        assert!(html.contains("(so far)"));
+        // A page from files with one hour only: every other hour is a no-data bar.
+        let (dir, t) = traffic();
+        write_day(&dir, 0, &[hour_line([3000, 500], &[])]);
+        let html = t.trends_at(NOW, None).render().unwrap();
+        assert_eq!(html.matches("<g class=\"bar no-data").count(), 22);
+        assert!(!html.contains("height=\"0\""));
+        assert!(!html.contains("height=\"0.0\""));
+    }
+
+    #[test]
+    fn a_day_with_missing_hours_says_how_many_and_a_day_without_any_is_no_data() {
+        let hn = NOW / HOUR;
+        let d0 = (NOW / DAY) as i64;
+        let day_hours = |back: i64| -> std::ops::Range<u64> {
+            let from = (d0 - back) as u64 * 24;
+            from..from + 24
+        };
+        let mut hours = span(hn - 24 * 9, hn - 1, [100, 10]);
+        hours.retain(|(h, _)| {
+            // Day 1 back: no hour at all; day 3 back: 5 hours missing.
+            !day_hours(1).contains(h) && !(day_hours(3).start..day_hours(3).start + 5).contains(h)
+        });
+        let q = Query {
+            range: Range::D7,
+            ..Query::default()
+        };
+        let s = sum(&q, &mk_daily(hours), &Stats::default(), "+00:00");
+        let c = chart_of(&s, &q, 0);
+        assert_eq!(c.bars.len(), 7);
+        // Index 6 is today, 5 is one day back, 3 is three days back.
+        assert!(c.bars[5].no_data);
+        assert_eq!(c.bars[5].segs[0].class, "nodata");
+        assert_eq!(c.bars[5].segs[0].h, "14.0");
+        assert!(!c.bars[3].no_data);
+        assert!(
+            c.bars[3].title.contains("5 of 24 hours have no data"),
+            "{}",
+            c.bars[3].title
+        );
+        assert!(c.bars[3].segs[0].class == "bar-down");
+        assert!(!c.bars[4].title.contains("have no data"));
+        // Today: the hours so far, no gap text, marked so far.
+        assert!(c.bars[6].so_far);
+        assert!(c.bars[6].title.contains(", so far: "));
+        assert!(!c.bars[6].title.contains("have no data"));
+        assert!(c.so_far_note.contains("today (so far)"));
+        assert_eq!(c.bars.iter().filter(|b| b.no_data).count(), 1);
+    }
+
+    #[test]
+    fn wan_and_device_views_agree_on_which_hours_are_missing() {
+        let hn = NOW / HOUR;
+        let (a, b) = (ip("192.0.2.10"), ip("192.0.2.11"));
+        // Hours hn - 9 and hn - 15 are not in the cache, hn - 1 was not written yet.
+        let mut hours = span(hn - 23, hn - 2, [100, 10]);
+        hours.retain(|(h, _)| *h != hn - 9 && *h != hn - 15);
+        let mut d = mk_daily(hours);
+        for hr in &mut d.hours {
+            if hr.hour % 3 == 0 {
+                hr.devices.push((a, [7, 1]));
+            }
+        }
+        let missing = |s: &Summary| -> Vec<u64> {
+            s.slots
+                .iter()
+                .filter(|x| x.value.is_none())
+                .map(|x| x.hour)
+                .collect()
+        };
+        let views = |stats: &Stats, dir: Dir| {
+            [None, Some(a), Some(b)].map(|device| {
+                let q = Query {
+                    device,
+                    dir,
+                    ..Query::default()
+                };
+                let s = sum(&q, &d, stats, "+00:00");
+                let c = chart_of(&s, &q, 0);
+                let gaps: Vec<bool> = c.bars.iter().map(|x| x.no_data).collect();
+                (missing(&s), gaps, s)
+            })
+        };
+        // The rings hold the hour just ended (WAN traffic in it): present for all three views.
+        let mut stats = Stats::default();
+        stats.wan.add(hn * HOUR - 120, 400, 40);
+        live(&mut stats, 7, 0);
+        let v = views(&stats, Dir::Total);
+        assert_eq!(v[0].0, vec![hn - 15, hn - 9]);
+        assert_eq!(v[0].0, v[1].0);
+        assert_eq!(v[0].0, v[2].0);
+        assert_eq!(v[0].1, v[1].1);
+        assert_eq!(v[0].1, v[2].1);
+        // Within a present hour a device with no traffic counts 0, it is not missing.
+        let idx = |s: &Summary, h: u64| s.slots.iter().position(|x| x.hour == h).unwrap();
+        assert_eq!(v[2].2.slots[idx(&v[2].2, hn - 5)].value, Some([0, 0]));
+        assert_eq!((hn - 7) % 3, 0);
+        assert_eq!(v[1].2.slots[idx(&v[1].2, hn - 7)].value, Some([7, 1]));
+        assert_eq!(v[2].2.slots[idx(&v[2].2, hn - 1)].value, Some([0, 0]));
+        // No WAN traffic in the hour just ended: missing for the WAN and for every device, even
+        // when a device ring holds something (the rule is the WAN's, one rule for all views).
+        let mut stats = Stats::default();
+        stats.devices.add(&a, hn * HOUR - 120, 50, 5);
+        live(&mut stats, 7, 0);
+        let v = views(&stats, Dir::Down);
+        assert_eq!(v[0].0, vec![hn - 15, hn - 9, hn - 1]);
+        assert_eq!(v[0].0, v[1].0);
+        assert_eq!(v[0].0, v[2].0);
+        assert_eq!(v[0].1, v[1].1);
+        assert_eq!(v[0].1, v[2].1);
+    }
+
+    /// The `<text>` elements of an svg: class, x, y, text.
+    fn texts(svg: &str) -> Vec<(String, f64, f64, String)> {
+        svg.split("<text ")
+            .skip(1)
+            .map(|t| {
+                let attr = |name: &str| -> String {
+                    let k = format!("{name}=\"");
+                    let rest = &t[t.find(&k).unwrap() + k.len()..];
+                    rest[..rest.find('"').unwrap()].to_string()
+                };
+                let body = &t[t.find('>').unwrap() + 1..];
+                (
+                    attr("class"),
+                    num(&attr("x")),
+                    num(&attr("y")),
+                    body[..body.find("</text>").unwrap()].to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// Horizontal extent of a text from its anchor, and its vertical one from the font size
+    /// (centred on y for `central`, else y is the baseline).
+    fn extent(class: &str, x: f64, y: f64, text: &str) -> (f64, f64, f64, f64) {
+        let w = text.chars().count() as f64 * chart::C_FONT * chart::C_CHAR;
+        let (a, b) = if class.contains("t-start") {
+            (x, x + w)
+        } else if class.contains("t-end") {
+            (x - w, x)
+        } else {
+            assert!(class.contains("t-mid"), "{class}");
+            (x - w / 2.0, x + w / 2.0)
+        };
+        let (top, bottom) = if class.contains("central") {
+            (y - chart::C_FONT / 2.0, y + chart::C_FONT / 2.0)
+        } else {
+            (y - chart::C_FONT, y + chart::C_FONT * 0.25)
+        };
+        (a, b, top, bottom)
+    }
+
+    #[test]
+    fn every_label_of_the_chart_lies_inside_the_viewbox() {
+        // 2026-09-30 10:02 UTC is a Wednesday: "Wed 30 Sep" is the longest day label.
+        let now = T0 - 72 * DAY + 120;
+        let hn = now / HOUR;
+        let mut stats = Stats::default();
+        stats.wan.add(now - 30, 41_662_500_000, 41_662_500_000);
+        for (range, per_hour) in [
+            (Range::H24, 999_900_000_000u64),
+            (Range::D7, 41_662_500_000),
+            (Range::D30, 41_662_500_000),
+        ] {
+            let d = mk_daily(span(hn - 24 * 35, hn - 1, [per_hour, per_hour]));
+            for dir in [Dir::Total, Dir::Down, Dir::Up] {
+                for off in ["+00:00", "+05:45", "-11:30"] {
+                    let q = Query {
+                        range,
+                        dir,
+                        ..Query::default()
+                    };
+                    let o = UtcOffset::parse(off).unwrap();
+                    let s = summary(&d, &stats, now, &q, o);
+                    let c = chart_of(&s, &q, o.seconds());
+                    let html = page_with(c);
+                    assert_plain_svg_page(&html);
+                    let svg = svgs(&html)[0];
+                    let all = texts(svg);
+                    assert!(all.len() > 12, "{range:?} {dir:?}: {}", all.len());
+                    for (class, x, y, text) in &all {
+                        let (a, b, top, bottom) = extent(class, *x, *y, text);
+                        assert!(
+                            a >= 0.0 && b <= chart::C_W && top >= 0.0 && bottom <= chart::C_VIEW_H,
+                            "{range:?} {dir:?} {off} {text:?}: x {a}..{b}, y {top}..{bottom}"
+                        );
+                    }
+                    // Two labels of one row never overlap.
+                    let mut row: Vec<(f64, f64, f64)> = all
+                        .iter()
+                        .filter(|t| t.0.contains("xlab"))
+                        .map(|(c, x, y, t)| {
+                            let e = extent(c, *x, *y, t);
+                            (*y, e.0, e.1)
+                        })
+                        .collect();
+                    row.sort_by(|p, q| p.partial_cmp(q).unwrap());
+                    for w in row.windows(2) {
+                        assert!(w[0].0 != w[1].0 || w[0].2 <= w[1].1, "{range:?}: {w:?}");
+                    }
+                    if dir == Dir::Down && range != Range::H24 {
+                        assert!(all.iter().any(|t| t.3 == "999.9 GB per day"), "{all:?}");
+                    }
+                    if dir == Dir::Down && range == Range::H24 {
+                        assert!(all.iter().any(|t| t.3 == "999.9 GB per hour"));
+                    }
+                    if range != Range::H24 && off == "+00:00" {
+                        assert!(all.iter().any(|t| t.3 == "Wed 30 Sep"), "{all:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn labels_are_times_or_dates_in_the_display_zone_with_units_and_a_peak() {
+        let hn = NOW / HOUR;
+        let d = mk_daily(span(hn - 24 * 35, hn - 1, [1000, 100]));
+        let mut stats = Stats::default();
+        live(&mut stats, 20, 5);
+        let ticks =
+            |c: &RangeChart| -> Vec<String> { c.x_labels.iter().map(|t| t.text.clone()).collect() };
+        // 24 hours at +05:30: HH:MM, hour 10 UTC is 15:30, the first bar is 23 hours earlier.
+        let q = Query::default();
+        let s = sum(&q, &d, &stats, "+05:30");
+        let c = chart_of(&s, &q, 19_800);
+        let t = ticks(&c);
+        assert!(t.len() >= 4, "{t:?}");
+        assert_eq!(t.first().unwrap(), "16:30");
+        assert_eq!(t.last().unwrap(), "15:30");
+        assert!(t
+            .iter()
+            .all(|x| x.len() == 5 && x.as_bytes()[2] == b':' && x.ends_with(":30")));
+        assert_eq!(c.caption, "1.1 kB per hour");
+        assert_eq!(c.peak.as_ref().unwrap().text, "Peak 1.1 kB");
+        // The unit is on the axis caption, the labels are the quarter steps of the maximum.
+        assert_eq!(c.grid.len(), 5);
+        assert_eq!(c.grid[0].text, "0");
+        assert_eq!(c.grid[4].text, "1.1 kB");
+        // 7 days: every day, "Fri 11 Dec" style, oldest first.
+        let q7 = Query {
+            range: Range::D7,
+            ..Query::default()
+        };
+        let s7 = sum(&q7, &d, &stats, "+00:00");
+        let c7 = chart_of(&s7, &q7, 0);
+        let want: Vec<String> = s7.days.iter().map(|x| chart::day_label(x.day)).collect();
+        assert_eq!(ticks(&c7), want);
+        assert_eq!(want[0], "Sat 5 Dec");
+        assert_eq!(want[6], "Fri 11 Dec");
+        assert!(c7.caption.ends_with(" per day"));
+        // The peak of a day bar is the day with the most (the full days tie, the first wins).
+        assert_eq!(c7.peak.as_ref().unwrap().text, "Peak 26.4 kB");
+        // 30 days: the first, every 7th that fits and the last.
+        let q30 = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        let s30 = sum(&q30, &d, &stats, "+00:00");
+        let c30 = chart_of(&s30, &q30, 0);
+        let t30 = ticks(&c30);
+        let label = |i: usize| chart::day_label(s30.days[i].day);
+        assert_eq!(s30.days.len(), 30);
+        assert_eq!(t30.first().unwrap(), &label(0));
+        assert_eq!(t30.last().unwrap(), &label(29));
+        assert_eq!(label(0), "Thu 12 Nov");
+        for i in [7, 14, 21] {
+            assert!(t30.contains(&label(i)), "{i}: {t30:?}");
+        }
+        // The rendered svg carries the same texts, the legend and the peak.
+        let html = page_with(c30);
+        let svg = svgs(&html)[0];
+        for text in ["Download", "Upload", "No data", "So far", "Thu 12 Nov"] {
+            assert!(svg.contains(&format!(">{text}</text>")), "{text}");
+        }
+        assert!(svg.contains(">Peak "));
+        assert_eq!(
+            svg.matches("<text class=\"lkey t-start central\"").count(),
+            4
+        );
+    }
+
+    #[test]
+    fn the_chart_is_built_from_the_summary_alone() {
+        // Nothing but the summary reaches the builder: the cache and the rings can be gone.
+        let hn = NOW / HOUR;
+        let d = mk_daily(span(hn - 30, hn - 1, [10, 10]));
+        let mut stats = Stats::default();
+        live(&mut stats, 1, 1);
+        let q = Query::default();
+        let s = sum(&q, &d, &stats, "+00:00");
+        drop((d, stats));
+        let c = chart_of(&s, &q, 0);
+        assert_eq!(c.bars.len(), s.slots.len());
+        // One pass: as many bars as slots, as many days as bars for the day ranges.
+        let q = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        let s = summary(
+            &Daily::default(),
+            &Stats::default(),
+            NOW,
+            &q,
+            UtcOffset::UTC,
+        );
+        assert_eq!(chart_of(&s, &q, 0).bars.len(), s.days.len());
+    }
+
+    #[test]
+    fn the_form_and_links_choose_range_and_direction_without_script() {
+        let (_d, t) = traffic();
+        let dev = ip("192.0.2.10");
+        let q = Query {
+            range: Range::D7,
+            dir: Dir::Down,
+            device: Some(dev),
+            ..Query::default()
+        };
+        let html = t.trends_with(NOW, &q).render().unwrap();
+        assert_plain_svg_page(&html);
+        let lower = html.to_lowercase();
+        assert!(!lower.contains("<script"));
+        assert!(!lower.contains("style="));
+        // No event handler attribute anywhere.
+        for (at, _) in lower.match_indices(" on") {
+            let name: String = lower[at + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            assert!(!lower[at + 1 + name.len()..].starts_with('='), "{name}");
+        }
+        // One GET form to /trends, next to the Log out form of the base page.
+        assert_eq!(
+            html.matches("<form method=\"get\" action=\"/trends\">")
+                .count(),
+            1
+        );
+        assert_eq!(html.matches("<form").count(), 2);
+        assert!(html.contains("<select name=\"range\">"));
+        assert!(html.contains("<option value=\"7d\" selected>Last 7 days</option>"));
+        assert!(html.contains("<option value=\"24h\">Last 24 hours</option>"));
+        assert!(html.contains("<select name=\"dir\">"));
+        assert!(html.contains("<option value=\"down\" selected>Download only</option>"));
+        assert!(html.contains("<input type=\"hidden\" name=\"device\" value=\"192.0.2.10\">"));
+        assert!(html.contains("<button type=\"submit\">"));
+        // The links keep the other parameters.
+        assert!(html.contains(
+            "<a href=\"/trends?range=7d&#38;device=192.0.2.10\">Download and upload</a>"
+        ));
+        assert!(html.contains(
+            "<a href=\"/trends?range=7d&#38;dir=up&#38;device=192.0.2.10\">Upload only</a>"
+        ));
+        assert!(html.contains("<strong>Download only</strong>"));
+        assert!(html.contains(
+            "<a href=\"/trends?range=30d&#38;dir=down&#38;device=192.0.2.10\">Last 30 days</a>"
+        ));
+        // Without a device there is no hidden field.
+        let wan = t.trends_with(NOW, &Query::default()).render().unwrap();
+        assert!(!wan.contains("type=\"hidden\" name=\"device\""));
+        assert!(wan.contains("<option value=\"total\" selected>Download and upload</option>"));
+    }
+
+    #[test]
+    fn the_chart_scales_with_the_page_and_its_text_is_readable_at_390_px() {
+        let css = include_str!("../static/style.css");
+        // The svg has a viewBox and no fixed size; the style sheet gives it the page width.
+        assert!(css.contains("svg.chart { width: 100%; height: auto;"));
+        assert!(css.contains("svg.chart.main { max-width: 48rem; }"));
+        let (_d, t) = traffic();
+        let html = t.trends_at(NOW, None).render().unwrap();
+        let tag = html.split("<svg class=\"chart main\"").nth(1).unwrap();
+        let tag = tag.split('>').next().unwrap();
+        assert!(tag.contains("viewBox=\"0 0 460 236\""), "{tag}");
+        assert!(!tag.contains("width=") && !tag.contains("height="), "{tag}");
+        // 390 px page, 24 px padding each side: 342 px for 460 units; the text is 15 units.
+        const { assert!(chart::C_FONT * (390.0 - 48.0) / chart::C_W >= 11.0) };
+        assert!(css.contains(&format!(
+            "svg.chart.main text {{ font-size: {}px; }}",
+            chart::C_FONT as u32
+        )));
+        // No table, pre or fixed width can push the page wider than its box.
+        assert!(!html.contains("<table") && !html.contains("<pre"));
+    }
+
+    #[test]
+    fn the_style_sheet_has_the_bar_classes() {
+        let css = include_str!("../static/style.css");
+        for rule in [
+            "svg.chart.main rect.bar-down {",
+            "svg.chart.main rect.bar-up {",
+            "svg.chart.main rect.so-far { fill-opacity: 0.4; }",
+            "svg.chart.main rect.nodata { fill: none;",
+            "stroke-dasharray: 4 3",
+        ] {
+            assert!(css.contains(rule), "{rule}");
         }
     }
 }

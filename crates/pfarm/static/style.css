@@ -37,3 +37,17 @@ svg.chart.small text { font-size: 20px; }
 /* The legend text is larger than the axis labels: 22 units are 12.5 px at 30rem. */
 svg.chart.small text.key { font-size: 22px; }
 ol.top { margin: 0.25rem 0; }
+label.inline { display: inline-block; margin: 0 0.75rem 0.5rem 0; }
+/* The chart under the summary: 15 units of the 460-unit viewBox are 11.15 px at 342 px (390 px
+   wide page), see C_FONT in trends/chart.rs. It scales with the page and is at most 48rem wide. */
+svg.chart.main { max-width: 48rem; }
+svg.chart.main text { font-size: 15px; }
+svg.chart.main text.t-start { text-anchor: start; }
+svg.chart.main text.t-mid { text-anchor: middle; }
+svg.chart.main text.t-end { text-anchor: end; }
+svg.chart.main text.central { dominant-baseline: central; }
+svg.chart.main text.peak { font-weight: bold; }
+svg.chart.main rect.bar-down { fill: #1d4ed8; }
+svg.chart.main rect.bar-up { fill: #fdba74; stroke: #b45309; stroke-width: 1; }
+svg.chart.main rect.so-far { fill-opacity: 0.4; }
+svg.chart.main rect.nodata { fill: none; stroke: #6b7280; stroke-width: 1.5; stroke-dasharray: 4 3; }

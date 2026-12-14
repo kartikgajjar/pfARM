@@ -1696,8 +1696,14 @@ mod tests {
                     assert!(!value.contains(&token), "{path}: token in header {name}");
                 }
                 let text = text_of(res).await;
-                let forms = text.matches("<form").count();
+                // A GET form (the Trends range form) carries no token: it would end in the URL.
+                let forms = text.matches("<form method=\"post\"").count();
                 assert!(forms >= 1, "{path}: Log out form");
+                assert_eq!(
+                    text.matches("<form").count() - forms,
+                    text.matches("<form method=\"get\"").count(),
+                    "{path}: a form that is neither post nor get"
+                );
                 // Every form carries the token, and the token is nowhere else (no link, no URL).
                 assert_eq!(text.matches(&hidden).count(), forms, "{path}");
                 assert!(!text.replace(&hidden, "").contains(&token), "{path}");
@@ -1741,7 +1747,9 @@ mod tests {
                 );
             }
             // Any form a page adds carries the token.
-            let forms = text.matches("<form").count();
+            // A GET form carries no token (it would end in the URL); every other form does.
+            let forms =
+                text.matches("<form").count() - text.matches("<form method=\"get\"").count();
             let fields = text.matches("name=\"csrf\" value=\"{{ csrf }}\"").count();
             assert_eq!(forms, fields, "{name}: a form without the csrf field");
         }
@@ -2314,7 +2322,10 @@ mod tests {
         let res = send(&f.app, get_with("/trends", Some(&cookie))).await;
         assert_eq!(res.status(), StatusCode::OK);
         let text = text_of(res).await;
-        assert!(text.contains("Still collecting"), "{text}");
+        assert!(
+            text.contains("No device traffic in the last 24 hours yet"),
+            "{text}"
+        );
         assert!(text.contains("No history file yet"), "{text}");
         // The page with the new token works for the next post; a second reset finds nothing.
         let token = token_of(&f.app, &cookie).await;
