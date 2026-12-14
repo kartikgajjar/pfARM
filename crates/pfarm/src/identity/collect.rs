@@ -558,9 +558,15 @@ impl Collector {
 mod tests {
     use super::*;
 
-    /// A documentation MAC for volume tests: 00:00:5e plus a 24-bit counter.
+    /// A test MAC, distinct for every n. For n < 256 it is inside the documentation block
+    /// 00:00:5e:00:53:00/24; for larger n it is a locally administered address (first octet 02)
+    /// carrying n in its last three octets.
     fn m(n: u32) -> Mac {
-        Mac([0x00, 0x00, 0x5e, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        if n < 256 {
+            Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n as u8])
+        } else {
+            Mac([0x02, 0x00, 0x5e, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        }
     }
 
     fn v4(n: u8) -> IpAddr {
@@ -870,10 +876,7 @@ mod tests {
         let mut l = NewInterfaceLimiter::default();
         // 1000 distinct MACs spread over the 10 seconds of one tick.
         let admitted = (0..1000u32)
-            .filter(|&i| {
-                let _mac = m(i);
-                l.admit(1_000_000 + u64::from(i / 100))
-            })
+            .filter(|&i| l.admit(1_000_000 + u64::from(i / 100)))
             .count();
         assert_eq!(admitted, 16);
         assert_eq!(l.dropped(), 984);
