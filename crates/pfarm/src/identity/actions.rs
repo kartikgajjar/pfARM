@@ -24,6 +24,10 @@ use super::registry::{
 pub const MAX_RENAME_CHARS: usize = 48;
 /// A merge moves at most this many interfaces in one step.
 pub const MAX_MOVED_INTERFACES: usize = 64;
+/// One serialized undo record is at most this many bytes (H4); a larger action is refused.
+pub const MAX_UNDO_BYTES: usize = 16 * 1024;
+/// The words that end a revert Decision's text when items could not be put back.
+const NOT_PUT_BACK: &str = " items not put back";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -176,14 +180,55 @@ fn same_key(a: &Evidence, b: &Evidence) -> bool {
     a.kind == b.kind && a.value_key == b.value_key
 }
 
-/// Puts removed entries back at the places they had (ascending), as far as the cap allows.
-fn put_back<T: Clone>(v: &mut Vec<T>, items: &[(usize, T)], cap: usize) {
+/// Puts removed entries back at the places they had (ascending), as far as the cap allows. An
+/// entry equal to one already present is skipped (H5). Returns how many entries could not be put
+/// back because the cap was reached (H7).
+fn put_back<T: Clone + PartialEq>(v: &mut Vec<T>, items: &[(usize, T)], cap: usize) -> usize {
+    let mut dropped = 0;
     for (i, x) in items {
+        if v.contains(x) {
+            continue;
+        }
         if v.len() >= cap {
-            break;
+            dropped += 1;
+            continue;
         }
         v.insert((*i).min(v.len()), x.clone());
     }
+    dropped
+}
+
+/// The entries of a record whose device and interface still exist (H5); with the count of those
+/// that do not.
+fn still_there<T: Clone>(
+    reg: &Registry,
+    items: &[(usize, T)],
+    names: impl Fn(&T) -> (DeviceId, Mac),
+) -> (Vec<(usize, T)>, usize) {
+    let kept: Vec<(usize, T)> = items
+        .iter()
+        .filter(|(_, x)| {
+            let (d, m) = names(x);
+            reg.device(&d).is_some() && reg.interface(&m).is_some()
+        })
+        .cloned()
+        .collect();
+    let missing = items.len() - kept.len();
+    (kept, missing)
+}
+
+/// Puts back the suggestions and possible matches of a record; returns how many were lost.
+fn restore_open_matches(
+    reg: &mut Registry,
+    suggestions: &[(usize, Suggestion)],
+    possible: &[(usize, PossibleMatch)],
+) -> usize {
+    let (s, s_missing) = still_there(reg, suggestions, |s| (s.device, s.interface));
+    let (p, p_missing) = still_there(reg, possible, |p| (p.device, p.interface));
+    s_missing
+        + p_missing
+        + put_back(&mut reg.suggestions, &s, Registry::MAX_SUGGESTIONS)
+        + put_back(&mut reg.possible, &p, Registry::MAX_POSSIBLE)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -196,6 +241,10 @@ fn do_move(reg: &mut Registry, m: &Move) -> Result<(), String> {
     let moved = &m.moved;
     if fp == tp && (!moved.spans.is_empty() || !moved.evidence.is_empty()) {
         return Err(malformed());
+    }
+    // H5: a merge replayed by a revert of its revert must not land on a device archived since.
+    if fp != tp && reg.devices[tp].archived {
+        return Err(changed());
     }
     for (mac, _) in &moved.interfaces {
         if !matches!(reg.interface(mac), Some(i) if i.device == m.from) {
@@ -251,7 +300,9 @@ fn do_move(reg: &mut Registry, m: &Move) -> Result<(), String> {
     Ok(())
 }
 
-fn undo_move(reg: &mut Registry, m: &Move) -> Result<(), String> {
+/// Undoes a move; returns how many items could not be put back (a full ring or an entry whose
+/// device or interface is gone).
+fn undo_move(reg: &mut Registry, m: &Move) -> Result<usize, String> {
     check_move(m)?;
     let fp = dev_pos(reg, &m.from)?;
     let tp = dev_pos(reg, &m.to)?;
@@ -264,6 +315,7 @@ fn undo_move(reg: &mut Registry, m: &Move) -> Result<(), String> {
             return Err(changed());
         }
     }
+    let mut dropped = 0;
     for (mac, link) in &moved.interfaces {
         if let Some(i) = reg.interfaces.iter_mut().find(|i| i.mac == *mac) {
             i.device = m.from;
@@ -281,6 +333,8 @@ fn undo_move(reg: &mut Registry, m: &Move) -> Result<(), String> {
         let back = &mut reg.devices[fp].mac_history;
         if back.len() < Registry::MAC_HISTORY {
             back.insert((*idx).min(back.len()), span);
+        } else {
+            dropped += 1;
         }
     }
     for (idx, e) in &moved.evidence {
@@ -291,19 +345,16 @@ fn undo_move(reg: &mut Registry, m: &Move) -> Result<(), String> {
         let back = &mut reg.devices[fp].evidence;
         if back.len() < Registry::EVIDENCE {
             back.insert((*idx).min(back.len()), e.clone());
+        } else {
+            dropped += 1;
         }
     }
     if let Some(prev) = m.archive_from {
         reg.devices[fp].archived = prev;
     }
-    put_back(
-        &mut reg.suggestions,
-        &m.suggestions,
-        Registry::MAX_SUGGESTIONS,
-    );
-    put_back(&mut reg.possible, &m.possible, Registry::MAX_POSSIBLE);
+    dropped += restore_open_matches(reg, &m.suggestions, &m.possible);
     reg.index.dirty = true;
-    Ok(())
+    Ok(dropped)
 }
 
 /// The keys of `macs` (all the evidence and history of `from` when `all`) that can go to `to`:
@@ -377,7 +428,7 @@ fn do_reject(reg: &mut Registry, r: &Reject) -> Result<(), String> {
     Ok(())
 }
 
-fn undo_reject(reg: &mut Registry, r: &Reject) -> Result<(), String> {
+fn undo_reject(reg: &mut Registry, r: &Reject) -> Result<usize, String> {
     if r.suggestions.len() > Registry::MAX_SUGGESTIONS || r.possible.len() > Registry::MAX_POSSIBLE
     {
         return Err(malformed());
@@ -390,18 +441,18 @@ fn undo_reject(reg: &mut Registry, r: &Reject) -> Result<(), String> {
         return Err(changed());
     };
     reg.rejected.remove(p);
+    let mut dropped = 0;
     if let Some(e) = r.evicted {
-        if reg.rejected.len() < Registry::MAX_REJECTED {
+        if reg.rejected.contains(&e) {
+            // Present already: nothing to give back.
+        } else if reg.rejected.len() < Registry::MAX_REJECTED {
             reg.rejected.push_front(e);
+        } else {
+            dropped += 1;
         }
     }
-    put_back(
-        &mut reg.suggestions,
-        &r.suggestions,
-        Registry::MAX_SUGGESTIONS,
-    );
-    put_back(&mut reg.possible, &r.possible, Registry::MAX_POSSIBLE);
-    Ok(())
+    dropped += restore_open_matches(reg, &r.suggestions, &r.possible);
+    Ok(dropped)
 }
 
 fn do_split(reg: &mut Registry, s: &Split) -> Result<(), String> {
@@ -439,7 +490,7 @@ fn do_split(reg: &mut Registry, s: &Split) -> Result<(), String> {
     Ok(())
 }
 
-fn undo_split(reg: &mut Registry, s: &Split) -> Result<(), String> {
+fn undo_split(reg: &mut Registry, s: &Split) -> Result<usize, String> {
     if s.spans.len() > Registry::MAC_HISTORY || !ascending(&s.spans) {
         return Err(malformed());
     }
@@ -458,6 +509,7 @@ fn undo_split(reg: &mut Registry, s: &Split) -> Result<(), String> {
         i.device = s.from;
         i.link = s.link_before;
     }
+    let mut dropped = 0;
     for (idx, sp) in &s.spans {
         let mut span = *sp;
         let ring = &mut reg.devices[np].mac_history;
@@ -472,6 +524,8 @@ fn undo_split(reg: &mut Registry, s: &Split) -> Result<(), String> {
         let back = &mut reg.devices[fp].mac_history;
         if back.len() < Registry::MAC_HISTORY {
             back.insert((*idx).min(back.len()), span);
+        } else {
+            dropped += 1;
         }
     }
     // What the collectors learned about the interface while it stood alone goes back with it.
@@ -488,51 +542,96 @@ fn undo_split(reg: &mut Registry, s: &Split) -> Result<(), String> {
     }
     reg.remove_empty_device(&s.new);
     reg.index.dirty = true;
-    Ok(())
+    Ok(dropped)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Do and undo of a record
 
-fn do_op(reg: &mut Registry, op: &Op) -> Result<(), String> {
+/// Does a record; returns how many items it could not put back (always 0 for a first do).
+fn do_op(reg: &mut Registry, op: &Op) -> Result<usize, String> {
     match op {
-        Op::Label { device, after, .. } => {
+        Op::Label {
+            device,
+            before,
+            after,
+        } => {
             let p = dev_pos(reg, device)?;
+            if clean_label(reg.devices[p].label.as_deref()) != clean_label(before.as_deref()) {
+                return Err(changed());
+            }
             reg.devices[p].label = clean_label(after.as_deref());
-            Ok(())
+            Ok(0)
         }
-        Op::Approval { device, after, .. } => {
+        Op::Approval {
+            device,
+            before,
+            after,
+        } => {
             let p = dev_pos(reg, device)?;
+            if reg.devices[p].approval != *before {
+                return Err(changed());
+            }
             reg.devices[p].approval = *after;
-            Ok(())
+            Ok(0)
         }
-        Op::Archived { device, after, .. } => {
+        Op::Archived {
+            device,
+            before,
+            after,
+        } => {
             let p = dev_pos(reg, device)?;
+            if reg.devices[p].archived != *before {
+                return Err(changed());
+            }
             reg.devices[p].archived = *after;
-            Ok(())
+            Ok(0)
         }
-        Op::Reject(r) => do_reject(reg, r),
-        Op::Confirm(m) | Op::Merge(m) => do_move(reg, m),
-        Op::Split(s) => do_split(reg, s),
+        Op::Reject(r) => do_reject(reg, r).map(|()| 0),
+        Op::Confirm(m) | Op::Merge(m) => do_move(reg, m).map(|()| 0),
+        Op::Split(s) => do_split(reg, s).map(|()| 0),
     }
 }
 
-fn undo_op(reg: &mut Registry, op: &Op) -> Result<(), String> {
+/// Undoes a record (H2: a field is set back only when it still holds what the action set);
+/// returns how many items could not be put back.
+fn undo_op(reg: &mut Registry, op: &Op) -> Result<usize, String> {
     match op {
-        Op::Label { device, before, .. } => {
+        Op::Label {
+            device,
+            before,
+            after,
+        } => {
             let p = dev_pos(reg, device)?;
+            if clean_label(reg.devices[p].label.as_deref()) != clean_label(after.as_deref()) {
+                return Err(changed());
+            }
             reg.devices[p].label = clean_label(before.as_deref());
-            Ok(())
+            Ok(0)
         }
-        Op::Approval { device, before, .. } => {
+        Op::Approval {
+            device,
+            before,
+            after,
+        } => {
             let p = dev_pos(reg, device)?;
+            if reg.devices[p].approval != *after {
+                return Err(changed());
+            }
             reg.devices[p].approval = *before;
-            Ok(())
+            Ok(0)
         }
-        Op::Archived { device, before, .. } => {
+        Op::Archived {
+            device,
+            before,
+            after,
+        } => {
             let p = dev_pos(reg, device)?;
+            if reg.devices[p].archived != *after {
+                return Err(changed());
+            }
             reg.devices[p].archived = *before;
-            Ok(())
+            Ok(0)
         }
         Op::Reject(r) => undo_reject(reg, r),
         Op::Confirm(m) | Op::Merge(m) => undo_move(reg, m),
@@ -855,9 +954,35 @@ pub fn apply(
     action: &Action,
     now: u64,
 ) -> Result<Decision, String> {
+    apply_capped(reg, device, action, now, MAX_UNDO_BYTES)
+}
+
+/// H4: the serialized size of an undo record; over `cap` the action is refused.
+fn check_undo_size(op: &Op, cap: usize) -> Result<(), String> {
+    let size = serde_json::to_vec(&Undo {
+        op: op.clone(),
+        reversed: true,
+    })
+    .map_or(usize::MAX, |v| v.len());
+    if size > cap {
+        return Err(format!(
+            "the change moves too much to be undone ({MAX_UNDO_BYTES} bytes at most); nothing was changed"
+        ));
+    }
+    Ok(())
+}
+
+fn apply_capped(
+    reg: &mut Registry,
+    device: &DeviceId,
+    action: &Action,
+    now: u64,
+    cap: usize,
+) -> Result<Decision, String> {
     let now = now.min(MAX_TIME);
     let mut work = reg.clone();
     let p = plan(&work, device, action, now)?;
+    check_undo_size(&p.op, cap)?;
     do_op(&mut work, &p.op)?;
     let id = work.next_decision();
     *reg = work;
@@ -900,13 +1025,18 @@ pub fn revert(reg: &mut Registry, decision: &Decision, now: u64) -> Result<Decis
         };
     };
     let mut work = reg.clone();
-    if undo.reversed {
-        do_op(&mut work, &undo.op)?;
+    let dropped = if undo.reversed {
+        do_op(&mut work, &undo.op)?
     } else {
-        undo_op(&mut work, &undo.op)?;
-    }
+        undo_op(&mut work, &undo.op)?
+    };
     let id = work.next_decision();
     *reg = work;
+    // H7: what could not be put back is said in the Decision (and so in its log line).
+    let mut after = format!("decision {} undone", decision.id);
+    if dropped > 0 {
+        after.push_str(&format!(", {dropped}{NOT_PUT_BACK}"));
+    }
     Ok(Decision {
         id,
         at: now,
@@ -917,7 +1047,7 @@ pub fn revert(reg: &mut Registry, decision: &Decision, now: u64) -> Result<Decis
             decision.id,
             clean_text(&decision.action, 32)
         ),
-        after: format!("decision {} undone", decision.id),
+        after,
         reverted_by: None,
         failed: false,
         undo: Some(Undo {
@@ -952,14 +1082,23 @@ fn revert_merge_approximately(
     if from == into || reg.device(&from).is_none() || reg.device(&into).is_none() {
         return Err(changed());
     }
+    // H6: only an interface that existed at the merge can have been merged, and the target keeps
+    // at least one interface.
     let macs: Vec<Mac> = reg
         .interfaces
         .iter()
-        .filter(|i| i.device == into && i.last_seen >= decision.at)
+        .filter(|i| i.device == into && i.last_seen >= decision.at && i.first_seen <= decision.at)
         .map(|i| i.mac)
         .collect();
+    let on_target = reg.interfaces.iter().filter(|i| i.device == into).count();
     if macs.is_empty() {
         return Err(changed());
+    }
+    if macs.len() >= on_target {
+        return Err(
+            "that revert would leave the device without an interface; nothing was changed"
+                .to_string(),
+        );
     }
     let mut work = reg.clone();
     for i in work.interfaces.iter_mut().filter(|i| macs.contains(&i.mac)) {
@@ -984,13 +1123,27 @@ fn revert_merge_approximately(
     })
 }
 
-/// The log line for a Decision: its id and action only, never a name or an address.
+/// How many items a revert Decision says it could not put back (0 when it says nothing).
+pub fn not_put_back(d: &Decision) -> usize {
+    d.after
+        .strip_suffix(NOT_PUT_BACK)
+        .and_then(|head| head.rsplit(", ").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The log line for a Decision: its id and action only, never a name or an address; a revert that
+/// could not put everything back carries the count.
 pub fn log_line(d: &Decision) -> String {
-    format!(
+    let base = format!(
         "pfarm: identity {} decision {}",
         clean_text(&d.action, 32),
         d.id
-    )
+    );
+    match not_put_back(d) {
+        0 => base,
+        n => format!("{base}, {n}{NOT_PUT_BACK}"),
+    }
 }
 
 #[cfg(test)]
@@ -1536,5 +1689,180 @@ mod tests {
         let before = serde_json::to_string(&r).unwrap();
         assert!(revert(&mut r, &d, 600).is_err());
         assert_eq!(serde_json::to_string(&r).unwrap(), before);
+    }
+
+    fn rename(r: &mut Registry, a: &DeviceId, label: &str, at: u64) -> Decision {
+        apply(
+            r,
+            a,
+            &Action::Rename {
+                label: label.into(),
+            },
+            at,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn h2_a_label_revert_is_refused_when_the_label_changed_since() {
+        let (mut r, a, _) = lab();
+        let first = rename(&mut r, &a, "Alpha", 500);
+        let second = rename(&mut r, &a, "Beta", 510);
+        let before = serde_json::to_string(&r).unwrap();
+        let e = revert(&mut r, &first, 600).unwrap_err();
+        assert!(e.contains("changed"), "{e}");
+        assert_eq!(r.device(&a).unwrap().label.as_deref(), Some("Beta"));
+        assert_eq!(serde_json::to_string(&r).unwrap(), before);
+        // Newest first works.
+        revert(&mut r, &second, 610).unwrap();
+        assert_eq!(r.device(&a).unwrap().label.as_deref(), Some("Alpha"));
+    }
+
+    #[test]
+    fn h2_an_approval_or_archive_revert_is_refused_when_the_value_changed_since() {
+        let (mut r, a, _) = lab();
+        let approve = apply(&mut r, &a, &Action::Approve, 500).unwrap();
+        apply(&mut r, &a, &Action::Ignore, 510).unwrap();
+        let before = serde_json::to_string(&r).unwrap();
+        assert!(revert(&mut r, &approve, 600).is_err());
+        assert_eq!(serde_json::to_string(&r).unwrap(), before);
+        let archive = apply(&mut r, &a, &Action::Archive, 520).unwrap();
+        r.devices[0].archived = false;
+        let before = serde_json::to_string(&r).unwrap();
+        assert!(revert(&mut r, &archive, 600).is_err());
+        assert_eq!(serde_json::to_string(&r).unwrap(), before);
+    }
+
+    #[test]
+    fn h2_the_revert_of_a_revert_is_refused_when_the_value_changed_since() {
+        let (mut r, a, _) = lab();
+        let d = rename(&mut r, &a, "Alpha", 500);
+        let rev = revert(&mut r, &d, 600).unwrap();
+        rename(&mut r, &a, "Gamma", 610);
+        assert!(revert(&mut r, &rev, 620).is_err());
+        assert_eq!(r.device(&a).unwrap().label.as_deref(), Some("Gamma"));
+    }
+
+    #[test]
+    fn h5_a_replayed_merge_into_a_device_archived_since_is_refused() {
+        let (mut r, a, b) = lab();
+        let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
+        let rev = revert(&mut r, &d, 600).unwrap();
+        r.devices.iter_mut().find(|x| x.id == b).unwrap().archived = true;
+        let before = serde_json::to_string(&r).unwrap();
+        let e = revert(&mut r, &rev, 700).unwrap_err();
+        assert!(e.contains("changed"), "{e}");
+        assert_eq!(serde_json::to_string(&r).unwrap(), before);
+    }
+
+    #[test]
+    fn h5_put_back_skips_what_is_present_and_counts_what_the_cap_refuses() {
+        let mut v = vec![1u8, 2];
+        assert_eq!(put_back(&mut v, &[(0, 2), (1, 3), (2, 4)], 3), 1);
+        assert_eq!(v, vec![1, 3, 2], "2 is present, 3 fits, 4 is over the cap");
+        assert_eq!(
+            put_back(&mut v, &[(0, 1), (0, 3)], 3),
+            0,
+            "present: not lost"
+        );
+    }
+
+    #[test]
+    fn h5_a_suggestion_for_a_device_that_is_gone_is_not_restored() {
+        let (mut r, a, _) = lab();
+        let gone = DeviceId::generate().unwrap();
+        let live = Suggestion {
+            interface: doc(3),
+            device: a,
+            score: 70,
+            second_interface: false,
+            at: 140,
+        };
+        let dead = Suggestion {
+            device: gone,
+            ..live
+        };
+        let lost = restore_open_matches(&mut r, &[(0, dead), (1, live)], &[]);
+        assert_eq!(lost, 1);
+        assert_eq!(r.suggestions, vec![live]);
+        // Restoring the same record again adds nothing.
+        assert_eq!(restore_open_matches(&mut r, &[(0, live)], &[]), 0);
+        assert_eq!(r.suggestions.len(), 1);
+    }
+
+    #[test]
+    fn h4_an_action_whose_undo_record_is_over_the_cap_is_refused_without_a_change() {
+        assert_eq!(MAX_UNDO_BYTES, 16 * 1024);
+        let (mut r, a, b) = lab();
+        let before = serde_json::to_string(&r).unwrap();
+        let e = apply_capped(&mut r, &a, &Action::Merge { into: b }, 500, 100).unwrap_err();
+        assert!(e.contains("too much"), "{e}");
+        assert_eq!(serde_json::to_string(&r).unwrap(), before);
+        assert!(apply(&mut r, &a, &Action::Merge { into: b }, 500).is_ok());
+    }
+
+    #[test]
+    fn h6_the_approximate_revert_leaves_the_targets_own_interfaces_alone() {
+        let (mut r, a, b) = lab();
+        let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
+        // Interface 2 is seen again; interface 3 (the target's own) is seen again too, and a
+        // new interface appears on the target after the merge.
+        r.observe(doc(2), Some((ip(2), IpSource::Lease)), 520)
+            .unwrap();
+        r.observe(doc(3), Some((ip(3), IpSource::Lease)), 521)
+            .unwrap();
+        assert!(r.attach(&b, doc(9), Link::Admin, 530));
+        r.observe(doc(9), Some((ip(9), IpSource::Lease)), 531)
+            .unwrap();
+        let mut old = d.clone();
+        old.undo = None;
+        // doc(3) existed at the merge and was seen since: it is a candidate; doc(9) is not.
+        revert(&mut r, &old, 600).unwrap();
+        assert_eq!(
+            r.interface(&doc(9)).unwrap().device,
+            b,
+            "new after the merge"
+        );
+        assert!(r.interfaces.iter().any(|i| i.device == b));
+    }
+
+    #[test]
+    fn h6_the_approximate_revert_never_empties_the_target() {
+        let (mut r, a, b) = lab();
+        let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
+        for n in 1..=3u8 {
+            r.observe(doc(n), Some((ip(n), IpSource::Lease)), 520)
+                .unwrap();
+        }
+        let mut old = d;
+        old.undo = None;
+        let before = serde_json::to_string(&r).unwrap();
+        let e = revert(&mut r, &old, 600).unwrap_err();
+        assert!(e.contains("without an interface"), "{e}");
+        assert_eq!(serde_json::to_string(&r).unwrap(), before);
+    }
+
+    #[test]
+    fn h7_a_revert_that_cannot_put_every_item_back_says_so() {
+        let (mut r, a, b) = lab();
+        let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
+        // The source ring fills up after the merge.
+        for n in 0..Registry::MAC_HISTORY as u32 + 4 {
+            r.record_mac(&a, Mac([2, 0, 0, 0, 7, n as u8]), 520 + u64::from(n));
+        }
+        let rev = revert(&mut r, &d, 600).unwrap();
+        let n = not_put_back(&rev);
+        assert!(n > 0, "{}", rev.after);
+        assert!(log_line(&rev).ends_with(&format!(", {n} items not put back")));
+        assert!(!log_line(&d).contains("not put back"));
+        assert_eq!(not_put_back(&d), 0);
+    }
+
+    #[test]
+    fn h7_no_label_is_in_the_not_put_back_log_line() {
+        let (mut r, a, _) = lab();
+        let d = rename(&mut r, &a, "Zebra-Lounge", 500);
+        let rev = revert(&mut r, &d, 600).unwrap();
+        assert!(!log_line(&rev).contains("Zebra"));
     }
 }

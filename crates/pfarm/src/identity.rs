@@ -50,7 +50,13 @@ struct Inner {
     /// The lowest decision id still free after a decision whose save failed (its line stays in
     /// decisions.jsonl, marked failed, while the registry keeps its old counter).
     id_floor: Mutex<u64>,
+    /// Ids of decisions whose save failed in this run (newest last, `MAX_FAILED_IDS` at most):
+    /// kept in memory because the failed mark in the file may itself fail to be written (H3).
+    failed_ids: Mutex<Vec<u64>>,
 }
+
+/// How many failed decision ids are remembered.
+const MAX_FAILED_IDS: usize = 256;
 
 #[derive(Debug, Clone)]
 struct Stats {
@@ -113,6 +119,7 @@ impl IdentityState {
             collector: Mutex::new(Collector::new()),
             stats: Mutex::new(Stats::new()),
             id_floor: Mutex::new(0),
+            failed_ids: Mutex::new(Vec::new()),
         }))
     }
 
@@ -316,30 +323,43 @@ impl IdentityState {
     /// own and the pair is not offered again; an admin action is undone from its record (F19).
     /// Appends the revert Decision and marks the original as reverted.
     pub fn revert(&self, decision_id: u64, now: u64) -> Result<Decision, String> {
+        // H1: one lock for the check, the change and the mark, so two reverts of one decision
+        // cannot both pass the check.
+        let mut reg = lock(&self.0.registry);
         let original = store::load_decisions(&self.0.dir)
             .into_iter()
             .find(|d| d.id == decision_id)
             .ok_or_else(|| "no such decision".to_string())?;
-        if original.actor == registry::Actor::Admin {
-            let mut reg = lock(&self.0.registry);
-            let mut work = reg.clone();
-            work.next_decision_id = work.next_decision_id.max(*lock(&self.0.id_floor));
-            let done = actions::revert(&mut work, &original, now)?;
-            self.commit(&mut reg, work, &done, now)?;
-            store::mark_reverted(&self.0.dir, original.id, done.id)
-                .map_err(|_| "reverted, but the old record could not be marked".to_string())?;
-            return Ok(done);
+        if original.reverted_by.is_some() {
+            return Err("this change was already reverted".to_string());
+        }
+        if original.failed || lock(&self.0.failed_ids).contains(&decision_id) {
+            return Err("that change did not happen".to_string());
         }
         let floor = *lock(&self.0.id_floor);
-        let done = self.with_registry(|reg| {
-            reg.next_decision_id = reg.next_decision_id.max(floor);
-            correlate::revert(reg, &original, now)
-        })?;
+        if original.actor == registry::Actor::Admin {
+            let mut work = reg.clone();
+            work.next_decision_id = work.next_decision_id.max(floor);
+            let done = actions::revert(&mut work, &original, now)?;
+            self.commit(&mut reg, work, &done, now)?;
+            self.mark_reverted(original.id, done.id)?;
+            return Ok(done);
+        }
+        reg.next_decision_id = reg.next_decision_id.max(floor);
+        let done = correlate::revert(&mut reg, &original, now)?;
         store::append_decision(&self.0.dir, &done)
             .map_err(|_| "reverted, but the record could not be written".to_string())?;
-        store::mark_reverted(&self.0.dir, original.id, done.id)
-            .map_err(|_| "reverted, but the old record could not be marked".to_string())?;
+        self.mark_reverted(original.id, done.id)?;
         Ok(done)
+    }
+
+    /// Marks `id` as reverted by `by`. An error, or no line to mark, is an error for the caller
+    /// (H1): the history must not show a change as open that was undone.
+    fn mark_reverted(&self, id: u64, by: u64) -> Result<(), String> {
+        match store::mark_reverted(&self.0.dir, id, by) {
+            Ok(true) => Ok(()),
+            _ => Err("reverted, but the old record could not be marked".to_string()),
+        }
     }
 
     /// One admin action on a device (design R080-1 section 5). The action is done on a copy of the
@@ -371,8 +391,25 @@ impl IdentityState {
             let mut floor = lock(&self.0.id_floor);
             *floor = (*floor).max(done.id.saturating_add(1));
             drop(floor);
-            let _ = store::mark_failed(&self.0.dir, done.id);
-            lock(&self.0.stats).write_errors += 1;
+            {
+                let mut ids = lock(&self.0.failed_ids);
+                if ids.len() >= MAX_FAILED_IDS {
+                    ids.remove(0);
+                }
+                ids.push(done.id);
+            }
+            // H3: the mark is best effort; when it fails the id alone is logged and counted.
+            let marked = store::mark_failed(&self.0.dir, done.id);
+            let mut stats = lock(&self.0.stats);
+            stats.write_errors = stats.write_errors.saturating_add(1);
+            if marked.is_err() {
+                stats.write_errors = stats.write_errors.saturating_add(1);
+                eprintln!(
+                    "pfarm: identity decision {} could not be marked failed",
+                    done.id
+                );
+            }
+            drop(stats);
             eprintln!(
                 "pfarm: identity decision {} failed, registry not written",
                 done.id
@@ -537,6 +574,92 @@ mod tests {
             s.with_registry(|r| r.device(&id).unwrap().label.clone()),
             Some("Kitchen".to_string())
         );
+    }
+
+    fn state_with_device() -> (tempfile::TempDir, PathBuf, IdentityState, DeviceId) {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("identity");
+        let mut reg = Registry::new();
+        let id = reg.observe(doc(1), None, 100).unwrap();
+        let s = IdentityState::new(dir.clone(), reg, LoadOutcome::Fresh);
+        (t, dir, s, id)
+    }
+
+    fn label_of(s: &IdentityState, id: &DeviceId) -> Option<String> {
+        s.with_registry(|r| r.device(id).unwrap().label.clone())
+    }
+
+    fn rename(s: &IdentityState, id: &DeviceId, label: &str, at: u64) -> Decision {
+        let act = Action::Rename {
+            label: label.to_string(),
+        };
+        s.act(id, act, at).unwrap()
+    }
+
+    #[test]
+    fn h1_a_second_revert_of_the_same_decision_is_refused_and_writes_nothing() {
+        let (_t, dir, s, id) = state_with_device();
+        let d = rename(&s, &id, "Kitchen", 500);
+        s.revert(d.id, 600).unwrap();
+        let lines = store::load_decisions(&dir).len();
+        let e = s.revert(d.id, 610).unwrap_err();
+        assert_eq!(e, "this change was already reverted");
+        assert_eq!(store::load_decisions(&dir).len(), lines, "no second revert");
+        assert_eq!(label_of(&s, &id), None);
+    }
+
+    #[test]
+    fn h1_two_reverts_at_once_let_exactly_one_through() {
+        let (_t, dir, s, id) = state_with_device();
+        let d = rename(&s, &id, "Kitchen", 500);
+        let results: Vec<Result<Decision, String>> = (0..4)
+            .map(|n| {
+                let s = s.clone();
+                std::thread::spawn(move || s.revert(d.id, 600 + n))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        let reverts = store::load_decisions(&dir)
+            .iter()
+            .filter(|x| x.action == "revert")
+            .count();
+        assert_eq!(reverts, 1);
+    }
+
+    #[test]
+    fn h1_a_mark_that_finds_no_line_is_an_error_for_the_caller() {
+        let (_t, dir, s, id) = state_with_device();
+        let d = rename(&s, &id, "Kitchen", 500);
+        assert!(s.mark_reverted(9999, 1).is_err(), "no such line");
+        assert!(s.mark_reverted(d.id, 1).is_ok());
+        assert!(s.mark_reverted(d.id, 2).is_err(), "marked already");
+        // A mark that cannot be written is an error of the revert.
+        let d2 = rename(&s, &id, "Garage", 510);
+        std::fs::create_dir_all(dir.join(store::DECISIONS_TMP)).unwrap();
+        let e = s.revert(d2.id, 600).unwrap_err();
+        assert!(e.contains("could not be marked"), "{e}");
+    }
+
+    #[test]
+    fn h3_a_failed_mark_is_counted_and_the_decision_cannot_be_reverted() {
+        let (_t, dir, s, id) = state_with_device();
+        // Both the registry write and the failed mark need a tmp file: both fail.
+        std::fs::create_dir_all(dir.join(store::TMP)).unwrap();
+        std::fs::create_dir_all(dir.join(store::DECISIONS_TMP)).unwrap();
+        let act = Action::Rename {
+            label: "Kitchen".to_string(),
+        };
+        assert!(s.act(&id, act, 500).is_err());
+        assert_eq!(s.snapshot().write_errors, 2, "the save and the mark");
+        let ds = store::load_decisions(&dir);
+        assert_eq!(ds.len(), 1);
+        assert!(!ds[0].failed, "the mark could not be written");
+        let e = s.revert(ds[0].id, 600).unwrap_err();
+        assert!(e.contains("did not happen"), "{e}");
+        assert_eq!(label_of(&s, &id), None);
     }
 
     #[test]
