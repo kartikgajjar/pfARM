@@ -476,39 +476,14 @@ pub fn build_chart(
     }
 }
 
-/// The list under the chart: top websites (one device, 24 h) or the busiest days of the range (one
-/// device, 7 d and 30 d). The WAN view has none: the device section has the device ranking, and
-/// one ranking is shown once (an empty `Top` with no heading, which the template does not draw).
-fn range_top(s: &Summary, q: &Query, stats: &Stats, now: u64) -> Top {
-    let range = match q.range {
-        Range::H24 => "last 24 hours",
-        Range::D7 => "last 7 days",
-        Range::D30 => "last 30 days",
-    };
-    match (q.device, q.range) {
-        (Some(ip), Range::H24) => website_top(stats, now, &ip),
-        (Some(_), _) => {
-            let mut days: Vec<(usize, [u64; 2])> = s
-                .days
-                .iter()
-                .map(|d| d.total)
-                .enumerate()
-                .filter(|(_, t)| history::total(*t) > 0)
-                .collect();
-            days.sort_by(|a, b| {
-                history::total(b.1)
-                    .cmp(&history::total(a.1))
-                    .then(a.0.cmp(&b.0))
-            });
-            plain_top(
-                &format!("Top 3 busiest days, {range}"),
-                days.into_iter()
-                    .take(TOP_N)
-                    .map(|(i, t)| (day_label(s.days[i].day), t))
-                    .collect(),
-            )
-        }
-        (None, _) => plain_top("", Vec::new()),
+/// The list under the chart: the top websites of one device over the last 24 hours, on every
+/// range (the rings hold 24 hours of them; the daily totals of the device are a table of their
+/// own). The WAN view has none: the device section has the device ranking, and one ranking is
+/// shown once (an empty `Top` with no heading, which the template does not draw).
+fn range_top(q: &Query, stats: &Stats, now: u64) -> Top {
+    match q.device {
+        Some(ip) => website_top(stats, now, &ip),
+        None => plain_top("", Vec::new()),
     }
 }
 
@@ -539,7 +514,7 @@ pub fn range_chart(
         q,
         offset.seconds(),
         heading,
-        range_top(s, q, stats, now),
+        range_top(q, stats, now),
         device,
     ))
 }

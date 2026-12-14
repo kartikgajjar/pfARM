@@ -40,6 +40,11 @@ pub struct Row {
     pub share: String,
     /// `w-0` to `w-100` in steps of 5 (top list only, else empty): the bar width in style.css.
     pub class: &'static str,
+    /// Table rows: the last 7 display days (None: not in the series, or no day has data).
+    pub spark: Option<spark::Spark>,
+    /// Table rows: "+12%", "-5%", "0%", "new" or "-" (the column exists only when the earlier
+    /// period is complete).
+    pub change: String,
 }
 
 /// A column header or a page number: a link, or the current one as plain text.
@@ -62,6 +67,10 @@ pub struct DeviceSection {
     pub page_links: Vec<NavLink>,
     /// "Rows 21 to 40 of 65."
     pub rows_text: String,
+    /// The table has a change column (the earlier period of the range is complete).
+    pub has_change: bool,
+    /// Why there is none (empty when there is one).
+    pub change_note: String,
 }
 
 /// A device (or the "other" bucket, `ip` None) with its numbers.
@@ -144,7 +153,13 @@ fn sat(v: u128) -> u64 {
 
 impl DeviceSection {
     /// The section for the range of `s` (the hours of its slots) and the table page of `q`.
-    pub fn build(s: &Summary, q: &Query, daily: &Daily, stats: &Stats) -> DeviceSection {
+    pub fn build(
+        s: &Summary,
+        q: &Query,
+        daily: &Daily,
+        stats: &Stats,
+        series: &crate::snapshot::Series,
+    ) -> DeviceSection {
         let heading = format!("Busiest devices, {}", q.range.label().to_lowercase());
         let from = s.slots.first().map_or(0, |x| x.hour);
         let now_hour = s.slots.last().map_or(0, |x| x.hour);
@@ -159,17 +174,45 @@ impl DeviceSection {
         } else {
             now_hour
         };
+        // The change column: the last `shift` complete hours against the `shift` before them,
+        // the periods of the summary, and only when the summary found the earlier one complete.
+        let shift: u64 = match q.range {
+            Range::H24 => 24,
+            Range::D7 => 168,
+            Range::D30 => 0,
+        };
+        let with_change = shift > 0
+            && !s.slots.is_empty()
+            && matches!(s.change, Change::Percent(_) | Change::New);
+        let cur_from = now_hour.saturating_sub(shift);
+        let prev_from = now_hour.saturating_sub(2 * shift);
+        let scan_from = if with_change {
+            from.min(prev_from)
+        } else {
+            from
+        };
         let mut totals: HashMap<IpAddr, [u64; 2]> = HashMap::new();
+        // [last period, the one before] in bytes per device.
+        let mut periods: HashMap<IpAddr, [u64; 2]> = HashMap::new();
         let mut other = [0u64; 2];
         #[cfg(test)]
         PASSES.with(|c| c.set(c.get() + 1));
-        let lo = daily.hours.partition_point(|h| h.hour < from);
+        let lo = daily.hours.partition_point(|h| h.hour < scan_from);
         let hi = daily.hours.partition_point(|h| h.hour < now_hour).max(lo);
         for hr in &daily.hours[lo..hi] {
-            other = daily::add(other, hr.other);
+            if hr.hour >= from {
+                other = daily::add(other, hr.other);
+            }
             for (ip, t) in &hr.devices {
-                let e = totals.entry(*ip).or_default();
-                *e = daily::add(*e, *t);
+                if hr.hour >= from {
+                    let e = totals.entry(*ip).or_default();
+                    *e = daily::add(*e, *t);
+                }
+                if with_change && hr.hour >= prev_from {
+                    let p = periods.entry(*ip).or_default();
+                    let k = usize::from(hr.hour < cur_from);
+                    p[k] = p[k].saturating_add(history::total(*t));
+                }
             }
         }
         if !s.slots.is_empty() {
@@ -181,6 +224,16 @@ impl DeviceSection {
                         *e = daily::add(*e, t);
                     }
                     None => other = daily::add(other, t),
+                }
+            }
+        }
+        if with_change && ended_from_rings {
+            // The hour just ended is complete and part of the last period.
+            let (a, b) = ((now_hour - 1) * history::HOUR, now_hour * history::HOUR);
+            for (k, t) in stats.devices.sums(a, b) {
+                if let Some(ip) = k {
+                    let p = periods.entry(*ip).or_default();
+                    p[0] = p[0].saturating_add(history::total(t));
                 }
             }
         }
@@ -234,6 +287,25 @@ impl DeviceSection {
                 total: bytes(history::total(t)),
                 share: String::new(),
                 class: "",
+                spark: None,
+                change: "-".to_string(),
+            }
+        };
+        // The sparkline (from the snapshot's series, the 7 display days before today) and the
+        // change of a table row. A device not in the series, and "other", have no sparkline.
+        let decorate = |r: &mut Row, ip: Option<IpAddr>| {
+            let Some(ip) = ip else { return };
+            if let Some((_, v)) = series.devices.iter().find(|(i, _)| *i == ip) {
+                let mut pts = [None; spark::POINTS];
+                for (d, p) in pts.iter_mut().enumerate() {
+                    *p = (series.present[d] > 0).then(|| history::total(v[d]));
+                }
+                let sp = spark::sparkline(&pts);
+                r.spark = (!sp.d.is_empty()).then_some(sp);
+            }
+            if with_change {
+                let [now_t, before] = periods.get(&ip).copied().unwrap_or_default();
+                r.change = change_text(now_t, before);
             }
         };
 
@@ -300,11 +372,25 @@ impl DeviceSection {
             .iter()
             .skip(first)
             .take(PAGE_ROWS)
-            .map(|e| match e.ip {
-                Some(_) => row(e.ip, e.name.as_deref().unwrap_or("-"), e.t),
-                None => row(None, "Other devices", e.t),
+            .map(|e| {
+                let mut r = match e.ip {
+                    Some(_) => row(e.ip, e.name.as_deref().unwrap_or("-"), e.t),
+                    None => row(None, "Other devices", e.t),
+                };
+                decorate(&mut r, e.ip);
+                r
             })
             .collect();
+        let change_note = match (q.range, s.change) {
+            (Range::D30, _) => {
+                "No change column: the history is 30 days, so there is no earlier period."
+            }
+            (_, Change::Incomplete) => {
+                "No change column: the earlier period has hours with no history line."
+            }
+            _ => "",
+        }
+        .to_string();
         let rows_text = if rows.is_empty() {
             String::new()
         } else {
@@ -358,6 +444,8 @@ impl DeviceSection {
             rows,
             page_links,
             rows_text,
+            has_change: with_change,
+            change_note,
         }
     }
 }

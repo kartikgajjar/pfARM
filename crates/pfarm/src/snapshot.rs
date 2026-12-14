@@ -25,10 +25,6 @@
 //!
 //! Sums saturate. Worst case beyond the `Daily` held: `WORST_CASE_BYTES`, under 1 MiB.
 //!
-//! The page does not draw the aggregates yet (a later row does); until then only the tests
-//! read them, hence the `dead_code` allowance outside tests.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::HashMap;
 use std::net::IpAddr;
 
@@ -95,7 +91,8 @@ pub struct Series {
 pub struct Snapshot {
     /// The hourly cache the aggregates come from.
     pub daily: Daily,
-    /// When it was built (seconds).
+    /// When it was built (seconds); read by the tests only.
+    #[allow(dead_code)]
     pub built_at: u64,
     /// False until the files were read once (the page says it is reading them).
     pub loaded: bool,
