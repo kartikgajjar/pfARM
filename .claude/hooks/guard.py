@@ -33,7 +33,8 @@ SECRET_RES = [
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
     ("Anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
     ("AWS key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("password value", re.compile(r"(?i)\bpass(word|wd)?\s*[=:]\s*['\"]?(?!\s|<|\$|\{|\*|x{3}|none|null|changeme\b)[^\s'\"]{4,}")),
+    # A bare "pass" counts only before "=": followed by a colon it is prose (a verdict saying the proofs pass).
+    ("password value", re.compile(r"(?i)(\bpass(word|wd)\s*[=:]|\bpass\s*=)\s*['\"]?(?!\s|<|\$|\{|\*|x{3}|none|null|changeme\b)[^\s'\"]{4,}")),
 ]
 STATE_PARTS = (".factory/state", ".factory\\state", "docs/prd/verdicts", "docs\\prd\\verdicts")
 WRITE_WORDS = re.compile(r"(>|\btee\b|\brm\b|\bmv\b|\bcp\b|\bdel\b|\bremove-item\b|\bset-content\b|\bout-file\b|\badd-content\b|\bsed\s+-i|\btruncate\b|\bcopy-item\b|\bmove-item\b)", re.I)
