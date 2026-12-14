@@ -850,20 +850,21 @@ impl Traffic {
     ) -> crate::trends::TrendsPage {
         let wan = self.0.cfg.wan_if.is_some();
         let core = self.core();
-        let mut page = crate::trends::page(&core.stats, now, wan, q.device);
-        page.month = crate::trends::month(daily, &core.stats, q.device);
+        let mut page = crate::trends::page(&core.stats, wan, q.device);
+        page.notes.extend(crate::trends::read_notes(daily));
         let offset = self.0.cfg.display_utc_offset;
         let summary = crate::trends::summary(daily, &core.stats, now, q, offset);
-        page.chart = crate::trends::range_chart(
-            &summary,
-            q,
-            daily,
-            &core.stats,
-            now,
-            offset,
-            wan,
-            page.ranked.as_ref(),
-        );
+        page.chart = crate::trends::range_chart(&summary, q, daily, &core.stats, now, offset, wan);
+        if q.device.is_none() {
+            page.devices = Some(crate::trends::DeviceSection::build(
+                &summary,
+                q,
+                daily,
+                &core.stats,
+            ));
+        }
+        page.updated = crate::trends::updated_text(daily, offset);
+        page.refresh = q.href();
         page.summary = Some(summary);
         page
     }
@@ -2001,7 +2002,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         // The chart under the summary has no data but the live hour; no device has traffic.
         assert!(trends.contains("class=\"bar no-data\""), "{trends}");
         assert!(trends.contains("No device traffic in the last 24 hours yet"));
-        assert!(trends.contains("No history file yet"), "{trends}");
+        assert!(trends.contains("Last updated "), "{trends}");
     }
 
     /// Writes yesterday's history file (two hours) under the fixture's history directory.

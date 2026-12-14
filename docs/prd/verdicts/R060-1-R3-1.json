@@ -1,0 +1,82 @@
+{
+  "item": "R060-1",
+  "row": "R3",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "60627315a25a6624a432868c0040b5a8732ee26ab2399f12d00ff0a2ff77b335",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/daily.rs": "7e5718076d0bf30657ea68f3f6df380ba5c82c06",
+    "crates/pfarm/src/history.rs": "6346d77b2e0fe260264092a3e0226592feb04c97",
+    "crates/pfarm/src/traffic.rs": "391fe570cf34052b63ffa238976c49642d62bfdd",
+    "crates/pfarm/src/trends.rs": "573c6065a1d6048a68c404fad7725ddd679e8f7e",
+    "crates/pfarm/src/trends/chart.rs": "6a789cc0bce124913685c3175ce273e5c533a3e9",
+    "crates/pfarm/src/trends/devices.rs": "78869fe6fe1f857b5148ba5b3876a208e774b58c",
+    "crates/pfarm/src/web.rs": "363705f6a0d190e6e3d9c59e6339fba1719ad369",
+    "crates/pfarm/static/style.css": "de215b33eb368333d7a776a087f648c8a754ef28",
+    "crates/pfarm/templates/trends.html": "f8c0c928cf8b1ea6c6b1a4c4972e8395acbb076c"
+  },
+  "head": "ea7ae47b41e8caecfebe124c28cc99b58933767c",
+  "checked": [
+    {
+      "bar": "One device section replaces the per-device charts and the 'Last 30 days' section: ranked top 5 for the range with CSS width-class bars (name, IP, total, share) and an 'other' line; shares add to 100 % (test)",
+      "result": "met",
+      "evidence": "month(), Month, DayChart, Chart and the hours/days macros removed (diff trends.rs, trends.html); DeviceSection::build in crates/pfarm/src/trends/devices.rs; shares() uses largest remainder and its comment says so; tests the_top_5_shares_add_up_to_100_and_the_bars_are_width_classes, the_top_5_names_link_and_order_by_total_then_address, the_overview_has_one_device_section_and_no_other_device_listing (no 'Last 30 days</h2>', no 'chart small', one svg)"
+    },
+    {
+      "bar": "Server-sorted table (total, down, up desc, name asc case-insensitive with unnamed last, ties by address), 20 per page, page and sort links keep range, dir and sort, a page past the end shows the last page, the table scrolls in its own box (tests for each sort and paging with 65 devices)",
+      "result": "met",
+      "evidence": "devices.rs order()/by_ip, PAGE_ROWS=20, page clamp(1, pages); tests the_table_sorts_on_the_server_by_total_down_up_and_name, the_table_has_20_rows_a_page_and_a_page_past_the_end_shows_the_last (64 devices + other = 65 rows: 20,20,20,5; 45 rows with page=4 gives rows 41-45), page_links_and_sort_links_keep_range_direction_and_sort; template wraps the table in <div class=\"scroll\">, and style.css has div.scroll { overflow-x: auto }"
+    },
+    {
+      "bar": "/trends?device=<ip> shows the summary and chart for that device and its top websites over 24 hours and no device section; device names escaped (test with markup)",
+      "result": "met",
+      "evidence": "traffic.rs trends_with builds DeviceSection only when q.device.is_none(); chart.rs:489 website_top for (Some, H24); test the_device_page_has_the_chart_and_the_websites_and_no_section_and_escapes_names (name '<b>x</b>' renders as &#60;b&#62;, no '<b>x', no 'Busiest devices'/'<table')"
+    },
+    {
+      "bar": "'Last updated <time>' (cache read time in the display zone, zone named) and a Refresh link to the same URL built from the parsed query; no automatic refresh, no <script>, no on*, no style=, CSP unchanged",
+      "result": "met",
+      "evidence": "trends.rs updated_text uses d.read_at and offset, and a comment explains why the cache read time is shown; page.refresh = q.href() (Query::parse, trends.rs:329-384, allow-listed values); test the_page_says_when_it_was_updated_and_refreshes_by_a_link_to_the_same_page (+05:30 gives 15:30 (UTC+05:30), junk and markup dropped, no script/http-equiv/on*=); the web.rs change is a test assertion only, so the CSP is untouched"
+    },
+    {
+      "bar": "Building the device section is one pass over the cached hours of the range plus one sort of at most MAX_DEVICES + 1 entries, no per-device series walk (test counts passes)",
+      "result": "met",
+      "evidence": "devices.rs: one loop over daily.hours[lo..hi], devs cut to MAX_DEVICES with select_nth_unstable_by (a partition), one entries.sort_by; names from stats.name_of or daily.names (hash maps); test the_section_is_one_pass_over_the_hours_and_one_sort_with_no_series_walk (PASSES==1, SORTS==1, 44 544 devices kept to 65 rows, no 'fn series' in devices.rs)"
+    },
+    {
+      "bar": "No horizontal page overflow at 390, 820 and 1280 px; python tools/dev.py check passes",
+      "result": "human_look",
+      "evidence": "Proof: cargo fmt --check, clippy -D warnings and cargo test --all exit 0; linux_proof 268 passed, 0 failed. CSS check: div.scroll overflow-x:auto; ol.devtop li overflow-wrap:anywhere; no min-width (test the_style_sheet_has_the_width_classes_and_the_scroll_box_and_the_page_never_scrolls). Rendered widths need a look"
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends/chart.rs",
+      "text": "Top-5 and table device links keep the range (e.g. /trends?range=7d&device=<ip>). On a 7d or 30d device page, range_top (chart.rs:490) shows 'Top 3 busiest days' instead of the top websites over 24 hours. The bare /trends?device=<ip> meets the Bar. A user who clicks through from the 7d or 30d overview does not see websites; the lead may want websites on every range of the device page."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends/devices.rs",
+      "text": "Before the MAX_DEVICES cut, devs can hold every distinct address of the range (up to about 46k). select_nth_unstable_by is O(n) and is not a sort, so the Bar holds. head = devs.clone() runs after the cut (at most 64 entries). shares() also sorts at most 6 values. Both are small but are extra sorts beyond the one counted."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/daily.rs",
+      "text": "Daily.today is now only read by tests and is kept alive with #[allow(dead_code)]. #[cfg_attr(not(test), allow(dead_code))] or removing the field would be cleaner."
+    },
+    {
+      "severity": "note",
+      "text": "Scope is inside crates/ only. Test addresses are from 192.0.2.0/24 and 2001:db8::/32, with no home-network values. No shell or nft calls are added. Device page access still goes through the existing session check in web.rs, which this packet does not change."
+    }
+  ],
+  "evidence": ".factory/evidence/R060-1-R3-1",
+  "time": "2026-12-13T18:55:44-08:00"
+}

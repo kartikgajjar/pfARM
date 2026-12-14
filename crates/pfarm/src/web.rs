@@ -2326,7 +2326,7 @@ mod tests {
             text.contains("No device traffic in the last 24 hours yet"),
             "{text}"
         );
-        assert!(text.contains("No history file yet"), "{text}");
+        assert!(text.contains("Last updated "), "{text}");
         // The page with the new token works for the next post; a second reset finds nothing.
         let token = token_of(&f.app, &cookie).await;
         let res = send(

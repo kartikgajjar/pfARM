@@ -1320,7 +1320,26 @@
             "The page shows \"Last updated <time>\" (the cache read time in the display zone) and a Refresh link to the same URL; no automatic refresh, no <script>, no style= attribute."
           ],
           "human_look": true,
-          "brief": "docs/briefs/R060-1-R3.md"
+          "brief": "docs/briefs/R060-1-R3.md",
+          "timing": {
+            "wall_s": 997,
+            "first": "2026-12-13T18:42:21-08:00",
+            "last": "2026-12-13T18:58:58-08:00",
+            "steps": {
+              "status.ready": 1.2,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 1.0,
+              "verify.proof": 118.7,
+              "verify.verifier_call": 40.7,
+              "dispatch.verify": 160.8,
+              "dispatch.look": 0.3
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done"
+            ]
+          }
         }
       ]
     },

@@ -113,7 +113,8 @@ pub struct Daily {
     pub hour: u64,
     /// Time of the read (seconds).
     pub read_at: u64,
-    /// Today (days since the epoch) at the read.
+    /// Today (days since the epoch) at the read (read by the bound checks of the tests).
+    #[allow(dead_code)]
     pub today: i64,
     /// Hours with a valid line, oldest first, each hour once.
     pub hours: Vec<Hour>,
