@@ -2,17 +2,22 @@
 {% block title %}Devices{% endblock %}
 {% block content %}
 <h1>Devices</h1>
-{% for note in notes %}<p class="error">{{ note }}</p>
-{% endfor %}
+{% if !available %}
+<p class="note">Device identity is not available.</p>
+{% else %}
+<p>{{ summary.devices }} devices, {{ summary.online }} online now, {{ summary.private }} with a Private MAC, {{ summary.unreviewed }} unreviewed, {{ summary.suggestions }} open suggestions, {{ summary.joined }} joined automatically.</p>
+<form method="get" action="/devices"><label class="inline">Connection <select name="conn">{% for o in conn_opts %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label> <label class="inline">MAC type <select name="mac">{% for o in mac_opts %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label> <label class="inline">Approval <select name="approval">{% for o in approval_opts %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label> <label class="inline"><input type="checkbox" name="archived" value="1"{% if archived %} checked{% endif %}> Show archived</label> <label class="inline">Search <input type="text" name="q" value="{{ q }}" maxlength="64"></label> <button type="submit">Filter</button></form>
 {% if rows.is_empty() %}
-<p>No devices found.</p>
+<p class="note">No devices match.</p>
 {% else %}
 <table>
-<thead><tr><th>Name</th><th>IP</th><th>MAC</th><th>Status</th><th>Lease expiry</th><th>DNS queries</th><th>Blocked</th></tr></thead>
+<thead><tr><th>Name</th><th>MAC type</th><th>IP</th><th>Last seen</th><th>Identity</th><th>Approval</th><th>Notes</th></tr></thead>
 <tbody>
-{% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.ip }}</td><td>{{ r.mac }}</td><td>{{ r.status }}</td><td>{{ r.lease }}</td><td>{{ r.queries }}</td><td>{{ r.blocked }}</td></tr>
+{% for r in rows %}<tr><td><a href="/devices/{{ r.id }}">{{ r.name }}</a></td><td>{{ r.mac_type }} <span class="note">{{ r.mac }}</span></td><td>{{ r.ip }}</td><td>{{ r.last_seen }}{% if r.online %} <span class="note">online</span>{% endif %}</td><td>{{ r.identity }}</td><td>{{ r.approval }}</td><td>{% if r.archived %}<span class="badge">archived</span> {% endif %}{% if r.possible %}<span class="badge">possible match</span> {% endif %}{% if r.joined %}<span class="badge">joined automatically</span>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
-<p>DNS counts are since the console started.</p>
+<p class="note">{{ total }} devices, page {{ page }} of {{ pages }}. {% if let Some(p) = prev %}<a href="{{ p }}">Previous</a>{% endif %}{% if prev.is_some() && next.is_some() %} | {% endif %}{% if let Some(n) = next %}<a href="{{ n }}">Next</a>{% endif %}</p>
+<p class="note">A possible match means an interface may belong to the same device; open the device to review it. A device joined automatically was linked by pfARM into a device you approved: confirm or revert the link on its page.</p>
+{% endif %}
 {% endif %}
 {% endblock %}

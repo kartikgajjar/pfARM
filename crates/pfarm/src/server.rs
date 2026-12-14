@@ -61,7 +61,6 @@ pub fn run(config: &Config) -> Result<(), String> {
     let state = AppState::new(hash)
         .with_devices(crate::devices::DevicesState::new(
             config.leases_file.clone(),
-            config.query_log.clone(),
         ))
         .with_traffic(traffic.clone())?
         .with_hash_file(config.hash_file.clone())?

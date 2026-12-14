@@ -302,10 +302,7 @@ impl Inner {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             check_gate: tokio::sync::Semaphore::new(1),
-            devices: crate::devices::DevicesState::new(
-                crate::devices::DEFAULT_LEASES_FILE.into(),
-                crate::devices::DEFAULT_QUERY_LOG.into(),
-            ),
+            devices: crate::devices::DevicesState::new(crate::devices::DEFAULT_LEASES_FILE.into()),
             sysroot,
             rules: crate::rules::RulesSource::default(),
             traffic: crate::traffic::Traffic::new(Default::default()),
@@ -518,7 +515,7 @@ impl SessionPage for crate::health::HealthPage {
     }
 }
 
-impl SessionPage for crate::devices::DevicesPage {
+impl SessionPage for crate::inventory::InventoryPage {
     fn csrf_mut(&mut self) -> &mut Csrf {
         &mut self.csrf
     }
@@ -612,15 +609,33 @@ async fn rules(State(s): State<AppState>, h: HeaderMap) -> Response {
     protected(&s, &h, page)
 }
 
-async fn devices(State(s): State<AppState>, h: HeaderMap) -> Response {
+/// The Inventory page. The registry is read once, inside `spawn_blocking`, into owned rows; the
+/// lock is gone before the page renders.
+async fn devices(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) -> Response {
     if !s.has_session(&h) {
         return Redirect::to("/login").into_response();
     }
+    let query = crate::inventory::InventoryQuery::parse(uri.query());
     let devices = s.0.devices.clone();
-    match tokio::task::spawn_blocking(move || devices.page()).await {
+    let identity = s.0.identity.clone();
+    let built = tokio::task::spawn_blocking(move || match identity {
+        Some(identity) => {
+            let leases = devices.leases();
+            let now = crate::identity::now_secs();
+            identity.with_registry(|reg| crate::inventory::build(reg, &leases, now, &query))
+        }
+        None => crate::inventory::InventoryPage::unavailable(&query),
+    })
+    .await;
+    match built {
         Ok(page) => protected(&s, &h, page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// The address-to-label map for Traffic and Trends (empty without a registry).
+fn ip_labels(identity: &Option<crate::identity::IdentityState>) -> crate::identity::IpLabels {
+    identity.as_ref().map(|i| i.ip_labels()).unwrap_or_default()
 }
 
 async fn traffic(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) -> Response {
@@ -629,7 +644,14 @@ async fn traffic(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) 
     }
     let device = crate::traffic::device_param(uri.query());
     let traffic = s.0.traffic.clone();
-    match tokio::task::spawn_blocking(move || traffic.page(device)).await {
+    let identity = s.0.identity.clone();
+    match tokio::task::spawn_blocking(move || {
+        let mut page = traffic.page(device);
+        page.apply_labels(&ip_labels(&identity));
+        page
+    })
+    .await
+    {
         Ok(page) => protected(&s, &h, page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -641,7 +663,14 @@ async fn trends(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) -
     }
     let query = crate::trends::Query::parse(uri.query());
     let traffic = s.0.traffic.clone();
-    match tokio::task::spawn_blocking(move || traffic.trends(&query)).await {
+    let identity = s.0.identity.clone();
+    match tokio::task::spawn_blocking(move || {
+        let mut page = traffic.trends(&query);
+        page.apply_labels(&ip_labels(&identity), query.device);
+        page
+    })
+    .await
+    {
         Ok(page) => protected(&s, &h, page),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -1785,6 +1814,93 @@ mod tests {
             let fields = text.matches("name=\"csrf\" value=\"{{ csrf }}\"").count();
             assert_eq!(forms, fields, "{name}: a form without the csrf field");
         }
+    }
+
+    #[tokio::test]
+    async fn the_inventory_redirects_to_the_login_without_a_session() {
+        let f = reset_fixture();
+        for path in ["/devices", "/devices?conn=online&q=a&page=2"] {
+            for cookie in [None, Some("__Host-pfarm_session=bogus")] {
+                let res = send(&f.app, get_with(path, cookie)).await;
+                assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
+                assert_eq!(res.headers()[LOCATION], "/login");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_inventory_without_a_registry_says_so() {
+        let app = app();
+        let cookie = logged_in(&app).await;
+        let res = send(&app, get_with("/devices", Some(&cookie))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = text_of(res).await;
+        assert!(text.contains("Device identity is not available."));
+        assert!(!text.contains("<tbody>"));
+    }
+
+    #[tokio::test]
+    async fn the_inventory_lists_the_registry_with_lease_names_and_filters() {
+        let f = reset_fixture();
+        let cookie = logged_in(&f.app).await;
+        let get = |path: &str| get_with(path, Some(&cookie));
+        let text = text_of(send(&f.app, get("/devices")).await).await;
+        assert!(text.contains("<h1>Devices</h1>"));
+        assert!(text.contains("00:00:5e:00:53:01"), "{text}");
+        assert!(text.contains("1 devices, 0 online now"), "{text}");
+        assert!(text.contains("Unnamed device"));
+        // A filter that matches nothing, unknown keys and bad values are fine.
+        let text =
+            text_of(send(&f.app, get("/devices?q=nothing&junk=1&conn=bad&page=0")).await).await;
+        assert!(text.contains("No devices match."));
+        assert!(text.contains("value=\"nothing\""));
+        let text = text_of(send(&f.app, get("/devices?q=%3Cb%3Ex")).await).await;
+        assert!(text.contains("value=\"&#60;b&#62;x\""), "{text}");
+        assert!(!text.contains("<b>x"));
+    }
+
+    /// Labels on Traffic and Trends: a label with markup is shown as text, next to its address.
+    #[tokio::test]
+    async fn traffic_and_trends_show_the_label_of_a_labelled_device_escaped() {
+        let f = reset_fixture();
+        count_some_traffic(&f.traffic);
+        let now = crate::identity::now_secs();
+        f.identity.with_registry(|r| {
+            let mac = crate::identity::mac::Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x0a]);
+            let ip = "192.0.2.10".parse().unwrap();
+            let id = r
+                .observe(
+                    mac,
+                    Some((ip, crate::identity::registry::IpSource::Lease)),
+                    now,
+                )
+                .unwrap();
+            assert!(r.set_label(&id, Some("<b>x</b>")));
+        });
+        let cookie = logged_in(&f.app).await;
+        let escaped = "&#60;b&#62;x&#60;/b&#62;";
+        for path in [
+            "/traffic",
+            "/traffic?device=192.0.2.10",
+            "/trends",
+            "/trends?device=192.0.2.10",
+        ] {
+            let text = text_of(send(&f.app, get_with(path, Some(&cookie))).await).await;
+            assert!(text.contains(escaped), "{path}: {text}");
+            assert!(!text.contains("<b>x"), "{path}");
+        }
+        // The data stays keyed by address.
+        let text = text_of(send(&f.app, get_with("/traffic", Some(&cookie))).await).await;
+        assert!(text.contains("href=\"/traffic?device=192.0.2.10\""));
+        // A device without a label keeps its name.
+        f.identity.with_registry(|r| {
+            let mac = crate::identity::mac::Mac([0x00, 0x00, 0x5e, 0x00, 0x53, 0x0a]);
+            let id = r.interface(&mac).unwrap().device;
+            r.set_label(&id, None);
+        });
+        let text = text_of(send(&f.app, get_with("/traffic", Some(&cookie))).await).await;
+        assert!(!text.contains(escaped));
+        assert!(text.contains("host-a"));
     }
 
     #[tokio::test]

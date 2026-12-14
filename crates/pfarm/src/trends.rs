@@ -111,6 +111,49 @@ pub struct TrendsPage {
     pub csrf: crate::web::Csrf,
 }
 
+impl TrendsPage {
+    /// Shows the label of a labelled device in place of its name wherever the page names a
+    /// device next to its address (`device` is the one-device view's address). Display only: the
+    /// numbers, the order of the table and the links stay as they were, and the template escapes
+    /// the label.
+    pub fn apply_labels(&mut self, labels: &crate::identity::IpLabels, device: Option<IpAddr>) {
+        if labels.is_empty() {
+            return;
+        }
+        let label_of = |ip: &str| ip.parse::<IpAddr>().ok().and_then(|ip| labels.get(&ip));
+        if let Some(d) = &mut self.devices {
+            let rows = d
+                .top
+                .iter_mut()
+                .chain(d.other.iter_mut())
+                .chain(d.rows.iter_mut());
+            for r in rows {
+                if let Some(l) = label_of(&r.ip) {
+                    r.name.clone_from(l);
+                }
+            }
+        }
+        if let Some(f) = &mut self.findings {
+            for l in &mut f.lines {
+                if let Some(label) = label_of(&l.ip) {
+                    l.name.clone_from(label);
+                }
+            }
+        }
+        let Some((ip, label)) = device.and_then(|ip| Some((ip, labels.get(&ip)?))) else {
+            return;
+        };
+        let new = format!("{label} ({ip})");
+        let mut old = None;
+        if let Some(c) = &mut self.chart {
+            old = Some(std::mem::replace(&mut c.heading, new.clone()));
+        }
+        if let (Some(old), Some(h)) = (old, &mut self.heat) {
+            h.heading = h.heading.replace(&old, &new);
+        }
+    }
+}
+
 /// The three websites of one device with the largest 24-hour totals.
 fn website_top(stats: &Stats, now: u64, ip: &IpAddr) -> Top {
     plain_top(

@@ -1,0 +1,92 @@
+{
+  "item": "R080-1",
+  "row": "R3",
+  "run": "3",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "4dc56856d33f83df6250817edf093d44eb9d33a14941491ce7351bed400769e7",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/devices.rs": "3e584ccc91b9623a854d7c332b043909f3577aa8",
+    "crates/pfarm/src/identity.rs": "9e3c33818705e6d6ebde91988ffee0263652727f",
+    "crates/pfarm/src/inventory.rs": "aecf60db0c4297567c55e9902fb340f96b6e89a3",
+    "crates/pfarm/src/main.rs": "91b9245c6ca97258e55db86456bf627ddbc5834a",
+    "crates/pfarm/src/server.rs": "ab21642e9ebb0204d9b6f241c5aac3bb3a36412b",
+    "crates/pfarm/src/traffic.rs": "91f13244ac24d8a1329fbe9664bd3985c13b135d",
+    "crates/pfarm/src/trends.rs": "5f97894766a298afa9f1763fdfa7c5def1f4b2f4",
+    "crates/pfarm/src/web.rs": "008b8dc799a8ad9e7a530b9e71bc16480dc79215",
+    "crates/pfarm/templates/devices.html": "d492a26aff91c7bdde15bd7825ab908415266cdb"
+  },
+  "head": "bdebf4f7c006eb433b47eeb9a2b45b60495f363b",
+  "checked": [
+    {
+      "bar": "GET /devices shows the inventory of design R080-1 section 3: summary line, columns, 50 rows a page. Filters conn, mac, approval, archived, q (cut to 64 chars) and page; unknown filter values are ignored (tests).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/inventory.rs: PAGE_SIZE=50, MAX_Q_CHARS=64, MAX_QUERY_BYTES=1024; tests query_defaults_and_the_documented_values, query_ignores_unknown_keys_and_falls_back_on_bad_values, query_q_is_decoded_cut_to_64_chars_and_cleaned, query_page_zero_is_one_and_a_page_past_the_end_shows_the_last, filters_conn_mac_approval_archived, rows_show_the_columns_and_the_current_ip_of_the_newest_interface, summary_counts_and_the_possible_match_badge; web.rs the_inventory_lists_the_registry_with_lease_names_and_filters"
+    },
+    {
+      "bar": "Auto links into reviewed devices are flagged 'joined automatically' on their row and counted in the summary line (U77, test).",
+      "result": "met",
+      "evidence": "inventory.rs tests auto_links_into_reviewed_devices_are_flagged_and_counted and two_flagged_interfaces_of_one_device_count_the_device_once; flag uses identity/correlate.rs:788-796 joined_automatically (Auto link, decision != 0, device Approved or Verified)"
+    },
+    {
+      "bar": "Device labels appear on Traffic and Trends where a device has one, escaped by Askama (test with a label holding markup).",
+      "result": "met",
+      "evidence": "web.rs test traffic_and_trends_show_the_label_of_a_labelled_device_escaped (label <b>x</b> on /traffic, /traffic?device=192.0.2.10, /trends, /trends?device=192.0.2.10); TrafficPage::apply_labels and trends.rs:118-154 apply_labels; identity.rs test ip_labels_map_the_newest_address_of_each_interface_of_labelled_devices_only"
+    },
+    {
+      "bar": "The page is behind the session; without one it redirects to the login (test).",
+      "result": "met",
+      "evidence": "web.rs devices handler checks has_session, redirects to /login; test the_inventory_redirects_to_the_login_without_a_session"
+    },
+    {
+      "bar": "A render test builds a page of 50 rows within 20 ms at 60 and at 256 devices.",
+      "result": "met",
+      "evidence": "inventory.rs tests a_page_of_50_builds_and_renders_within_20_ms_at_60_devices and ..._at_256_devices (best of 5; 20 ms in release, 10x allowed in debug, documented in the test)"
+    },
+    {
+      "bar": "python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "Proof results: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0; linux_proof exit 0, 500 passed, 0 failed"
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "The 20 ms render limit is enforced only in release builds; debug test runs (what dev.py check runs) allow 200 ms. The brief permits this and the test documents it, but the Bar figure is not checked by CI in debug.",
+      "file": "crates/pfarm/src/inventory.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The one-device heat heading is rewritten with h.heading.replace(&old, &new), where old is the chart heading that was replaced. This is brittle: if the chart heading were empty or appeared elsewhere in the heat heading, the label would be inserted in the wrong places. Askama still escapes the output, so this is not a security issue. Setting the heat heading directly would be safer.",
+      "file": "crates/pfarm/src/trends.rs"
+    },
+    {
+      "severity": "note",
+      "text": "docs/design/R080-1.md:48-49 says labels reach Traffic and Trends 'through identity::snapshot', but the code uses a separate IdentityState::ip_labels() accessor and keeps the snapshot free of names and IPs. The design text should be updated to match."
+    },
+    {
+      "severity": "note",
+      "text": "The summary's open-suggestions count uses suggestions.len(). That is correct only because resolved suggestions are removed from the registry (registry.rs:769, 793). If that removal ever changes, the count will be wrong.",
+      "file": "crates/pfarm/src/inventory.rs"
+    },
+    {
+      "severity": "note",
+      "text": "The test fixtures use synthetic private MACs 02:00:00:..., which fall outside the documented placeholder range 00:00:5e:00:53:00/24. They are not home-network values, but the guard's placeholder convention prefers the documented range.",
+      "file": "crates/pfarm/src/inventory.rs"
+    },
+    {
+      "severity": "note",
+      "text": "After the old devices page was removed, DEFAULT_QUERY_LOG and config.query_log are used only by Traffic. A later cleanup could move them there.",
+      "file": "crates/pfarm/src/devices.rs"
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R3-3",
+  "time": "2026-12-14T14:35:13-08:00"
+}

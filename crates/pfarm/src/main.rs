@@ -13,6 +13,7 @@ mod health;
 mod helper_client;
 mod history;
 mod identity;
+mod inventory;
 mod netdev;
 mod rdns;
 mod rules;

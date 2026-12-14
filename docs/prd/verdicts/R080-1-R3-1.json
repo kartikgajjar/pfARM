@@ -1,0 +1,88 @@
+{
+  "item": "R080-1",
+  "row": "R3",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "1236af971026f8426585d6898ec91b2141e84e1f8642755ed59d11dcda15878a",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/devices.rs": "3e584ccc91b9623a854d7c332b043909f3577aa8",
+    "crates/pfarm/src/identity.rs": "d5242ebcf95012e7cc0fdf8762104267bc75259f",
+    "crates/pfarm/src/inventory.rs": "aecf60db0c4297567c55e9902fb340f96b6e89a3",
+    "crates/pfarm/src/main.rs": "91b9245c6ca97258e55db86456bf627ddbc5834a",
+    "crates/pfarm/src/server.rs": "1d19c78149185b9614c2770b589d555f1d314992",
+    "crates/pfarm/src/traffic.rs": "91f13244ac24d8a1329fbe9664bd3985c13b135d",
+    "crates/pfarm/src/trends.rs": "5f97894766a298afa9f1763fdfa7c5def1f4b2f4",
+    "crates/pfarm/src/web.rs": "008b8dc799a8ad9e7a530b9e71bc16480dc79215",
+    "crates/pfarm/templates/devices.html": "d492a26aff91c7bdde15bd7825ab908415266cdb"
+  },
+  "head": "7ad925e8915be95d45fd92b7a81164d990bfe527",
+  "checked": [
+    {
+      "bar": "GET /devices shows the section 3 inventory: summary line, columns, 50 rows a page, and filters conn, mac, approval, archived, q (cut to 64 chars) and page; unknown values are ignored (tests)",
+      "result": "met",
+      "evidence": "crates/pfarm/src/inventory.rs: PAGE_SIZE=50, MAX_Q_CHARS=64. InventoryQuery::parse ignores unknown keys, falls back to the default on a bad value, and sets page<1 to 1. Tests for query parsing (unknown key, bad value, a 100-char q cut to 64, page 0, page past the end), order and filters, archived rows, search, columns, summary and the possible-match badge. web.rs test the_inventory_lists_the_registry_with_lease_names_and_filters. The order (online, then last seen, then id), the columns and the words match docs/design/R080-1.md:40-47."
+    },
+    {
+      "bar": "Auto links into reviewed devices are flagged \"joined automatically\" on their row and counted in the summary line (U77, test)",
+      "result": "met",
+      "evidence": "inventory.rs uses correlate::joined_automatically (crates/pfarm/src/identity/correlate.rs:788-796): an Auto link with decision!=0 into a device that is Approved or Verified. inventory.rs tests the flag and the summary count, and that confirming via an Admin link clears it. The badge is in templates/devices.html."
+    },
+    {
+      "bar": "Device labels appear on Traffic and Trends, escaped by Askama (test with a label holding markup)",
+      "result": "met",
+      "evidence": "web.rs test traffic_and_trends_show_the_label_of_a_labelled_device_escaped puts a `<b>x</b>` label on /traffic, /traffic?device=, /trends and /trends?device= and checks the escaped form. The labels come from apply_labels in traffic.rs and trends.rs, fed by IdentityState::ip_labels() in identity.rs (read-only, with a test). inventory.rs also tests escaping of `<script>`."
+    },
+    {
+      "bar": "The page is behind the session; without one it redirects to the login (test)",
+      "result": "met",
+      "evidence": "web.rs devices handler checks has_session and redirects to /login. Test the_inventory_redirects_to_the_login_without_a_session."
+    },
+    {
+      "bar": "A render test builds a page of 50 rows within 20 ms at 60 and at 256 devices",
+      "result": "met",
+      "evidence": "inventory.rs render-time test at 60 and at MAX_DEVICES (256) devices: best of 5 runs, limit 20 ms in a release build. A debug build allows 10x (200 ms), documented in the test."
+    },
+    {
+      "bar": "`python tools/dev.py check` passes",
+      "result": "met",
+      "evidence": "Proof in the brief, which is the same set dev.py check runs: cargo fmt --check exit 0, clippy -D warnings exit 0, cargo test --all exit 0, linux_proof exit 0 with 468 passed and 0 failed."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/inventory.rs",
+      "text": "The 20 ms limit is enforced only in a release build. A debug run accepts up to 200 ms (10x, documented in the test), so cargo test in debug proves the budget only loosely."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/inventory.rs",
+      "text": "The summary counts suggestions as reg.suggestions.len(); design section 3 says \"open suggestions\". This is only correct if resolved suggestions are removed from the registry. Check that in R4, when the admin actions arrive."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "Design section 3 (docs/design/R080-1.md:48-49) says the labels are read through identity::snapshot. The packet adds a separate read-only IdentityState::ip_labels() so that snapshot stays free of addresses and names. It adds no new state, which fits the intent, but the design text should be brought in line."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The trends heat heading gets its label by string replace, not a template field. Askama still escapes the output (tested), but a template field would be less brittle."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/devices.rs",
+      "text": "The IP-keyed list and the DNS query-log counting are removed, as U76 decided (docs/design/R080-1.md:133-134). The lease, ARP and DNS-count columns are due back on the detail page in a later row. config.query_log and DEFAULT_QUERY_LOG are no longer used by /devices, so check them when that row lands."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R3-1",
+  "time": "2026-12-14T14:18:38-08:00"
+}
