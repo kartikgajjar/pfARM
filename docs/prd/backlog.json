@@ -1342,7 +1342,8 @@
             "The Trends page takes its hourly data from the snapshot instead of Cache::get on the request path; the summary, chart and device section give the same output as before on the same data (test).",
             "A compile-time worst-case snapshot size under 1 MiB with a test; the rebuild is one pass over at most MAX_CACHED_HOURS hours; no new collection, no new file, no version change; python tools/dev.py check passes."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R060-2-R1.md"
         },
         {
           "id": "R2",
