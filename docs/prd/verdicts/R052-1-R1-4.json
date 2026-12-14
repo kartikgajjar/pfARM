@@ -1,0 +1,106 @@
+{
+  "item": "R052-1",
+  "row": "R1",
+  "run": "4",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "9a6cf03ac8ff1db809bbf6d13e31b5ad0c2345c9e8a8ea9a48e04aebc7069949",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "7af312b02077f6cabf630f5535ff5bbed2d36d5a",
+    "Cargo.toml": "9a5e38c6148dd020c345828a186f6805445fdd1f",
+    "crates/pfarm/src/daily.rs": "0f89f80cbc70d9ed9972da7ff489ff183a0c3f22",
+    "crates/pfarm/src/traffic.rs": "f835e3609dc5159bde4f39d4ffd8c82cdbf0f8bc",
+    "crates/pfarm/src/trends.rs": "9e0fca3cdac3215ef4d16ebe58cfb0474408bf3b",
+    "crates/pfarm/static/style.css": "d16b25679feffdad7191eb2f8d694a8b11e509b2",
+    "crates/pfarm/templates/trends.html": "b6b940420d462f885510a737fefe9e8c5f322c62"
+  },
+  "head": "8d20497c51b5e254bcab0132663f506c559fbc42",
+  "checked": [
+    {
+      "bar": "Legend in every chart (24-hour and 30-day, overview and ?device=) names Download and Upload as SVG <text> next to a style sample: solid and dashed line, or left bar and right bar. The <title> stays.",
+      "result": "met",
+      "evidence": "trends.html chart macro: <line class=\"key-down\"> + <text class=\"key\">Download</text>, <line class=\"key-up\"> (dashed: style.css 'line.key-up ... stroke-dasharray: 6 4') + Upload. days macro: rect.key-down + 'Download, left bar', rect.key-up + 'Upload, right bar'. <title> is kept in both. Tests every_24_hour_chart_has_a_legend_and_axis_labels and every_30_day_chart_has_a_legend_and_axis_labels loop over None and Some(192.0.2.10) and call assert_labels on every svg."
+    },
+    {
+      "bar": "Vertical axis labels (0 and the top value with its unit) and horizontal labels (first, middle and last time or date) as <text> in viewBox margins, so no label covers data",
+      "result": "met",
+      "evidence": "trends.rs: LEFT=112, TOP=72, BOTTOM=34, RIGHT=10. The plot is shifted in points() and day_chart(). yl labels at x=LEFT-8, end-anchored. Caption '<max> per 10 minutes' / 'per day' at y=56, above the plot. Five x labels at y=TOP+HEIGHT+26; xl-first and xl-last are anchored start and end. Tests: labels_sit_in_the_margins_and_small_ones_are_readable (y placement) and every_x_label_lies_inside_the_viewbox_at_both_sizes (x extent at 14 and 20 units). assert_labels requires at least 3 xl labels and the unit text."
+    },
+    {
+      "bar": "Small chart labels sized in viewBox units, at least 11 px at 30rem, with the arithmetic shown",
+      "result": "met",
+      "evidence": "SMALL_LABEL=20, with the comment 480/842 -> 11.4 px. Const assert SMALL_LABEL*SMALL_MAX_PX/VIEW_W >= 11.0. style.css 'svg.chart.small text { font-size: 20px; }' has a comment, and the test checks that line via include_str!. Legend text: 'svg.chart.small text.key { font-size: 22px; }' (specificity 0,3,2 beats 'svg.chart text.key' 0,2,2), which is 12.5 px."
+    },
+    {
+      "bar": "The 'Solid line... Scale...' and 'Left bar... Scale...' sentences are gone; the totals and peak (busiest day) line stays",
+      "result": "met",
+      "evidence": "Both <p class=\"note\"> legend lines are removed from trends.html, and the scale field is removed. Tests assert !contains 'Solid line', 'Dashed line', 'Scale:' and 'Left bar of each day', and still assert 'Peak 10-minute bucket', '24-hour total:', '30-day total:' and 'Busiest day:'."
+    },
+    {
+      "bar": "A top 3 under each chart with amounts, ordered by total with a fixed tie-break, for the four kinds",
+      "result": "met",
+      "evidence": "ranked_devices sorts by total desc, then IP; WAN entries are linked via link(ip). website_top uses domain_totals, made pub(crate) rather than duplicated. 30-day WAN uses month's sorted totals and links to /trends?device=. busiest_days sorts by total desc, earlier day on a tie. Tests: the_24_hour_wan_top_3_lists_the_three_busiest_devices, the_24_hour_device_top_3_lists_the_three_busiest_websites (overview and one-device view), the_30_day_wan_top_3_lists_devices_and_the_other_line, the_30_day_device_top_3_lists_the_busiest_days_with_ties_by_date."
+    },
+    {
+      "bar": "'other' never takes a place; one line when it would rank in the top 3; no padding; with none it says there is no traffic yet",
+      "result": "met",
+      "evidence": "device_top takes entries from real devices only: the None key is split off in ranked_devices, and Day.other is kept apart from Day.devices in daily.rs add_line. The other line appears when fewer than 3 devices have a total >= other. Tests: other_never_takes_a_place_but_gets_a_line_when_it_would_rank (both cases), fewer_than_three_entries_are_not_padded_and_none_says_so, a_30_day_top_3_without_devices_says_there_is_no_traffic_yet, only_other_traffic_still_says_there_is_no_traffic_yet."
+    },
+    {
+      "bar": "Computed on request from data already held: no new timer, file I/O, store, crate or JS; assert_plain_svg_page passes",
+      "result": "met",
+      "evidence": "The code reads only stats.devices.totals, domain_totals and the already-read Daily days. Day.other is filled during the existing parse. Cargo.lock changes only the three workspace versions. The template adds no style=, script or href inside an <svg>; the top-list links are outside the svg. The new tests call assert_plain_svg_page on 24-hour and 30-day pages in both views and on the escaped-name page."
+    },
+    {
+      "bar": "Tests cover legend and axis labels per chart kind, the four top 3 lists, fewer and none, the other line, and an escaped < > name",
+      "result": "met",
+      "evidence": "The tests named above, plus a_device_name_with_markup_is_escaped_in_a_top_3_entry (&#60;i&#62;a&#60;/i&#62;... and !contains('<i>'))."
+    },
+    {
+      "bar": "Version 0.6.0 in Cargo.toml; Cargo.lock 0.6.0 for the three workspace crates only; diff limited to crates/, Cargo.toml and Cargo.lock",
+      "result": "met",
+      "evidence": "Cargo.toml [workspace.package] version = \"0.6.0\". Cargo.lock changes only pfarm, pfarm-classify and pfarm-helper. All other product files are under crates/pfarm. docs/prd/verdicts/R052-1-R1-{1,2,3}.json are verdict records written by the launcher, not author changes."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, cargo test --all)",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof.py exit 0 (242 passed, 4 Linux test binaries, 0 failed)."
+    },
+    {
+      "bar": "U55: five light grid lines (0, 1/4, 1/2, 3/4, full) behind the data, labelled at the left margin with the unit on the caption; legend set apart (framed box or own row, larger text, samples of at least 24 units) with no overlap; small labels still at least 11 px; a test checks the grid lines and labels on each chart kind",
+      "result": "met",
+      "evidence": "grid() returns 5 Grid entries at TOP+HEIGHT-HEIGHT*k/4, labelled '0' and bytes(max*k/4). The template draws line.grid before the axis and the data. style.css 'line.grid { stroke: #e5e7eb; stroke-width: 0.75; }' is paler and thinner than the data (2). The legend is rect.keybox at y 4..36, its own row above the caption (baseline 56) and the plot (from 72). KEY_SAMPLE=30, and the template rect width is 30. Key text is 16/22 against axis text 14/20. Test every_chart_has_five_grid_lines_with_labels checks 5 grid lines, 5 yl labels, grid before data, and the ordered labels on the 24-hour and 30-day WAN charts. Test the_legend_is_a_box_that_fits_and_a_large_value_cannot_meet_it checks sample length, text spacing and the box bounds. How it reads at a glance is still for the user's look."
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The grid and label checks are mostly done on the overview pages; the ?device= one-device views use the same macros and frame(), so they are covered by construction, not by their own grid test."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "Vertical spacing between the caption (baseline 56, 20 units on small charts) and the top grid label (centred at y 72, about 62..82) is about 2-6 units. They do not overlap at the estimated sizes, but they sit close: check this during the look."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The y labels are end-anchored at x=104. At 20 units, a value of 9 or more characters (e.g. '1000.0 kB' is impossible, but '18446.7 PB' is possible) would run past x=0. Realistic values such as '999.9 GB' fit."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/trends.html",
+      "text": "The width of the 30-day legend sample rect (30) and its height (14) are literals in the template, while the line samples use KEY_SAMPLE from frame(). They are consistent today, but a change to KEY_SAMPLE would not reach the bar samples."
+    }
+  ],
+  "evidence": ".factory/evidence/R052-1-R1-4",
+  "time": "2026-12-13T16:36:32-08:00"
+}
