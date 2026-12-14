@@ -519,8 +519,18 @@ pub struct Traffic(Arc<Inner>);
 /// The sampler's side of the history snapshot.
 #[derive(Default)]
 struct HistoryState {
-    /// The epoch hour of the last update (tried, whether it worked or not).
+    /// The epoch hour of the last update that worked (the start load, a rebuild, a reset).
     last_hour: Option<u64>,
+    /// The last update failed: the next one reads the files again, so the hour it missed
+    /// comes back from its file without a restart.
+    stale: bool,
+}
+
+/// A clock step: the hour went back, or forward by more than a day (a board without a clock
+/// battery that booted at a wrong time and was then set by NTP). The cache was kept for the
+/// other time, so the files are read again.
+fn clock_stepped(last: Option<u64>, hour: u64) -> bool {
+    last.is_some_and(|last| hour < last || hour > last.saturating_add(DAY / HOUR))
 }
 
 /// A test stands in for the build: it may block (to show a request meanwhile) or fail.
@@ -607,23 +617,26 @@ impl Traffic {
         snapshot::build(daily, now, self.0.cfg.display_utc_offset)
     }
 
-    /// The start: reads the history files once and publishes the first snapshot (blocking; the
-    /// sampler's first run). The caller holds `history`.
+    /// Reads the history files and publishes a snapshot of them (blocking; the sampler's task):
+    /// at the first run, after a clock step and after a failed update. The caller holds
+    /// `history`.
     fn load_history(&self, state: &mut HistoryState, now: u64) {
         self.0.reads.fetch_add(1, Ordering::Relaxed);
         let daily = crate::daily::read(&self.0.cfg.history_dir, now);
         state.last_hour = Some(now / HOUR);
+        state.stale = false;
         let s = self.build(daily, now);
         self.publish(s);
     }
 
-    /// After a sample, with the core unlocked (blocking; the sampler's task): at the first run
-    /// reads the files (`load_history`); after that, when a line was written (`line`, by a
-    /// sample with `resets` resets) or the hour changed, appends the line to a copy of the
-    /// cache, drops what has left the window, builds one snapshot and swaps it in. A request
-    /// meanwhile gets the previous one; on a failure the previous one stays and the error is
-    /// shown as a history note until an update works. A line written before a reset that ran
-    /// in between is not taken (its file is gone).
+    /// After a sample, with the core unlocked (blocking; the sampler's task): at the first run,
+    /// after a clock step (`clock_stepped`) and after a failed update, reads the files
+    /// (`load_history`); otherwise, when a line was written (`line`, by a sample with `resets`
+    /// resets) or the hour changed, appends the line to a copy of the cache, drops what has
+    /// left the window, builds one snapshot and swaps it in. A request meanwhile gets the
+    /// previous one; on a failure the previous one stays, the error is shown as a history note,
+    /// and the next sample reads the files again. A line written before a reset that ran in
+    /// between is not taken (its file is gone).
     fn update_history(&self, now: u64, line: Option<String>, resets: u64) {
         let mut state = self
             .0
@@ -631,15 +644,16 @@ impl Traffic {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let current = self.snapshot();
-        if !current.loaded {
+        let hour = now / HOUR;
+        if !current.loaded || state.stale || clock_stepped(state.last_hour, hour) {
+            drop(current);
             self.load_history(&mut state, now);
+            self.set_cache_error(None);
             return;
         }
-        let hour = now / HOUR;
         if line.is_none() && state.last_hour == Some(hour) {
             return;
         }
-        state.last_hour = Some(hour);
         let line = line.filter(|_| self.core().resets == resets);
         let mut daily = current.daily.clone();
         drop(current);
@@ -651,10 +665,19 @@ impl Traffic {
             Ok(()) => {
                 let s = self.build(daily, now);
                 self.publish(s);
+                state.last_hour = Some(hour);
                 None
             }
-            Err(e) => Some(format!("the Trends history was not updated ({e})")),
+            Err(e) => {
+                state.stale = true;
+                Some(format!("the Trends history was not updated ({e})"))
+            }
         };
+        self.set_cache_error(error);
+    }
+
+    /// Records the outcome of a snapshot update in the status (a history note while it fails).
+    fn set_cache_error(&self, error: Option<String>) {
         let mut core = self.core();
         let st = &mut core.status;
         if error.is_some() || st.history_error == st.cache_error {
@@ -792,7 +815,11 @@ impl Traffic {
     /// empties the counting state (`Core::reset`) and publishes an empty, loaded snapshot (the
     /// files are gone, so there is nothing to read again).
     pub fn reset(&self) -> history::Deleted {
-        let now = now_secs();
+        self.reset_at(now_secs())
+    }
+
+    /// `reset` at a given time.
+    fn reset_at(&self, now: u64) -> history::Deleted {
         let mut state = self
             .0
             .history
@@ -802,6 +829,7 @@ impl Traffic {
         let deleted = history::delete_day_files(&self.0.cfg.history_dir);
         core.reset();
         state.last_hour = Some(now / HOUR);
+        state.stale = false;
         let s = self.build(Daily::empty(now), now);
         self.publish(s);
         deleted
@@ -2007,9 +2035,14 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
 
     /// Writes yesterday's history file (two hours) under the fixture's history directory.
     fn yesterday_file(t: &Traffic) {
+        day_file(t, 1);
+    }
+
+    /// The same two hours in the file of the day `back` days before T0.
+    fn day_file(t: &Traffic, back: u64) {
         let dir = &t.0.cfg.history_dir;
         std::fs::create_dir_all(dir).unwrap();
-        let day = history::date_of(T0 - DAY);
+        let day = history::date_of(T0 - back * DAY);
         let text: String = [(5, 7_000_000u64), (6, 900)]
             .iter()
             .map(|(h, b)| {
@@ -2092,14 +2125,18 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         assert_eq!(t.builds(), 1);
         let e = error(t).unwrap();
         assert!(e.contains("test failure"), "{e}");
-        // The next minute's sample keeps the note (the hour's file was written fine).
-        t.sample_empty_at(T0 + HOUR + 120);
-        assert_eq!(error(t), Some(e.clone()));
         let html = t
-            .page_with(T0 + HOUR + 130, Instant::now(), None, None)
+            .page_with(T0 + HOUR + 70, Instant::now(), None, None)
             .render()
             .unwrap();
         assert!(html.contains("test failure"), "{html}");
+        // The next sample reads the files again: the hour the failed update missed is back
+        // from its file, without a restart, and the note is gone.
+        t.sample_empty_at(T0 + HOUR + 120);
+        assert_eq!((t.daily_reads(), t.builds()), (2, 2));
+        assert_eq!(error(t), None);
+        let first = t.snapshot();
+        assert_eq!(first.daily.hours.last().unwrap().hour, T0 / HOUR);
         // Blocked: a request while the build waits gets the previous snapshot at once.
         let (started_tx, started) = std::sync::mpsc::channel::<()>();
         let (go, go_rx) = std::sync::mpsc::channel::<()>();
@@ -2116,14 +2153,14 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         started.recv().unwrap();
         let during = t.trends_at(T0 + 2 * HOUR + 61, None);
         assert!(Arc::ptr_eq(&first, &t.snapshot()));
-        assert_eq!(t.builds(), 1);
+        assert_eq!(t.builds(), 2);
         assert!(during.notes.iter().all(|n| !n.starts_with("Reading")));
         go.send(()).unwrap();
         sampler.join().unwrap();
         // Done: the new snapshot has the hour written now; the note is gone.
         let snap = t.snapshot();
         assert!(!Arc::ptr_eq(&first, &snap));
-        assert_eq!(t.builds(), 2);
+        assert_eq!((t.daily_reads(), t.builds()), (2, 3));
         assert_eq!(snap.daily.hours.last().unwrap().hour, T0 / HOUR + 1);
         assert_eq!(error(t), None);
     }
@@ -2171,7 +2208,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         yesterday_file(t);
         t.load_history_now(T0 + 120);
         let resets = t.with_core(|c| c.resets);
-        t.reset();
+        t.reset_at(T0 + 130);
         let snap = t.snapshot();
         assert!(snap.loaded && snap.daily.hours.is_empty());
         let line = "{\"hour\":\"2026-12-11T09:00Z\",\"wan\":{\"in\":1,\"out\":1},\"devices\":[]}";
@@ -2181,6 +2218,111 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
         t.update_history(T0 + 2 * HOUR, Some(line.to_string()), resets + 1);
         assert_eq!(t.snapshot().daily.hours.len(), 1);
         assert_eq!(t.daily_reads(), 1);
+    }
+
+    /// A Traffic with no samples yet (the board just started).
+    fn fresh(dir: &tempfile::TempDir) -> Traffic {
+        Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            query_log: dir.path().join("pihole.log"),
+            helper_socket: dir.path().join("none.sock"),
+            history_dir: dir.path().join("history"),
+            ..TrafficConfig::default()
+        })
+    }
+
+    /// A board without a clock battery starts in 1970, then NTP sets the clock: the history of
+    /// the last 30 days appears at the next sample, without a restart, read once.
+    #[test]
+    fn a_clock_set_after_start_reads_the_history_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = fresh(&dir);
+        yesterday_file(&t);
+        day_file(&t, 20);
+        t.sample_empty_at(1_000);
+        let early = t.snapshot();
+        assert!(early.loaded && early.daily.hours.is_empty());
+        assert_eq!(t.daily_reads(), 1);
+        // Later the same 1970 hour: nothing read.
+        t.sample_empty_at(1_060);
+        assert_eq!(t.daily_reads(), 1);
+        // NTP: the clock jumps to the real time.
+        t.sample_empty_at(T0 + 60);
+        assert_eq!(t.daily_reads(), 2);
+        let snap = t.snapshot();
+        // The four hours of the two files (and the hour the sample just wrote).
+        let old = snap.daily.hours.iter().filter(|h| h.hour < T0 / DAY * 24);
+        assert_eq!(old.count(), 4);
+        assert_eq!(
+            snap.daily.hours.first().unwrap().hour,
+            (T0 - 20 * DAY) / DAY * 24 + 5
+        );
+        assert_eq!(snap.today, (T0 / DAY) as i64);
+        // One read per step: the next samples append as usual.
+        t.sample_empty_at(T0 + 120);
+        t.sample_empty_at(T0 + HOUR + 60);
+        assert_eq!(t.daily_reads(), 2);
+        // A wait of up to a day is no step; past a day is.
+        assert!(!clock_stepped(Some(10), 10 + 24));
+        assert!(clock_stepped(Some(10), 10 + 25));
+        assert!(clock_stepped(Some(10), 9));
+        assert!(!clock_stepped(None, 0));
+    }
+
+    /// The clock steps back a day: the files are read again for the earlier time; nothing
+    /// panics, and the page renders.
+    #[test]
+    fn a_clock_stepped_back_reads_the_history_again() {
+        let f = fixture();
+        let t = &f.traffic;
+        yesterday_file(t);
+        day_file(t, 2);
+        t.sample_empty_at(T0 + 120);
+        t.sample_empty_at(T0 + HOUR + 60);
+        assert_eq!((t.daily_reads(), t.snapshot().daily.hours.len()), (1, 5));
+        let back = T0 - DAY + 60;
+        t.sample_empty_at(back);
+        assert_eq!(t.daily_reads(), 2);
+        let snap = t.snapshot();
+        assert_eq!(snap.today, (T0 / DAY) as i64 - 1);
+        let fresh = crate::daily::read(&t.0.cfg.history_dir, back);
+        assert_eq!(snap.daily.hours, fresh.hours);
+        assert!(snap.daily.hours.iter().all(|h| h.hour <= back / HOUR));
+        t.trends_at(back + 10, None).render().unwrap();
+        // The same hour again: no further read.
+        t.sample_empty_at(back + 60);
+        assert_eq!(t.daily_reads(), 2);
+    }
+
+    /// A line that cannot be appended: the previous snapshot stays with the note, and the
+    /// next sample reads the files again, so the hour shows from its file.
+    #[test]
+    fn a_failed_append_brings_the_hour_back_from_its_file() {
+        let f = fixture();
+        let t = &f.traffic;
+        yesterday_file(t);
+        t.load_history_now(T0 + 120);
+        let first = t.snapshot();
+        // Hour 9 of today is in its file.
+        let dir = &t.0.cfg.history_dir;
+        let today = history::date_of(T0);
+        std::fs::write(
+            dir.join(format!("{today}.jsonl")),
+            format!(
+                "{{\"hour\":\"{today}T09:00Z\",\"wan\":{{\"in\":4,\"out\":4}},\"devices\":[]}}\n"
+            ),
+        )
+        .unwrap();
+        let resets = t.with_core(|c| c.resets);
+        t.update_history(T0 + HOUR + 60, Some("not json".to_string()), resets);
+        assert!(Arc::ptr_eq(&first, &t.snapshot()));
+        assert!(error(t).unwrap().contains("not updated"));
+        t.update_history(T0 + HOUR + 120, None, resets);
+        assert_eq!(t.daily_reads(), 2);
+        assert_eq!(error(t), None);
+        let snap = t.snapshot();
+        assert_eq!(snap.daily.hours.last().unwrap().hour, T0 / HOUR - 1);
+        assert_eq!(snap.daily.hours.last().unwrap().wan, [4, 4]);
     }
 
     #[test]
