@@ -1,0 +1,79 @@
+{
+  "item": "R080-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "c5bb7285a2a50d1376f0661abef9109bc7d3c91a741140b3b2666c5df2b690e1",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/identity.rs": "eff21d43921089772134af432fcb14beaeb2537c",
+    "crates/pfarm/src/identity/actions.rs": "9a67af53d85a612b8ba03b758bbb73eef25bd680",
+    "crates/pfarm/src/identity/correlate.rs": "6ebb7665dc0f97dfa894eea6d0e3d98369af2f5f",
+    "crates/pfarm/src/identity/registry.rs": "403ef11cc8e6c392e7588db1f3630aa944346225",
+    "crates/pfarm/src/identity/store.rs": "b1b2d9bcf238a8d5077a52c66a2cebe5af86e0fa"
+  },
+  "head": "32c62ca48e3f0c4538a38181a41ed609582d95ad",
+  "checked": [
+    {
+      "bar": "Each admin action (rename, approve, ignore, confirm, reject, merge, split, archive, unarchive) has an apply and a revert; a test per action shows apply then revert leaves the registry equal to before (serialised comparison).",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity/actions.rs tests rename_approve_ignore_archive_unarchive_round_trip, confirm_a_suggestion_round_trips_and_clears_what_was_open, confirm_an_interface_already_on_the_device_makes_the_link_admin, reject_round_trips_and_keeps_the_interface_where_it_is, reject_at_the_cap_gives_the_evicted_pair_back, merge_round_trips, split_round_trips_and_marks_the_interface. The round_trip helper compares the serialised registry, with next_decision_id zeroed."
+    },
+    {
+      "bar": "Each action appends one Decision with actor Admin to decisions.jsonl before the registry save; a test with a failing save shows no half-applied registry and the decision marked failed.",
+      "result": "met",
+      "evidence": "identity.rs act()/commit(): works on a clone, appends the decision, saves, then swaps in; on a failed save it calls store::mark_failed. Test identity.rs a_failing_save_leaves_the_registry_and_marks_the_decision_failed blocks the save with a TMP directory."
+    },
+    {
+      "bar": "F11 (U77): an Auto link into an Approved or Verified device is reported as joined automatically; a test with a spoofed client-id and host name shows the flag, and the link can be confirmed (becomes Admin) and reverted.",
+      "result": "met",
+      "evidence": "correlate.rs joined_automatically / joined_automatically_count; test correlate.rs f11_a_spoofed_client_id_and_name_joins_an_approved_device_and_is_flagged (flag set, confirm makes the link Admin, revert restores it); the snapshot carries joined_automatically."
+    },
+    {
+      "bar": "F19: a merge Decision stores the exact moved keys within the caps; revert moves exactly those; a test with evidence interleaved after the merge passes; an old merge decision without keys still reverts and is marked approximate.",
+      "result": "not met",
+      "evidence": "The exact keys and interleaving are met: actions.rs merge_stores_the_exact_keys_and_a_revert_moves_exactly_those and merge_leaves_what_does_not_fit_on_the_source. The last clause is not met. actions::revert returns Err(\"that decision cannot be reverted here\") for an Admin decision with undo None, and the test a_revert_that_no_longer_fits_is_an_error_and_changes_nothing asserts that a keyless admin merge decision reverts with an error. Only auto_link gets the \"approximate revert\" text (correlate.rs). The brief asked for the last_seen >= at fallback, marked approximate, for old merge decisions too."
+    },
+    {
+      "bar": "Link kind AdminSplit exists; correlate never re-links an AdminSplit or Admin interface (test); registry and decision files written by v0.8.0 still load (test).",
+      "result": "met",
+      "evidence": "registry.rs Link::AdminSplit; correlate skips Admin and AdminSplit links; tests correlate.rs correlate_never_relinks_an_admin_or_admin_split_interface and files_written_by_v0_8_0_still_load, plus actions.rs decisions_without_the_new_fields_still_parse (serde-default failed/undo)."
+    },
+    {
+      "bar": "rename takes 1 to 48 printable characters, trimmed, empty clears; no label text reaches a log line (test).",
+      "result": "met",
+      "evidence": "actions.rs valid_label (trim; rejects control and bidi characters; at most 48 chars and at most 64 bytes; empty clears); tests rename_takes_one_to_48_printable_characters and no_label_reaches_a_log_line_or_a_decision_text; log_line prints the action and the decision id only; the identity.rs eprintln logs the id only."
+    },
+    {
+      "bar": "python tools/dev.py check passes.",
+      "result": "met",
+      "evidence": "Proof results: fmt exit 0, clippy -D warnings exit 0, cargo test --all exit 0; linux_proof 449 passed, 0 failed, 4 binaries."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "Bar 4, last clause: an old merge decision without keys is refused, not reverted approximately. actions::revert errors when undo is None, and the test a_revert_that_no_longer_fits_is_an_error_and_changes_nothing pins that behaviour. Cause bar-gap: v0.8.0 code on main never writes a merge decision. The only Admin decisions it writes are 'revert' records (correlate.rs:769), so no keyless merge decision can exist in a v0.8.0 file. The lead should either drop that clause from the Bar or have the packet implement the last_seen >= at fallback, marked 'approximate revert', and replace the asserting test."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity.rs",
+      "text": "The engine revert path (with_registry(|reg| correlate::revert(...))) does not apply id_floor. After a failed admin save, an engine revert can reuse the failed decision's id. decisions.jsonl then holds duplicate ids, and lookup by id may return the failed line. Raise the floor on that path as well."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/correlate.rs",
+      "text": "An unrelated doc-comment edit (1536 to 1408 entries) is outside the row's stated changes. It is harmless but out of scope."
+    },
+    {
+      "severity": "note",
+      "text": "Scope, security and privacy checks found no other problems. No web routes, no collect.rs change, no live-router contact. Tests use 00:00:5e:00:53:xx and 192.0.2.x, plus synthetic 02:00:00:00:xx:xx MACs (locally administered, not home values). Label text is stored only in the undo record in decisions.jsonl, never in a log line or the before/after text."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R1-1",
+  "time": "2026-12-14T13:57:40-08:00",
+  "cause": "bar-gap"
+}
