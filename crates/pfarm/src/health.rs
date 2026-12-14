@@ -783,7 +783,7 @@ mod tests {
         for name in ["leases", "arp", "neigh"] {
             assert!(
                 text.contains(&format!(
-                    "<th>Source {name}</th><td>not available (1 failures)</td>"
+                    "<th>Source {name}</th><td>not available (1 failure)</td>"
                 )),
                 "{name}"
             );

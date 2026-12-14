@@ -185,7 +185,7 @@ fn parse(bytes: &[u8]) -> Option<Registry> {
 
 /// Renames the unusable registry.json to registry.json.bad (replacing an older one). When the
 /// rename fails the file stays where it is (it is evidence, never deleted) and the error is
-/// returned;  reports it and goes on with registry.json.prev.
+/// returned, and the caller reports it and goes on with registry.json.prev.
 fn set_aside(dir: &Path) -> Result<(), String> {
     fs::rename(dir.join(REGISTRY), dir.join(BAD))
         .map_err(|e| format!("identity: cannot set {REGISTRY} aside as {BAD}: {e}"))
@@ -345,6 +345,17 @@ pub fn append_decision(dir: &Path, d: &Decision) -> Result<(), String> {
     let mut f = opts
         .open(&path)
         .map_err(|e| format!("identity: cannot open {DECISIONS}: {e}"))?;
+    // F5: a file made earlier with a wider mode is brought to 0600 when it is written.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if f.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o777 != 0o600)
+        {
+            f.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("identity: cannot set mode of {DECISIONS}: {e}"))?;
+        }
+    }
     f.write_all(&data)
         .and_then(|()| f.sync_data())
         .map_err(|e| format!("identity: cannot append to {DECISIONS}: {e}"))
@@ -367,6 +378,46 @@ pub fn load_decisions(dir: &Path) -> Vec<Decision> {
     let extra = all.len().saturating_sub(MAX_DECISIONS);
     all.drain(..extra);
     all
+}
+
+/// Sets `reverted_by` on decision `id` (through a tmp file and a rename, so the file is never
+/// half written). Ok(false) when no line has that id.
+pub fn mark_reverted(dir: &Path, id: u64, by: u64) -> Result<bool, String> {
+    let path = dir.join(DECISIONS);
+    let bytes = match read_limited(&path, MAX_DECISIONS_FILE) {
+        Raw::Data(b) => b,
+        Raw::Missing => return Ok(false),
+        Raw::Bad => return Err(format!("identity: cannot read {DECISIONS}")),
+    };
+    let mut found = false;
+    let mut out = Vec::new();
+    for (line, mut d) in decision_lines(&bytes) {
+        if d.id == id && d.reverted_by.is_none() {
+            d.reverted_by = Some(by);
+            found = true;
+            out.extend_from_slice(
+                &serde_json::to_vec(&d.cleaned())
+                    .map_err(|e| format!("identity: cannot encode: {e}"))?,
+            );
+        } else {
+            out.extend_from_slice(line);
+        }
+        out.push(b'\n');
+    }
+    if !found {
+        return Ok(false);
+    }
+    let tmp = dir.join(DECISIONS_TMP);
+    if let Err(e) = write_new(&tmp, &out) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("identity: cannot write {DECISIONS_TMP}: {e}"));
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("identity: cannot replace {DECISIONS}: {e}")
+    })?;
+    sync_dir(dir);
+    Ok(true)
 }
 
 /// Rewrites decisions.jsonl (through a tmp file and a rename) to its newest 4096 lines when it
@@ -675,6 +726,38 @@ mod tests {
         fs::remove_dir(t.path().join(TMP)).unwrap();
         assert_eq!(th.save_if_due(t.path(), &reg(2), 201), Ok(true));
         assert_eq!(load(t.path()).0.unwrap().devices.len(), 2);
+    }
+
+    #[test]
+    fn mark_reverted_sets_the_field_once_and_keeps_the_other_lines() {
+        let t = dir();
+        let d = t.path();
+        assert_eq!(mark_reverted(d, 1, 9), Ok(false), "no file");
+        append_decision(d, &decision(1)).unwrap();
+        append_decision(d, &decision(2)).unwrap();
+        assert_eq!(mark_reverted(d, 2, 7), Ok(true));
+        assert_eq!(mark_reverted(d, 2, 8), Ok(false), "already marked");
+        assert_eq!(mark_reverted(d, 5, 8), Ok(false), "no such id");
+        let all = load_decisions(d);
+        assert_eq!(all[0].reverted_by, None);
+        assert_eq!(all[1].reverted_by, Some(7));
+        assert!(!d.join(DECISIONS_TMP).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_decisions_file_is_tightened_to_0600_when_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = dir();
+        let d = t.path();
+        append_decision(d, &decision(1)).unwrap();
+        fs::set_permissions(d.join(DECISIONS), fs::Permissions::from_mode(0o644)).unwrap();
+        append_decision(d, &decision(2)).unwrap();
+        let m = fs::metadata(d.join(DECISIONS))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(m & 0o777, 0o600);
     }
 
     #[test]

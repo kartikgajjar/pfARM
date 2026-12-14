@@ -14,9 +14,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::keyed::{Key, ValueKey};
+use super::keyed::{value_key, Key, ValueKey};
 use super::mac::Mac;
-use super::registry::IpSource;
+use super::registry::{clean_text, IpSource, MAX_DISPLAY};
 
 /// Most observations waiting at once; a new MAC beyond this is dropped and counted.
 pub const QUEUE_CAP: usize = 1024;
@@ -34,12 +34,27 @@ const POLL: Duration = Duration::from_millis(20);
 pub const SOURCE_NAMES: [&str; 3] = ["leases", "arp", "neigh"];
 
 /// One fact about one MAC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
     pub mac: Mac,
     pub ip: Option<(IpAddr, IpSource)>,
     pub client_id: Option<ValueKey>,
+    /// The DHCP host name: the key of its lower-case text and the cleaned display text.
+    pub host_name: Option<(ValueKey, String)>,
     pub at: u64,
+}
+
+/// The host name of a lease line as evidence: `*` and an empty name (also after cleaning) mean
+/// none. The key is taken over the lower-case text, so "Host" and "host" are the same value;
+/// the display text keeps its case. None without a key (nothing can be compared then).
+pub fn host_name_of(name: Option<&str>, key: Option<&Key>) -> Option<(ValueKey, String)> {
+    let key = key?;
+    let text = clean_text(name?, MAX_DISPLAY);
+    if text.is_empty() || text == "*" {
+        return None;
+    }
+    let k = value_key(key, b"host-name", text.to_lowercase().as_bytes());
+    Some((k, text))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -66,6 +81,7 @@ impl ObservationQueue {
             *old = Observation {
                 ip: obs.ip.or(old.ip),
                 client_id: obs.client_id.or(old.client_id),
+                host_name: obs.host_name.or_else(|| old.host_name.take()),
                 ..obs
             };
             return;
@@ -226,6 +242,9 @@ pub fn run_bounded(
     let deadline = Instant::now() + timeout;
     // The reader stops one byte past the cap, so a longer output is seen without being kept.
     let (tx, rx) = mpsc::channel();
+    // The reader is never joined: after a timeout kill a grandchild of the program may still hold
+    // the pipe open, and a join would then wait for it. The handle is dropped (the thread is
+    // detached); it ends when the pipe closes or the cap is reached, and its send goes nowhere.
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let r = out
@@ -330,6 +349,7 @@ impl Collector {
                     mac,
                     ip: Some((l.ip, IpSource::Lease)),
                     client_id: l.client_id,
+                    host_name: host_name_of(l.name.as_deref(), key),
                     at: now,
                 });
             }
@@ -356,6 +376,7 @@ impl Collector {
                     mac,
                     ip: Some((a.ip, IpSource::Arp)),
                     client_id: None,
+                    host_name: None,
                     at: now,
                 });
             }
@@ -372,6 +393,7 @@ impl Collector {
                 mac,
                 ip: Some((ip, IpSource::Neighbour)),
                 client_id: None,
+                host_name: None,
                 at: now,
             });
         }
@@ -397,8 +419,39 @@ mod tests {
             mac: m(n),
             ip: Some((ip, IpSource::Lease)),
             client_id: None,
+            host_name: None,
             at,
         }
+    }
+
+    #[test]
+    fn host_name_evidence_ignores_star_empty_and_case_and_needs_a_key() {
+        let k = Key::from_bytes([7; 16]);
+        assert_eq!(host_name_of(Some("*"), Some(&k)), None);
+        assert_eq!(host_name_of(Some(""), Some(&k)), None);
+        assert_eq!(host_name_of(Some("\u{202e}\u{7}"), Some(&k)), None);
+        assert_eq!(host_name_of(None, Some(&k)), None);
+        assert_eq!(host_name_of(Some("host-a"), None), None);
+        let a = host_name_of(Some("Host-A"), Some(&k)).unwrap();
+        let b = host_name_of(Some("host-a"), Some(&k)).unwrap();
+        assert_eq!(a.0, b.0, "keyed over the lower-case text");
+        assert_eq!(a.1, "Host-A", "the display text keeps its case");
+        let long = "x".repeat(200);
+        assert_eq!(
+            host_name_of(Some(&long), Some(&k)).unwrap().1.len(),
+            MAX_DISPLAY
+        );
+    }
+
+    #[test]
+    fn a_newer_fact_without_a_host_name_keeps_the_older_one() {
+        let mut q = ObservationQueue::new();
+        q.push(Observation {
+            host_name: Some((ValueKey(3), "h".to_string())),
+            ..obs(1, v4(10), 100)
+        });
+        q.push(obs(1, v4(10), 200));
+        assert_eq!(q.drain()[0].host_name, Some((ValueKey(3), "h".to_string())));
     }
 
     // -- queue ---------------------------------------------------------------------------------

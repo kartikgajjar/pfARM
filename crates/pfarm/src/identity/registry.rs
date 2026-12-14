@@ -13,6 +13,7 @@ use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
+use super::correlate::EvidenceIndex;
 use super::keyed::ValueKey;
 use super::mac::{classify, is_interface, Mac, MacBits};
 use crate::devices::{ArpEntry, Lease};
@@ -183,7 +184,7 @@ pub enum IpSource {
     Neighbour,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceKind {
     ClientId,
@@ -191,14 +192,26 @@ pub enum EvidenceKind {
     HostName,
     MdnsName,
     Model,
+    /// Fed by Phase 2 collectors; scored when present, nothing produces them yet.
+    ServiceFingerprint,
+    DhcpFingerprint,
+    Os,
 }
 
 /// How an interface belongs to its device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Link {
-    Auto { score: u8 },
-    Suggested { score: u8 },
+    /// The engine's own placement: `decision` is the id of the Decision that linked the
+    /// interface to this device, 0 for the device made for the interface when it first appeared.
+    Auto {
+        score: u8,
+        #[serde(default)]
+        decision: u64,
+    },
+    Suggested {
+        score: u8,
+    },
     Admin,
 }
 
@@ -234,6 +247,10 @@ pub struct Evidence {
     pub first_seen: u64,
     pub last_seen: u64,
     pub count: u32,
+    /// A generic name (a phone's default, "localhost", ...): it counts little when scored.
+    /// Decided when the name was seen, because only its key is kept.
+    #[serde(default)]
+    pub generic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +325,25 @@ pub struct RejectedPair {
     pub interface: Mac,
 }
 
+/// "This interface may belong to that device": the engine found a Medium score and did not link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub interface: Mac,
+    pub device: DeviceId,
+    pub score: u8,
+    /// The device is in use at the same time: a second interface, not a changed MAC.
+    pub second_interface: bool,
+    pub at: u64,
+}
+
+/// A possible match shown on the detail page of the interface's device (score 30 or more).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PossibleMatch {
+    pub interface: Mac,
+    pub device: DeviceId,
+    pub score: u8,
+}
+
 // ---------------------------------------------------------------------------------------------
 // Text
 
@@ -344,12 +380,14 @@ pub fn clean_text(s: &str, max: usize) -> String {
 // counted by the registry-wide totals. Strings count 2 bytes per byte where escaping can double
 // them.
 
-const DEVICE_BASE: usize = 336;
-const INTERFACE_BASE: usize = 200;
+const DEVICE_BASE: usize = 328;
+const INTERFACE_BASE: usize = 228;
 const MAC_SPAN_MAX: usize = 64;
-const IP_SPAN_MAX: usize = 112;
-const EVIDENCE_MAX: usize = 264;
-const REJECTED_MAX: usize = 88;
+const IP_SPAN_MAX: usize = 104;
+const EVIDENCE_MAX: usize = 286;
+const REJECTED_MAX: usize = 84;
+const SUGGESTION_MAX: usize = 140;
+const POSSIBLE_MAX: usize = 98;
 const ENVELOPE: usize = 1024;
 
 /// Largest registry.json the caps and budgets allow.
@@ -359,6 +397,8 @@ pub const MAX_JSON_BYTES: usize = Registry::MAX_DEVICES * DEVICE_BASE
     + Registry::IP_HISTORY_TOTAL * IP_SPAN_MAX
     + Registry::EVIDENCE_TOTAL * EVIDENCE_MAX
     + Registry::MAX_REJECTED * REJECTED_MAX
+    + Registry::MAX_SUGGESTIONS * SUGGESTION_MAX
+    + Registry::MAX_POSSIBLE * POSSIBLE_MAX
     + ENVELOPE;
 
 const _: () = assert!(MAX_JSON_BYTES < 1024 * 1024);
@@ -381,6 +421,15 @@ pub struct Registry {
     pub refused_interfaces: u64,
     /// History and evidence entries dropped to keep a registry-wide budget.
     pub history_dropped: u64,
+    /// Open suggestions (at most 256, the oldest goes and is counted). A registry file written
+    /// before the engine existed has none.
+    pub suggestions: Vec<Suggestion>,
+    pub suggestions_dropped: u64,
+    /// Possible matches of interfaces that stayed on their own device (at most 256).
+    pub possible: Vec<PossibleMatch>,
+    /// Derived from the evidence, never written: see `correlate::EvidenceIndex`.
+    #[serde(skip)]
+    pub index: EvidenceIndex,
 }
 
 impl Default for Registry {
@@ -396,6 +445,10 @@ impl Default for Registry {
             refused_devices: 0,
             refused_interfaces: 0,
             history_dropped: 0,
+            suggestions: Vec::new(),
+            suggestions_dropped: 0,
+            possible: Vec::new(),
+            index: EvidenceIndex::default(),
         }
     }
 }
@@ -451,8 +504,13 @@ impl Registry {
     pub const EVIDENCE: usize = 32;
     pub const MAC_HISTORY_TOTAL: usize = 1024;
     pub const IP_HISTORY_TOTAL: usize = 2048;
-    pub const EVIDENCE_TOTAL: usize = 1536;
+    /// 1536 in R3; lowered to keep the worst-case file under 1 MiB now that the evidence carries
+    /// the generic flag and the interface the Decision id (about 11 entries per device at 128
+    /// devices; the scale-60 target needs far fewer).
+    pub const EVIDENCE_TOTAL: usize = 1408;
     pub const MAX_REJECTED: usize = 256;
+    pub const MAX_SUGGESTIONS: usize = 64;
+    pub const MAX_POSSIBLE: usize = 64;
 
     pub fn new() -> Registry {
         Registry::default()
@@ -524,7 +582,11 @@ impl Registry {
                     return None;
                 }
                 self.devices.push(Device::new(id, now));
-                if !self.add_interface(id, mac, Link::Auto { score: 100 }, now) {
+                let own = Link::Auto {
+                    score: 100,
+                    decision: 0,
+                };
+                if !self.add_interface(id, mac, own, now) {
                     // No room for its interface: the device made for it goes again, and the
                     // new entry counts as refused (an eviction for it may already have happened).
                     self.devices.pop();
@@ -593,6 +655,19 @@ impl Registry {
         display: Option<&str>,
         now: u64,
     ) -> bool {
+        self.add_evidence_generic(device, kind, key, display, false, now)
+    }
+
+    /// `add_evidence` with the generic flag of a name (once generic, it stays generic).
+    pub fn add_evidence_generic(
+        &mut self,
+        device: &DeviceId,
+        kind: EvidenceKind,
+        key: ValueKey,
+        display: Option<&str>,
+        generic: bool,
+        now: u64,
+    ) -> bool {
         let now = now.min(MAX_TIME);
         let Some(p) = self.device_pos(device) else {
             return false;
@@ -605,6 +680,7 @@ impl Registry {
         {
             e.last_seen = e.last_seen.max(now);
             e.count = e.count.saturating_add(1);
+            e.generic |= generic;
             if display.is_some() {
                 e.display = display;
             }
@@ -616,16 +692,94 @@ impl Registry {
                 first_seen: now,
                 last_seen: now,
                 count: 1,
+                generic,
             });
+            if ring.len() > Self::EVIDENCE {
+                // An entry left the ring: the index may name it still.
+                self.index.dirty = true;
+            }
             cap_ring(ring, Self::EVIDENCE);
         }
+        self.index.insert(kind, key, *device);
         let n = trim_total(
             self.devices.iter_mut().map(|d| &mut d.evidence),
             Self::EVIDENCE_TOTAL,
             |e| e.last_seen,
         );
+        if n > 0 {
+            self.index.dirty = true;
+        }
         self.history_dropped = self.history_dropped.saturating_add(n);
         true
+    }
+
+    /// A new Provisional device without an interface (the caller gives it one at once). None when
+    /// no random id is available or a cap is full and nothing may be evicted (counted).
+    pub fn new_device(&mut self, now: u64) -> Option<DeviceId> {
+        let now = now.min(MAX_TIME);
+        let Some(id) = DeviceId::generate() else {
+            self.refused_devices = self.refused_devices.saturating_add(1);
+            return None;
+        };
+        if !self.make_room_device(now) {
+            self.refused_devices = self.refused_devices.saturating_add(1);
+            return None;
+        }
+        self.devices.push(Device::new(id, now));
+        Some(id)
+    }
+
+    /// Removes a device that has no interface left, with what names it (suggestions, possible
+    /// matches, rejected pairs); false when it is unknown or still has an interface.
+    pub fn remove_empty_device(&mut self, id: &DeviceId) -> bool {
+        if self.interfaces.iter().any(|i| i.device == *id) {
+            return false;
+        }
+        let Some(p) = self.device_pos(id) else {
+            return false;
+        };
+        let d = self.devices.remove(p);
+        self.index.remove_device(&d);
+        self.drop_dangling();
+        true
+    }
+
+    /// Remembers a suggestion for the interface (one per interface; the oldest of 256 goes and
+    /// is counted).
+    pub fn set_suggestion(&mut self, s: Suggestion) {
+        self.suggestions.retain(|x| x.interface != s.interface);
+        self.suggestions.push(s);
+        while self.suggestions.len() > Self::MAX_SUGGESTIONS {
+            self.suggestions.remove(0);
+            self.suggestions_dropped = self.suggestions_dropped.saturating_add(1);
+        }
+    }
+
+    /// Replaces the possible matches of the interface (at most 256 kept; the oldest goes).
+    pub fn set_possible(&mut self, interface: Mac, list: &[(DeviceId, u8)]) {
+        self.possible.retain(|x| x.interface != interface);
+        for (device, score) in list {
+            self.possible.push(PossibleMatch {
+                interface,
+                device: *device,
+                score: *score,
+            });
+        }
+        let extra = self.possible.len().saturating_sub(Self::MAX_POSSIBLE);
+        self.possible.drain(..extra);
+    }
+
+    /// The interface was placed: what was open about it is closed.
+    pub fn clear_open(&mut self, interface: &Mac) {
+        self.suggestions.retain(|x| x.interface != *interface);
+        self.possible.retain(|x| x.interface != *interface);
+    }
+
+    /// Makes the derived index current (a scan of the evidence, only after it was invalidated).
+    pub fn ensure_index(&mut self) {
+        if self.index.dirty {
+            self.index.rebuild(&self.devices);
+        }
     }
 
     /// Sets or clears the label (cleaned, 64 bytes at most; empty clears).
@@ -665,6 +819,7 @@ impl Registry {
             .map(|d| d.id)
             .collect();
         self.devices.retain(|d| !gone.contains(&d.id));
+        self.index.dirty = true;
         let cutoff = now.saturating_sub(history);
         for d in &mut self.devices {
             d.mac_history.retain(|s| s.to >= cutoff);
@@ -679,6 +834,7 @@ impl Registry {
     /// brought inside what the code itself would have produced.
     pub fn sanitize(&mut self) {
         self.v = VERSION;
+        self.index.dirty = true;
         self.devices.truncate(Self::MAX_DEVICES);
         let mut seen = HashSet::new();
         self.devices.retain(|d| seen.insert(d.id));
@@ -720,6 +876,15 @@ impl Registry {
         }
         self.drop_dangling();
         cap_ring(&mut self.rejected, Self::MAX_REJECTED);
+        self.suggestions.truncate(Self::MAX_SUGGESTIONS);
+        self.possible.truncate(Self::MAX_POSSIBLE);
+        for s in &mut self.suggestions {
+            s.at = s.at.min(MAX_TIME);
+            s.score = s.score.min(100);
+        }
+        for p in &mut self.possible {
+            p.score = p.score.min(100);
+        }
         let n = trim_total(
             self.devices.iter_mut().map(|d| &mut d.mac_history),
             Self::MAC_HISTORY_TOTAL,
@@ -745,6 +910,10 @@ impl Registry {
         let macs: HashSet<Mac> = self.interfaces.iter().map(|i| i.mac).collect();
         self.rejected
             .retain(|p| ids.contains(&p.device) && macs.contains(&p.interface));
+        self.suggestions
+            .retain(|s| ids.contains(&s.device) && macs.contains(&s.interface));
+        self.possible
+            .retain(|p| ids.contains(&p.device) && macs.contains(&p.interface));
     }
 
     /// Room for one more device: evicts the oldest evictable one (with its interfaces) at the cap.
@@ -763,6 +932,7 @@ impl Registry {
             return false;
         };
         let d = self.devices.remove(p);
+        self.index.remove_device(&d);
         let before = self.interfaces.len();
         self.interfaces.retain(|i| i.device != d.id);
         self.evicted_interfaces = self
@@ -801,7 +971,8 @@ impl Registry {
         self.evicted_interfaces = self.evicted_interfaces.saturating_add(1);
         if !self.interfaces.iter().any(|i| i.device == gone.device) {
             if let Some(dp) = self.device_pos(&gone.device) {
-                self.devices.remove(dp);
+                let d = self.devices.remove(dp);
+                self.index.remove_device(&d);
                 self.evicted_devices = self.evicted_devices.saturating_add(1);
             }
         }
@@ -837,6 +1008,7 @@ impl Registry {
             let d = &mut self.devices[p];
             d.last_seen = d.last_seen.max(now);
         }
+        self.index.note_seen(dev, now);
         self.record_mac(&dev, *mac, now);
     }
 
@@ -1019,7 +1191,10 @@ mod tests {
                 let ok = r.attach(
                     &id,
                     m(k * 4 + j),
-                    Link::Auto { score: 90 },
+                    Link::Auto {
+                        score: 90,
+                        decision: 0,
+                    },
                     t + u64::from(j),
                 );
                 assert!(ok);
@@ -1166,10 +1341,10 @@ mod tests {
         assert!(r.interface(&m(0)).unwrap().ip_history.is_empty());
         assert_eq!(r.interface(&m(64)).unwrap().ip_history.len(), 32);
 
-        // Evidence: 49 devices of 32 = 1568 > 1536; device 0 loses its 32.
+        // Evidence: 45 devices of 32 = 1440 > 1408; device 0 loses its 32.
         let mut r = Registry::new();
         let mut t = 0;
-        let ids: Vec<DeviceId> = (0..49u32)
+        let ids: Vec<DeviceId> = (0..45u32)
             .map(|k| r.observe(m(k), None, 1).unwrap())
             .collect();
         for id in &ids {
@@ -1350,15 +1525,21 @@ mod tests {
                     to: MAX_TIME,
                 });
             }
-            // Evidence budget: 6 per device.
-            for n in 0..6u64 {
+            // Evidence budget: 5 per device, 6 for as many devices as the rest of the total takes.
+            let per = if k < Registry::EVIDENCE_TOTAL - 5 * Registry::MAX_DEVICES {
+                6
+            } else {
+                5
+            };
+            for n in 0..per as u64 {
                 d.evidence.push_back(Evidence {
-                    kind: EvidenceKind::ServiceUuid,
+                    kind: EvidenceKind::ServiceFingerprint,
                     value_key: ValueKey(u64::MAX - n),
                     display: Some(big_text(MAX_DISPLAY)),
                     first_seen: MAX_TIME,
                     last_seen: MAX_TIME,
                     count: u32::MAX,
+                    generic: true,
                 });
             }
             for j in 0..4 {
@@ -1368,7 +1549,10 @@ mod tests {
                     kind: MacBits::GlobalUnicast,
                     first_seen: MAX_TIME,
                     last_seen: MAX_TIME,
-                    link: Link::Suggested { score: 255 },
+                    link: Link::Auto {
+                        score: 255,
+                        decision: u64::MAX,
+                    },
                     // IP history budget: 2 per interface.
                     ip_history: (0..2)
                         .map(|_| IpSpan {
@@ -1388,6 +1572,23 @@ mod tests {
                 interface: r.interfaces[n].mac,
             });
         }
+        for n in 0..Registry::MAX_SUGGESTIONS {
+            r.suggestions.push(Suggestion {
+                interface: r.interfaces[n].mac,
+                device: r.devices[n].id,
+                score: 100,
+                second_interface: true,
+                at: MAX_TIME,
+            });
+        }
+        for n in 0..Registry::MAX_POSSIBLE {
+            r.possible.push(PossibleMatch {
+                interface: r.interfaces[n].mac,
+                device: r.devices[n].id,
+                score: 100,
+            });
+        }
+        r.suggestions_dropped = u64::MAX;
         r.next_decision_id = u64::MAX;
         r.evicted_devices = u64::MAX;
         r.evicted_interfaces = u64::MAX;
