@@ -1546,7 +1546,8 @@
             "registry.json carries \"v\": 1, is written at most once a minute (tmp, fsync, rename, previous kept as .prev); decisions.jsonl is appended with fsync; a corrupt or unknown-version file is renamed .bad, .prev is tried, the outcome is reported for Health (tests for each); worst-case size at the caps is asserted under 1 MiB at compile time.",
             "Config keys identity_keep_days (default 90) and identity_history_days (default 30) are optional, deny_unknown_fields kept (U72); retention tests; first start seeds one Provisional device per MAC in leases and neighbour tables; the reset-data action also clears the identity files; python tools/dev.py check passes."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R070-1-R2.md"
         },
         {
           "id": "R3",
