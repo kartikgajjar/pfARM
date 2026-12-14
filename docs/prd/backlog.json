@@ -1634,6 +1634,17 @@
               "lead.dev_done"
             ]
           }
+        },
+        {
+          "id": "R5",
+          "title": "Version 0.8.0",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "Version 0.8.0 in Cargo.toml and the three workspace entries of Cargo.lock; no dependency added or moved; python tools/dev.py check passes."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R070-1-R5.md"
         }
       ]
     }
