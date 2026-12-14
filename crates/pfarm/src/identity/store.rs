@@ -470,6 +470,18 @@ fn read_key(path: &Path) -> Result<Key, String> {
     if !m.is_file() || m.len() != 16 {
         return Err(wrong());
     }
+    // F5: a key that group or other can read is refused, never used and never changed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = m.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "identity: {KEY} has mode {mode:04o}, which lets group or other read it; \
+                 set it to 0600 or move it away to make a new key"
+            ));
+        }
+    }
     let mut b = [0u8; 16];
     File::open(path)
         .and_then(|mut f| f.read_exact(&mut b))
@@ -478,7 +490,8 @@ fn read_key(path: &Path) -> Result<Key, String> {
 }
 
 /// The per-install key for keyed hashes: 16 random bytes in identity.key (mode 0600), made once.
-/// A file of the wrong length is an error, never replaced.
+/// A file of the wrong length, or one that group or other can read (unix), is an error, never
+/// replaced.
 pub fn load_or_create_key(dir: &Path) -> Result<Key, String> {
     ensure_dir(dir)?;
     let path = dir.join(KEY);
@@ -836,6 +849,26 @@ mod tests {
         save(&d, &r).unwrap();
         let reg_text = fs::read(d.join(REGISTRY)).unwrap();
         assert!(!reg_text.windows(5).any(|w| w == b"short"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_readable_by_group_or_other_is_refused_with_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = dir();
+        let d = t.path().join("identity");
+        load_or_create_key(&d).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&d.join(KEY)), 0o600, "created 0600");
+        for bad in [0o640u32, 0o604, 0o644, 0o660] {
+            fs::set_permissions(d.join(KEY), fs::Permissions::from_mode(bad)).unwrap();
+            let e = load_or_create_key(&d).unwrap_err();
+            assert!(e.contains(KEY), "{e}");
+            assert!(e.contains(&format!("{bad:04o}")), "{e}");
+            assert_eq!(mode(&d.join(KEY)), bad, "the file is left alone");
+        }
+        fs::set_permissions(d.join(KEY), fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(load_or_create_key(&d).is_ok(), "owner-only modes are fine");
     }
 
     #[test]

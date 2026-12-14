@@ -421,11 +421,11 @@ pub struct Registry {
     pub refused_interfaces: u64,
     /// History and evidence entries dropped to keep a registry-wide budget.
     pub history_dropped: u64,
-    /// Open suggestions (at most 256, the oldest goes and is counted). A registry file written
+    /// Open suggestions (at most 64, the oldest goes and is counted). A registry file written
     /// before the engine existed has none.
     pub suggestions: Vec<Suggestion>,
     pub suggestions_dropped: u64,
-    /// Possible matches of interfaces that stayed on their own device (at most 256).
+    /// Possible matches of interfaces that stayed on their own device (at most 64).
     pub possible: Vec<PossibleMatch>,
     /// Derived from the evidence, never written: see `correlate::EvidenceIndex`.
     #[serde(skip)]
@@ -504,9 +504,9 @@ impl Registry {
     pub const EVIDENCE: usize = 32;
     pub const MAC_HISTORY_TOTAL: usize = 1024;
     pub const IP_HISTORY_TOTAL: usize = 2048;
-    /// 1536 in R3; lowered to keep the worst-case file under 1 MiB now that the evidence carries
-    /// the generic flag and the interface the Decision id (about 11 entries per device at 128
-    /// devices; the scale-60 target needs far fewer).
+    /// Evidence entries over all devices: 1408 (it was 1536 in R3; lowered to keep the worst-case
+    /// file under 1 MiB now that the evidence carries the generic flag and the interface the
+    /// Decision id; the scale-60 target needs far fewer). One device keeps at most `EVIDENCE` (32).
     pub const EVIDENCE_TOTAL: usize = 1408;
     pub const MAX_REJECTED: usize = 256;
     pub const MAX_SUGGESTIONS: usize = 64;
@@ -744,7 +744,7 @@ impl Registry {
         true
     }
 
-    /// Remembers a suggestion for the interface (one per interface; the oldest of 256 goes and
+    /// Remembers a suggestion for the interface (one per interface; the oldest of 64 goes and
     /// is counted).
     pub fn set_suggestion(&mut self, s: Suggestion) {
         self.suggestions.retain(|x| x.interface != s.interface);
@@ -755,7 +755,7 @@ impl Registry {
         }
     }
 
-    /// Replaces the possible matches of the interface (at most 256 kept; the oldest goes).
+    /// Replaces the possible matches of the interface (at most 64 kept; the oldest goes).
     pub fn set_possible(&mut self, interface: Mac, list: &[(DeviceId, u8)]) {
         self.possible.retain(|x| x.interface != interface);
         for (device, score) in list {

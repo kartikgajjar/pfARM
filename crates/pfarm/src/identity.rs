@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use collect::{Collector, Inputs, SourceStatus, SOURCE_NAMES};
+use collect::{Collector, Inputs, NewInterfaceLimiter, SourceStatus, SOURCE_NAMES};
 use keyed::Key;
 use registry::{Decision, EvidenceKind, Registry};
 use store::{Cleared, LoadOutcome, SaveThrottle};
@@ -53,6 +53,8 @@ struct Stats {
     queue_drops: u64,
     write_errors: u64,
     write_failing: bool,
+    /// F12: the cap on interfaces new to the registry.
+    limiter: NewInterfaceLimiter,
 }
 
 impl Stats {
@@ -62,6 +64,7 @@ impl Stats {
             queue_drops: 0,
             write_errors: 0,
             write_failing: false,
+            limiter: NewInterfaceLimiter::default(),
         }
     }
 }
@@ -80,6 +83,11 @@ pub struct IdentitySnapshot {
     pub refused_devices: u64,
     pub refused_interfaces: u64,
     pub history_dropped: u64,
+    /// New interfaces refused by the rate cap since start (F12), and whether any in the last hour.
+    pub rate_drops: u64,
+    pub rate_drops_last_hour: bool,
+    /// No `ip` program at its fixed paths: the neighbour source is skipped (F14).
+    pub ip_missing: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -88,15 +96,36 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl IdentityState {
     pub fn new(dir: PathBuf, registry: Registry, outcome: LoadOutcome) -> IdentityState {
-        IdentityState::with_key(dir, registry, outcome, None)
+        IdentityState::build(dir, registry, outcome, None, NewInterfaceLimiter::default())
     }
 
+    /// For fixtures that load a whole network in one tick: no cap on new interfaces (F12).
+    /// The console starts through `open_with`, which always has the cap.
+    #[cfg(test)]
     fn with_key(
         dir: PathBuf,
         registry: Registry,
         outcome: LoadOutcome,
         key: Option<Key>,
     ) -> IdentityState {
+        IdentityState::build(
+            dir,
+            registry,
+            outcome,
+            key,
+            NewInterfaceLimiter::unlimited(),
+        )
+    }
+
+    fn build(
+        dir: PathBuf,
+        registry: Registry,
+        outcome: LoadOutcome,
+        key: Option<Key>,
+        limiter: NewInterfaceLimiter,
+    ) -> IdentityState {
+        let mut stats = Stats::new();
+        stats.limiter = limiter;
         IdentityState(Arc::new(Inner {
             dir,
             registry: Mutex::new(registry),
@@ -104,7 +133,7 @@ impl IdentityState {
             outcome,
             key,
             collector: Mutex::new(Collector::new()),
-            stats: Mutex::new(Stats::new()),
+            stats: Mutex::new(stats),
         }))
     }
 
@@ -150,7 +179,12 @@ impl IdentityState {
             Some(r) => r,
             None if fresh => {
                 let leases = crate::devices::read_small(leases_file)
-                    .map(|t| crate::devices::parse_leases_keyed(&t, key.as_ref()))
+                    .map(|t| {
+                        collect::current_leases(
+                            crate::devices::parse_leases_keyed(&t, key.as_ref()),
+                            now,
+                        )
+                    })
                     .unwrap_or_default();
                 let arp = read_arp()
                     .map(|t| crate::devices::parse_arp(&t))
@@ -160,7 +194,7 @@ impl IdentityState {
             None => Registry::new(),
         };
         reg.retain(now, keep_days, history_days);
-        let state = IdentityState::with_key(dir, reg, outcome, key);
+        let state = IdentityState::build(dir, reg, outcome, key, NewInterfaceLimiter::default());
         if fresh {
             if let Err(e) = state.save_if_due(now) {
                 eprintln!("{e}");
@@ -193,6 +227,11 @@ impl IdentityState {
         lock(&self.0.throttle).save_if_due(&self.0.dir, &reg, now)
     }
 
+    /// The WAN interface name: neighbour entries on it are not read (F13). Set once at start.
+    pub fn set_wan_if(&self, wan_if: Option<String>) {
+        lock(&self.0.collector).wan_if = wan_if;
+    }
+
     /// One collector run: reads the leases file, the ARP table and the neighbour table, coalesces
     /// the facts, applies them to the registry and saves it when a save is due. A source that
     /// fails adds nothing (devices stay as they are) and is shown as not available; a failed
@@ -217,7 +256,7 @@ impl IdentityState {
         let observations = collector.queue.drain();
         let drops = collector.queue.drops();
         drop(collector);
-        {
+        let mut limiter = {
             let mut stats = lock(&self.0.stats);
             stats.queue_drops = drops;
             for (status, ok) in stats.sources.iter_mut().zip(ok) {
@@ -228,13 +267,19 @@ impl IdentityState {
                     eprintln!("pfarm: identity source {} is available again", status.name);
                 }
             }
-        }
+            stats.limiter
+        };
         let decisions = self.with_registry(|reg| {
             let mut decisions = Vec::new();
             for o in &observations {
                 // Only an interface that had no device is correlated, once, after its evidence
                 // (client-id, host name) is in; a known interface is not looked at again.
                 let is_new = reg.interface(&o.mac).is_none();
+                // F12: at most 16 new interfaces a minute; the rest are not observed (and are
+                // counted). A known interface is never limited.
+                if is_new && !limiter.admit(now) {
+                    continue;
+                }
                 let Some(id) = reg.observe(o.mac, o.ip, o.at) else {
                     continue;
                 };
@@ -261,6 +306,7 @@ impl IdentityState {
         self.write_decisions(&decisions);
         let saved = self.save_if_due(now);
         let mut stats = lock(&self.0.stats);
+        stats.limiter = limiter;
         match saved {
             Ok(_) => stats.write_failing = false,
             Err(_) => {
@@ -329,6 +375,9 @@ impl IdentityState {
             refused_devices: r.refused_devices,
             refused_interfaces: r.refused_interfaces,
             history_dropped: r.history_dropped,
+            rate_drops: stats.limiter.dropped(),
+            rate_drops_last_hour: stats.limiter.dropped_in_last_hour(now_secs()),
+            ip_missing: cfg!(unix) && collect::ip_binary().is_none(),
         })
     }
 
@@ -483,6 +532,50 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_of_1000_new_macs_admits_16_and_counts_984_known_ones_are_never_limited() {
+        // F12. 1000 distinct documentation MACs (00:00:5e + a counter) in one tick.
+        let t = tempfile::tempdir().unwrap();
+        let leases = t.path().join("none");
+        let s = IdentityState::new(
+            t.path().join("identity"),
+            Registry::new(),
+            LoadOutcome::Fresh,
+        );
+        let entries: Vec<String> = (0..1000u32)
+            .map(|n| {
+                format!(
+                    r#"{{"dst":"192.0.2.1","dev":"lan0","lladdr":"00:00:5e:{:02x}:{:02x}:{:02x}","state":["REACHABLE"]}}"#,
+                    n >> 16,
+                    (n >> 8) & 0xff,
+                    n & 0xff
+                )
+            })
+            .collect();
+        let text = format!("[{}]", entries.join(","));
+        let neigh = || Ok(text.clone());
+        let inputs = Inputs {
+            leases_file: &leases,
+            arp: &no_arp,
+            neigh: &neigh,
+        };
+        s.tick_with(&inputs, 10_000);
+        let snap = s.snapshot();
+        assert_eq!(snap.interfaces, 16);
+        assert_eq!(snap.rate_drops, 984);
+        // The same table a few seconds later: the 16 are known (never limited, nothing counted
+        // for them); the other 984 are still new and still over the cap in this minute.
+        s.tick_with(&inputs, 10_030);
+        let snap = s.snapshot();
+        assert_eq!(snap.interfaces, 16);
+        assert_eq!(snap.rate_drops, 984 * 2);
+        // A minute on, 16 more are admitted.
+        s.tick_with(&inputs, 10_100);
+        let snap = s.snapshot();
+        assert_eq!(snap.interfaces, 32);
+        assert_eq!(snap.rate_drops, 984 * 2 + 968);
+    }
+
+    #[test]
     fn scenario_g_failed_sources_are_not_available_devices_stay_and_nothing_is_decided() {
         let t = tempfile::tempdir().unwrap();
         let leases = t.path().join("dhcp.leases");
@@ -608,10 +701,11 @@ mod tests {
         }
         let neigh_text = format!("[{}]", neigh_items.join(","));
         std::fs::write(&leases, text).unwrap();
-        let s = IdentityState::new(
+        let s = IdentityState::with_key(
             t.path().join("identity"),
             Registry::new(),
             LoadOutcome::Fresh,
+            None,
         );
         assert_eq!(
             s.save_if_due(1000),
