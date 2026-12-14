@@ -1227,6 +1227,27 @@
           }
         }
       ]
+    },
+    {
+      "id": "R060-1",
+      "title": "Trends phase 1, presentation: summary, stacked SVG charts, range and direction, one device section, last updated (#11)",
+      "status": "decided",
+      "created": "2026-12-13",
+      "rows": []
+    },
+    {
+      "id": "R060-2",
+      "title": "Trends phase 2, cached history: incremental aggregates, previous-period comparison, weekday x hour heatmap, sparklines, device drill-down (#11)",
+      "status": "decided",
+      "created": "2026-12-13",
+      "rows": []
+    },
+    {
+      "id": "R060-3",
+      "title": "Trends phase 3, simple insights: deterministic findings precomputed with the aggregates (#11)",
+      "status": "decided",
+      "created": "2026-12-13",
+      "rows": []
     }
   ]
 }
