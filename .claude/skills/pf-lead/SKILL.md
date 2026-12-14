@@ -27,7 +27,9 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    lines and `Bar:` lines; then `status.py ready <item> <row> --brief <file>`.
    A brief for a row whose tests read a repository file says: `include_str!` or `std::env::var("CARGO_MANIFEST_DIR")`
    with `env!` as fallback (the Linux proof has another path); a brief for a chart or SVG text row asks for a test
-   that every label lies inside the viewBox (R052-1: two verify FAILs on exactly these).
+   that every label lies inside the viewBox (R052-1: two verify FAILs on exactly these). A brief for a row that computes on request over cached or
+   in-memory data carries a Bar line bounding that work (passes over the data, not over devices x data) with a test
+   that counts it (R060-1 R1: verify passed a per-request O(devices x hours x devices); the security review found it).
 5. **Start.** `python tools/dispatch.py start <item> <row>` (at most 3 at once), then spawn pf-dev with the worktree
    path, the bar and the brief. About ten minutes after each spawn (when the author is not done by then), and again whenever you wake while a
    packet runs, run `python tools/dispatch.py stalled`: it lists each running packet with the minutes since a
