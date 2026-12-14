@@ -9,6 +9,7 @@ use std::net::IpAddr;
 
 use askama::Template;
 
+use crate::config::UtcOffset;
 use crate::daily::{self, Daily};
 use crate::history::{self, Ring, Stats, DAY};
 use crate::traffic::{bytes, domain_totals};
@@ -332,6 +333,8 @@ pub struct TrendsPage {
     pub devices: Vec<Chart>,
     /// Set by `month` (the page alone has an empty one).
     pub month: Month,
+    /// The numbers at the top, set by `Traffic::trends_with` (the page alone has none).
+    pub summary: Option<Summary>,
     /// Set by `web.rs` when the page is rendered for a session.
     pub csrf: crate::web::Csrf,
 }
@@ -485,6 +488,7 @@ pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr
             wan: None,
             devices: vec![one],
             month: Month::default(),
+            summary: None,
             csrf: crate::web::Csrf::default(),
         };
     }
@@ -526,6 +530,7 @@ pub fn page(stats: &Stats, now: u64, wan_configured: bool, device: Option<IpAddr
         wan,
         devices,
         month: Month::default(),
+        summary: None,
         csrf: crate::web::Csrf::default(),
     }
 }
@@ -649,8 +654,14 @@ fn busiest_days(values: &[[u64; 2]], first: i64) -> Top {
     )
 }
 
-/// The "Last 30 days" section from the daily totals: the WAN chart and the five devices with
-/// the most traffic in those days, or one device.
+#[cfg(test)]
+thread_local! {
+    /// Calls of `series` in `month` on this thread (a test counts them).
+    static SERIES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The "Last 30 days" section from the hourly sums, cut at UTC days: the WAN chart and the five
+/// devices with the most traffic in those days, or one device.
 pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAddr>) -> Month {
     let n = daily::DAYS as usize;
     let first = d.today - daily::DAYS + 1;
@@ -693,27 +704,27 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
     let mut wan = vec![[0u64; 2]; n];
     let mut totals: HashMap<IpAddr, [u64; 2]> = HashMap::new();
     let mut other = [0u64; 2];
-    for day in &d.days {
-        let Some(i) = index(day.day) else { continue };
-        wan[i] = daily::add(wan[i], day.wan);
-        other = daily::add(other, day.other);
-        for (ip, v) in &day.devices {
-            let t = totals.entry(*ip).or_default();
-            *t = daily::add(*t, v.t);
+    let day_index = |h: &daily::Hour| index((h.hour / 24) as i64);
+    for hr in &d.hours {
+        let Some(i) = day_index(hr) else { continue };
+        wan[i] = daily::add(wan[i], hr.wan);
+        other = daily::add(other, hr.other);
+        for (ip, t) in &hr.devices {
+            let e = totals.entry(*ip).or_default();
+            *e = daily::add(*e, *t);
         }
     }
     // One device's values and the latest name the files gave it.
     let series = |ip: &IpAddr| {
+        #[cfg(test)]
+        SERIES_CALLS.with(|c| c.set(c.get() + 1));
         let mut values = vec![[0u64; 2]; n];
-        let mut name = None;
-        for day in &d.days {
-            let (Some(i), Some(v)) = (index(day.day), day.devices.get(ip)) else {
-                continue;
-            };
-            values[i] = daily::add(values[i], v.t);
-            name = v.name.as_deref().or(name);
+        for hr in &d.hours {
+            if let Some(i) = day_index(hr) {
+                values[i] = daily::add(values[i], hr.device(ip));
+            }
         }
-        (values, name)
+        (values, d.names.get(ip).map(String::as_str))
     };
     let heading = |ip: &IpAddr, file_name: Option<&str>| {
         format!("{} ({ip})", stats.name_of(ip).or(file_name).unwrap_or("-"))
@@ -744,6 +755,10 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
             .cmp(&history::total(a.1))
             .then(a.0.cmp(&b.0))
     });
+    // Work per request is bounded: one pass over the hours for the totals, at most
+    // `TOP_DEVICES` calls of `series` (each one pass over the hours), and headings only for the
+    // entries shown (names come from the per-read map in O(1)). The device list is cut to the
+    // entries shown before anything is built from it.
     let devices = top
         .iter()
         .take(TOP_DEVICES)
@@ -760,11 +775,13 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
         })
         .collect();
     let wan_top = || {
+        // Only the first `TOP_N` rank: `device_top` looks at no more than those.
         let all: Vec<_> = top
             .iter()
+            .take(TOP_N)
             .map(|(ip, t)| {
                 (
-                    heading(ip, series(ip).1),
+                    heading(ip, d.names.get(ip).map(String::as_str)),
                     format!("/trends?device={ip}"),
                     *t,
                 )
@@ -787,6 +804,530 @@ pub fn month(d: &Daily, stats: &Stats, wan_configured: bool, device: Option<IpAd
             )
         }),
         devices,
+    }
+}
+
+/// At most this many bytes of the query string are looked at; a longer one gives the defaults.
+pub const MAX_QUERY: usize = 512;
+
+/// The period of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Range {
+    #[default]
+    H24,
+    D7,
+    D30,
+}
+
+impl Range {
+    pub const ALL: [Range; 3] = [Range::H24, Range::D7, Range::D30];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Range::H24 => "24h",
+            Range::D7 => "7d",
+            Range::D30 => "30d",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Range> {
+        Range::ALL.into_iter().find(|r| r.as_str() == s)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Range::H24 => "Last 24 hours",
+            Range::D7 => "Last 7 days",
+            Range::D30 => "Last 30 days",
+        }
+    }
+}
+
+/// Which direction a chart shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dir {
+    #[default]
+    Total,
+    Down,
+    Up,
+}
+
+impl Dir {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Dir::Total => "total",
+            Dir::Down => "down",
+            Dir::Up => "up",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Dir> {
+        [Dir::Total, Dir::Down, Dir::Up]
+            .into_iter()
+            .find(|d| d.as_str() == s)
+    }
+}
+
+/// How the device table is ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Total,
+    Down,
+    Up,
+    Name,
+}
+
+impl Sort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Sort::Total => "total",
+            Sort::Down => "down",
+            Sort::Up => "up",
+            Sort::Name => "name",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Sort> {
+        [Sort::Total, Sort::Down, Sort::Up, Sort::Name]
+            .into_iter()
+            .find(|d| d.as_str() == s)
+    }
+}
+
+/// The parameters of the page, from the query string. Every field has a default and holds only
+/// a value from a fixed set (or an address): the raw text never reaches the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Query {
+    pub range: Range,
+    pub dir: Dir,
+    pub device: Option<IpAddr>,
+    pub sort: Sort,
+    /// 1 to 4.
+    pub page: u8,
+}
+
+impl Default for Query {
+    fn default() -> Self {
+        Query {
+            range: Range::default(),
+            dir: Dir::default(),
+            device: None,
+            sort: Sort::default(),
+            page: 1,
+        }
+    }
+}
+
+/// What a key has been given so far.
+enum Given {
+    Unseen,
+    Value(String),
+    /// Given twice with different values.
+    Conflict,
+}
+
+impl Given {
+    fn give(&mut self, v: String) {
+        *self = match std::mem::replace(self, Given::Unseen) {
+            Given::Unseen => Given::Value(v),
+            Given::Value(old) if old == v => Given::Value(old),
+            _ => Given::Conflict,
+        };
+    }
+
+    fn get(&self) -> Option<&str> {
+        match self {
+            Given::Value(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// `%XX` decoded; `None` for a bad escape or bytes that are not UTF-8.
+fn percent_decode(v: &str) -> Option<String> {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = b.get(i + 1..i + 3)?;
+            let hex = std::str::from_utf8(hex).ok()?;
+            if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+impl Query {
+    /// Reads the raw query string (without the `?`). Unknown keys are ignored; an unknown, bad,
+    /// out-of-range or conflicting value gives that key's default; a query of more than
+    /// `MAX_QUERY` bytes gives the defaults altogether.
+    pub fn parse(raw: Option<&str>) -> Query {
+        let Some(raw) = raw.filter(|r| r.len() <= MAX_QUERY) else {
+            return Query::default();
+        };
+        const KEYS: [&str; 5] = ["range", "dir", "device", "sort", "page"];
+        let mut slots = [
+            Given::Unseen,
+            Given::Unseen,
+            Given::Unseen,
+            Given::Unseen,
+            Given::Unseen,
+        ];
+        for pair in raw.split('&') {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            if let Some(i) = KEYS.iter().position(|key| *key == k) {
+                // A bad escape never matches a value.
+                slots[i].give(percent_decode(v).unwrap_or_default());
+            }
+        }
+        let get = |i: usize| slots[i].get();
+        Query {
+            range: get(0).and_then(Range::parse).unwrap_or_default(),
+            dir: get(1).and_then(Dir::parse).unwrap_or_default(),
+            device: get(2).and_then(|v| v.parse().ok()),
+            sort: get(3).and_then(Sort::parse).unwrap_or_default(),
+            page: match get(4) {
+                Some("1") => 1,
+                Some("2") => 2,
+                Some("3") => 3,
+                Some("4") => 4,
+                _ => 1,
+            },
+        }
+    }
+
+    /// The link to this page with these parameters (only non-default ones; the values come from
+    /// fixed sets and an address, so nothing needs escaping).
+    pub fn href(&self) -> String {
+        let mut parts = Vec::new();
+        if self.range != Range::default() {
+            parts.push(format!("range={}", self.range.as_str()));
+        }
+        if self.dir != Dir::default() {
+            parts.push(format!("dir={}", self.dir.as_str()));
+        }
+        if let Some(ip) = self.device {
+            parts.push(format!("device={ip}"));
+        }
+        if self.sort != Sort::default() {
+            parts.push(format!("sort={}", self.sort.as_str()));
+        }
+        if self.page != 1 {
+            parts.push(format!("page={}", self.page));
+        }
+        if parts.is_empty() {
+            "/trends".to_string()
+        } else {
+            format!("/trends?{}", parts.join("&"))
+        }
+    }
+}
+
+/// A link to the page for one range.
+pub struct RangeLink {
+    pub label: &'static str,
+    pub href: String,
+    pub current: bool,
+}
+
+/// One hour of the range: `None` when no history line and no live counter covers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HourSlot {
+    /// Epoch hours (UTC).
+    pub hour: u64,
+    /// [down, up].
+    pub value: Option<[u64; 2]>,
+}
+
+/// One display day of a 7 d or 30 d range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DayTotal {
+    /// Days since the epoch in the display zone.
+    pub day: i64,
+    /// [down, up] of the hours present.
+    pub total: [u64; 2],
+    /// Hours of the day that are in the range and present.
+    pub present: usize,
+}
+
+/// The change from the previous period of equal length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// 30 d: history is 30 days, so there is no earlier period.
+    NoEarlier,
+    /// An hour of the earlier period has no history line.
+    Incomplete,
+    /// The earlier total is zero.
+    New,
+    /// Percent, rounded.
+    Percent(i64),
+}
+
+impl Change {
+    pub fn text(self) -> String {
+        match self {
+            Change::NoEarlier => "no earlier period to compare".to_string(),
+            Change::Incomplete => {
+                "not shown: the earlier period has hours with no history line".to_string()
+            }
+            Change::New => "new: no traffic in the earlier period".to_string(),
+            Change::Percent(0) => "no change from the earlier period".to_string(),
+            Change::Percent(p) if p > 0 => format!("up {p}% from the earlier period"),
+            Change::Percent(p) => format!("down {}% from the earlier period", -p),
+        }
+    }
+}
+
+/// The numbers at the top of the page, for one range (and one device) in the display zone.
+/// The text fields are numbers and fixed words only. The raw fields (`slots`, `days`, `change`
+/// and others) are for the chart of the next row and for the tests.
+#[allow(dead_code)]
+pub struct Summary {
+    pub range: Range,
+    pub range_label: &'static str,
+    /// "UTC" or "UTC+05:30".
+    pub zone: String,
+    pub links: Vec<RangeLink>,
+    /// [down, up] of the hours present.
+    pub total: [u64; 2],
+    pub total_text: String,
+    pub down_text: String,
+    pub up_text: String,
+    /// Average per display day (7 d and 30 d), of down and up together.
+    pub average: Option<String>,
+    /// "Busiest hour" or "Busiest day".
+    pub peak_label: &'static str,
+    /// When and how much, e.g. "2026-12-11 10:00, 4.0 MB".
+    pub peak: Option<String>,
+    /// Hours of the range, and how many of them are present or missing.
+    pub hours: usize,
+    pub present: usize,
+    pub missing: usize,
+    /// Display days of the range with at least one hour present.
+    pub days_covered: usize,
+    /// Every hour of the range, oldest first.
+    pub slots: Vec<HourSlot>,
+    /// 7 d and 30 d: one entry per display day, oldest first (empty for 24 h).
+    pub days: Vec<DayTotal>,
+    pub change: Change,
+    pub change_text: String,
+}
+
+/// `YYYY-MM-DD HH:MM` of an epoch second in the zone.
+fn local_time(utc: u64, off: i64) -> String {
+    let s = u64::try_from(utc as i64 + off).unwrap_or(0);
+    format!(
+        "{} {:02}:{:02}",
+        history::date_of(s),
+        s % DAY / 3600,
+        s % 3600 / 60
+    )
+}
+
+/// The [down, up] of an hour in the live rings (the hour in progress).
+fn live_hour(stats: &Stats, device: Option<IpAddr>, hour: u64) -> [u64; 2] {
+    let (from, to) = (hour * history::HOUR, (hour + 1) * history::HOUR);
+    match device {
+        None => stats.wan.sum_range(from, to),
+        Some(ip) => stats
+            .devices
+            .ring(&ip)
+            .map_or([0, 0], |r| r.sum_range(from, to)),
+    }
+}
+
+/// Rounded percent change from `earlier` (not zero) to `now`.
+fn percent(now: u64, earlier: u64) -> i64 {
+    let e = i128::from(earlier);
+    let p = (i128::from(now) - e) * 100;
+    let half = e / 2;
+    let r = (if p >= 0 { p + half } else { p - half }) / e;
+    i64::try_from(r).unwrap_or(i64::MAX)
+}
+
+/// The summary for `q` at `now`. The hour in progress comes from the live rings, every earlier
+/// hour from the hourly cache (`Daily`): an hour with no line there is missing and counted as
+/// such, never as zero. An hour belongs to the display day its start falls in (offsets are
+/// whole quarter hours, so with one that is not a whole hour the edge hour straddles two
+/// days). 24 h is the 24 hours ending with the current one, 7 d and 30 d are 7 and 30 display
+/// days ending with today (partial). The change compares the last 24 h (or 7 d) of complete
+/// hours with the same number of complete hours before them; the hour just ended is taken from
+/// the rings when the cache was read before its line was written.
+pub fn summary(daily: &Daily, stats: &Stats, now: u64, q: &Query, offset: UtcOffset) -> Summary {
+    let off = offset.seconds();
+    let h_now = now / history::HOUR;
+    let local_day = |h: u64| (h as i64 * 3600 + off).div_euclid(DAY as i64);
+    let (day_count, shift) = match q.range {
+        Range::H24 => (0, 24),
+        Range::D7 => (7, 168),
+        Range::D30 => (30, 0),
+    };
+    let first = if day_count == 0 {
+        h_now.saturating_sub(23)
+    } else {
+        let start = (local_day(h_now) - (day_count - 1)) * DAY as i64 - off;
+        u64::try_from(start).map_or(0, |s| s.div_ceil(history::HOUR))
+    };
+    let pick = |x: &daily::Hour| match q.device {
+        None => x.wan,
+        Some(ip) => x.device(&ip),
+    };
+    let value = |h: u64| -> Option<[u64; 2]> {
+        if h == h_now {
+            Some(live_hour(stats, q.device, h))
+        } else if let Some(x) = daily.hour(h) {
+            Some(pick(x))
+        } else if h + 1 == h_now
+            && history::total(
+                stats
+                    .wan
+                    .sum_range(h * history::HOUR, h_now * history::HOUR),
+            ) > 0
+        {
+            // The hour just ended and the cache was read before the sampler wrote its line:
+            // the rings (24 h) still hold it. An hour with no WAN traffic stays missing, as
+            // nothing tells a quiet hour from one that was never counted.
+            Some(live_hour(stats, q.device, h))
+        } else {
+            None
+        }
+    };
+    let slots: Vec<HourSlot> = (first..=h_now)
+        .map(|hour| HourSlot {
+            hour,
+            value: value(hour),
+        })
+        .collect();
+    let present = slots.iter().filter(|s| s.value.is_some()).count();
+    let total = slots
+        .iter()
+        .filter_map(|s| s.value)
+        .fold([0, 0], daily::add);
+    let mut days: Vec<DayTotal> = Vec::new();
+    if day_count > 0 {
+        for s in &slots {
+            let day = local_day(s.hour);
+            if days.last().is_none_or(|d| d.day != day) {
+                days.push(DayTotal {
+                    day,
+                    total: [0, 0],
+                    present: 0,
+                });
+            }
+            if let (Some(v), Some(d)) = (s.value, days.last_mut()) {
+                d.total = daily::add(d.total, v);
+                d.present += 1;
+            }
+        }
+    }
+    let days_covered = days.iter().filter(|d| d.present > 0).count();
+    // The first busiest one wins a tie.
+    let busiest = |items: Vec<(String, [u64; 2])>| {
+        let mut best: Option<(String, [u64; 2])> = None;
+        for (label, t) in items {
+            if history::total(t) > 0
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, b)| history::total(t) > history::total(*b))
+            {
+                best = Some((label, t));
+            }
+        }
+        best.map(|(label, t)| format!("{label}, {}", bytes(history::total(t))))
+    };
+    let (peak_label, peak) = if day_count == 0 {
+        (
+            "Busiest hour",
+            busiest(
+                slots
+                    .iter()
+                    .filter_map(|s| Some((local_time(s.hour * history::HOUR, off), s.value?)))
+                    .collect(),
+            ),
+        )
+    } else {
+        (
+            "Busiest day",
+            busiest(
+                days.iter()
+                    .map(|d| {
+                        let secs = u64::try_from(d.day).unwrap_or(0) * DAY;
+                        (history::date_of(secs), d.total)
+                    })
+                    .collect(),
+            ),
+        )
+    };
+    let average = (day_count > 0 && days_covered > 0).then(|| {
+        let avg = u128::from(history::total(total)) / days_covered as u128;
+        format!("{} per day", bytes(u64::try_from(avg).unwrap_or(u64::MAX)))
+    });
+    // The last `shift` complete hours against the `shift` complete hours before them; the hour
+    // in progress is in neither (it would bias the comparison). Every hour of both must be
+    // present. The totals above may still include the hour in progress.
+    let change = if shift == 0 {
+        Change::NoEarlier
+    } else if h_now < 2 * shift {
+        Change::Incomplete
+    } else {
+        let sum_of = |from: u64, to: u64| -> Option<u64> {
+            (from..=to)
+                .map(value)
+                .collect::<Option<Vec<[u64; 2]>>>()
+                .map(|v| history::total(v.into_iter().fold([0, 0], daily::add)))
+        };
+        match (
+            sum_of(h_now - shift, h_now - 1),
+            sum_of(h_now - 2 * shift, h_now - shift - 1),
+        ) {
+            (Some(_), Some(0)) => Change::New,
+            (Some(now_total), Some(before)) => Change::Percent(percent(now_total, before)),
+            _ => Change::Incomplete,
+        }
+    };
+    let link = |range: Range| Query {
+        range,
+        dir: Dir::default(),
+        sort: Sort::default(),
+        page: 1,
+        ..*q
+    };
+    Summary {
+        range: q.range,
+        range_label: q.range.label(),
+        zone: offset.to_string(),
+        links: Range::ALL
+            .into_iter()
+            .map(|r| RangeLink {
+                label: r.label(),
+                href: link(r).href(),
+                current: r == q.range,
+            })
+            .collect(),
+        total,
+        total_text: bytes(history::total(total)),
+        down_text: bytes(total[0]),
+        up_text: bytes(total[1]),
+        average,
+        peak_label,
+        peak,
+        hours: slots.len(),
+        present,
+        missing: slots.len() - present,
+        days_covered,
+        slots,
+        days,
+        change,
+        change_text: change.text(),
     }
 }
 
@@ -1019,7 +1560,13 @@ mod tests {
     fn write_day(dir: &tempfile::TempDir, back: u64, lines: &[String]) {
         let hist = dir.path().join("history");
         std::fs::create_dir_all(&hist).unwrap();
-        let name = format!("{}.jsonl", history::date_of(T0 - back * DAY));
+        let date = history::date_of(T0 - back * DAY);
+        let name = format!("{date}.jsonl");
+        // `hour_line` writes the hour of T0's day; move it into the file's own day.
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|l| l.replace("\"2026-12-11T00:00Z\"", &format!("\"{date}T00:00Z\"")))
+            .collect();
         let mut text = lines.join("\n");
         text.push('\n');
         std::fs::write(hist.join(name), text).unwrap();
@@ -1754,6 +2301,680 @@ mod tests {
                 ">1.0 MB</text>",
             ],
         );
+    }
+
+    // ---- Query, summary ----
+
+    const NOW: u64 = T0 + 120;
+
+    fn q(raw: &str) -> Query {
+        Query::parse(Some(raw))
+    }
+
+    #[test]
+    fn query_defaults_for_nothing_and_for_bad_input() {
+        let d = Query::default();
+        assert_eq!(
+            d,
+            Query {
+                range: Range::H24,
+                dir: Dir::Total,
+                device: None,
+                sort: Sort::Total,
+                page: 1
+            }
+        );
+        assert_eq!(Query::parse(None), d);
+        assert_eq!(q(""), d);
+        let long = format!("x={}&range=7d", "a".repeat(MAX_QUERY));
+        let at_limit = format!("range=7d&x={}", "a".repeat(MAX_QUERY - "range=7d&x=".len()));
+        assert_eq!(at_limit.len(), MAX_QUERY);
+        assert_eq!(q(&at_limit).range, Range::D7);
+        let over_limit = format!("{at_limit}a");
+        for raw in [
+            "x=1&y=2&=&&&=range",
+            "range=1y&dir=sideways&sort=size&device=host-a",
+            "range=&dir=&sort=&device=&page=",
+            "range=24H&dir=TOTAL&sort=Name",
+            "range=7d%00&range",
+            "page=0",
+            "page=5",
+            "page=-1",
+            "page=99999999999",
+            "page=01",
+            "page=%2B1",
+            "page=1.0",
+            "page=%",
+            "page=%zz",
+            "device=192.0.2",
+            "device=192.0.2.1/24",
+            "device=999.0.0.1",
+            "device=%C3%28",
+            "device=",
+            long.as_str(),
+            over_limit.as_str(),
+            // Conflicting repeats fall back, even with a valid last value.
+            "range=7d&range=30d",
+            "range=7d&range=30d&range=7d",
+            "page=2&page=3",
+            "device=192.0.2.1&device=192.0.2.2",
+        ] {
+            assert_eq!(q(raw), d, "{raw}");
+        }
+        // The same value twice is not a conflict.
+        assert_eq!(q("range=7d&range=7d").range, Range::D7);
+        // One bad key does not spoil the others.
+        let mixed = q("range=7d&dir=bad&page=9&sort=name");
+        assert_eq!(
+            (mixed.range, mixed.dir, mixed.page, mixed.sort),
+            (Range::D7, Dir::Total, 1, Sort::Name)
+        );
+    }
+
+    #[test]
+    fn query_parses_every_valid_value() {
+        for (s, r) in [("24h", Range::H24), ("7d", Range::D7), ("30d", Range::D30)] {
+            assert_eq!(q(&format!("range={s}")).range, r);
+            assert_eq!(r.as_str(), s);
+        }
+        for (s, v) in [("total", Dir::Total), ("down", Dir::Down), ("up", Dir::Up)] {
+            assert_eq!(q(&format!("dir={s}")).dir, v);
+        }
+        for (s, v) in [
+            ("total", Sort::Total),
+            ("down", Sort::Down),
+            ("up", Sort::Up),
+            ("name", Sort::Name),
+        ] {
+            assert_eq!(q(&format!("sort={s}")).sort, v);
+        }
+        for p in 1..=4u8 {
+            assert_eq!(q(&format!("page={p}")).page, p);
+        }
+        assert_eq!(q("device=192.0.2.10").device, Some(ip("192.0.2.10")));
+        assert_eq!(q("device=2001:db8::a").device, Some(ip("2001:db8::a")));
+        assert_eq!(
+            q("device=2001%3Adb8%3A%3Aa").device,
+            Some(ip("2001:db8::a"))
+        );
+        assert_eq!(
+            q("device=2001%3adb8%3a%3aa").device,
+            Some(ip("2001:db8::a"))
+        );
+        let all = q("page=3&sort=up&device=192.0.2.10&dir=down&range=30d&other=1");
+        assert_eq!(
+            all,
+            Query {
+                range: Range::D30,
+                dir: Dir::Down,
+                device: Some(ip("192.0.2.10")),
+                sort: Sort::Up,
+                page: 3
+            }
+        );
+        assert_eq!(
+            all.href(),
+            "/trends?range=30d&dir=down&device=192.0.2.10&sort=up&page=3"
+        );
+        assert_eq!(Query::default().href(), "/trends");
+        assert_eq!(Query::parse(Some(&all.href()[8..])), all);
+    }
+
+    #[test]
+    fn no_raw_query_text_reaches_the_page() {
+        let (_d, t) = traffic();
+        let raw = "range=MARK<b>1&dir=MARK<i>2&device=MARK<u>3&sort=MARK\"4&page=MARK<s>5&MARK=<p>";
+        let page = t.trends_with(NOW, &q(raw));
+        let html = page.render().unwrap();
+        assert_plain_svg_page(&html);
+        for text in ["MARK", "<b>", "<i>", "<u>", "<s>"] {
+            assert!(!html.contains(text), "{text}");
+        }
+        // A device that is an address is shown as that address, and nothing else.
+        let html = t
+            .trends_with(NOW, &q("device=2001%3Adb8%3A%3Aa&range=<b>"))
+            .render()
+            .unwrap();
+        assert!(html.contains("2001:db8::a"));
+        assert!(!html.contains("<b>") && !html.contains("%3A"));
+    }
+
+    fn mk_daily(hours: Vec<(u64, [u64; 2])>) -> Daily {
+        let mut hours: Vec<daily::Hour> = hours
+            .into_iter()
+            .map(|(hour, wan)| daily::Hour {
+                hour,
+                wan,
+                ..daily::Hour::default()
+            })
+            .collect();
+        hours.sort_by_key(|h| h.hour);
+        Daily {
+            hour: NOW / HOUR,
+            read_at: NOW,
+            today: (NOW / DAY) as i64,
+            hours,
+            files: 1,
+            ..Daily::default()
+        }
+    }
+
+    /// `[from, to]` (epoch hours), every hour with `v`.
+    fn span(from: u64, to: u64, v: [u64; 2]) -> Vec<(u64, [u64; 2])> {
+        (from..=to).map(|h| (h, v)).collect()
+    }
+
+    fn live(stats: &mut Stats, down: u64, up: u64) {
+        stats.wan.add(NOW - 30, down, up);
+    }
+
+    fn sum(q: &Query, daily: &Daily, stats: &Stats, off: &str) -> Summary {
+        summary(daily, stats, NOW, q, UtcOffset::parse(off).unwrap())
+    }
+
+    #[test]
+    fn the_24_hour_summary_counts_the_live_hour_and_the_cache() {
+        let hn = NOW / HOUR;
+        let mut hours = span(hn - 24, hn - 1, [1000, 100]);
+        hours.retain(|(h, _)| *h != hn - 5);
+        hours.push((hn - 5, [5000, 500]));
+        hours.extend(span(hn - 48, hn - 25, [500, 0]));
+        let d = mk_daily(hours);
+        let mut stats = Stats::default();
+        live(&mut stats, 200, 20);
+        let s = sum(&Query::default(), &d, &stats, "+00:00");
+        assert_eq!((s.hours, s.present, s.missing), (24, 24, 0));
+        assert_eq!(s.total, [27_200, 2_720]);
+        assert_eq!(s.total_text, "29.9 kB");
+        assert_eq!(
+            (s.down_text.as_str(), s.up_text.as_str()),
+            ("27.2 kB", "2.7 kB")
+        );
+        assert_eq!(s.zone, "UTC");
+        assert!(s.average.is_none());
+        assert_eq!(s.peak_label, "Busiest hour");
+        // hn - 5 is 05:00 (10:00 now, hour 10 in progress).
+        assert_eq!(s.peak.as_deref(), Some("2026-12-11 05:00, 5.5 kB"));
+        // Last 24 complete hours: 30 800; the 24 before: 12 000; up 156.67 %, rounded.
+        assert_eq!(s.change, Change::Percent(157));
+        assert_eq!(s.change_text, "up 157% from the earlier period");
+        assert!(s.days.is_empty());
+        assert_eq!(s.slots.len(), 24);
+        assert_eq!(s.slots[23].value, Some([200, 20]));
+        // The same at +05:30: the peak hour is named in the zone, the sums do not move.
+        let z = sum(&Query::default(), &d, &stats, "+05:30");
+        assert_eq!(z.total, s.total);
+        assert_eq!(z.peak.as_deref(), Some("2026-12-11 10:30, 5.5 kB"));
+        assert_eq!(z.zone, "UTC+05:30");
+        // One device: its own numbers, an hour without it counts as zero (present).
+        let mut d2 = d.clone();
+        let i = d2.hours.iter().position(|h| h.hour == hn - 3).unwrap();
+        d2.hours[i].devices.push((ip("192.0.2.10"), [40, 8]));
+        let dev = Query {
+            device: Some(ip("192.0.2.10")),
+            ..Query::default()
+        };
+        let sd = sum(&dev, &d2, &stats, "+00:00");
+        assert_eq!((sd.total, sd.present), ([40, 8], 24));
+        assert_eq!(sd.peak.as_deref(), Some("2026-12-11 07:00, 48 B"));
+    }
+
+    #[test]
+    fn days_are_cut_at_the_display_offset_and_agree_with_the_hours() {
+        let hn = NOW / HOUR;
+        let hour = |s: &str| daily::parse_hour(s).unwrap();
+        let (a, b) = (hour("2026-12-10T20:00Z"), hour("2026-12-10T07:00Z"));
+        let mut hours = span(hn - 24 * 12, hn - 1, [1, 0]);
+        for h in &mut hours {
+            if h.0 == a {
+                h.1 = [1001, 0];
+            }
+            if h.0 == b {
+                h.1 = [501, 0];
+            }
+        }
+        let d = mk_daily(hours);
+        let mut stats = Stats::default();
+        live(&mut stats, 7, 0);
+        let q7 = Query {
+            range: Range::D7,
+            ..Query::default()
+        };
+        let d0 = (NOW / DAY) as i64;
+        let day = |s: &Summary, back: i64| *s.days.iter().find(|x| x.day == d0 - back).unwrap();
+        // UTC: 10 hours of today (00 to 09) and the live one; Dec 10 whole, with both hours.
+        let utc = sum(&q7, &d, &stats, "+00:00");
+        assert_eq!(utc.days.len(), 7);
+        assert_eq!(day(&utc, 0).total, [10 + 7, 0]);
+        assert_eq!(day(&utc, 0).present, 11);
+        assert_eq!(day(&utc, 1).total, [24 + 1000 + 500, 0]);
+        assert_eq!(day(&utc, 2).total, [24, 0]);
+        // +05:30: an hour belongs to the day its start falls in there; 20:00Z is 01:30 on Dec 11.
+        let east = sum(&q7, &d, &stats, "+05:30");
+        assert_eq!(day(&east, 0).total, [15 + 1000 + 7, 0]);
+        assert_eq!(day(&east, 0).present, 16);
+        assert_eq!(day(&east, 1).total, [24 + 500, 0]);
+        assert_eq!(day(&east, 2).total, [24, 0]);
+        // -08:00: 07:00Z is 23:00 on Dec 9; 20:00Z is 12:00 on Dec 10.
+        let west = sum(&q7, &d, &stats, "-08:00");
+        assert_eq!(day(&west, 0).total, [2 + 7, 0]);
+        assert_eq!(day(&west, 1).total, [24 + 1000, 0]);
+        assert_eq!(day(&west, 2).total, [24 + 500, 0]);
+        // Every zone: the total is the sum of the days and of the hourly lines in the range.
+        for s in [&utc, &east, &west] {
+            let by_days = s.days.iter().fold([0, 0], |x, y| daily::add(x, y.total));
+            let by_slots = s
+                .slots
+                .iter()
+                .filter_map(|x| x.value)
+                .fold([0, 0], daily::add);
+            assert_eq!((s.total, by_slots), (by_days, by_days));
+            assert_eq!(s.days_covered, 7);
+            assert_eq!(s.missing, 0);
+        }
+        assert_eq!(utc.peak_label, "Busiest day");
+        assert_eq!(utc.peak.as_deref(), Some("2026-12-10, 1.5 kB"));
+        assert_eq!(east.peak.as_deref(), Some("2026-12-11, 1.0 kB"));
+        assert_eq!(west.peak.as_deref(), Some("2026-12-10, 1.0 kB"));
+        // The average is the total over the days covered.
+        assert_eq!(utc.average.as_deref(), Some("237 B per day"));
+        assert_eq!(west.zone, "UTC-08:00");
+    }
+
+    #[test]
+    fn the_30_day_summary_for_the_wan_and_for_one_device() {
+        let hn = NOW / HOUR;
+        let dec10 = daily::parse_hour("2026-12-10T00:00Z").unwrap();
+        let mut d = mk_daily(span(hn - 24 * 35, hn - 1, [10, 10]));
+        for h in &mut d.hours {
+            if (dec10..dec10 + 24).contains(&h.hour) {
+                h.devices.push((ip("192.0.2.10"), [3, 1]));
+            }
+        }
+        let mut stats = Stats::default();
+        live(&mut stats, 7, 0);
+        let q30 = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        let s = sum(&q30, &d, &stats, "+00:00");
+        // 2026-11-12 00:00Z to 2026-12-11 09:00Z: 29 days and 10 hours, and the live hour.
+        assert_eq!(
+            (s.hours, s.present, s.missing),
+            (29 * 24 + 11, 29 * 24 + 11, 0)
+        );
+        assert_eq!(s.total, [10 * 706 + 7, 10 * 706]);
+        assert_eq!(s.days.len(), 30);
+        assert_eq!(s.average.as_deref(), Some("470 B per day"));
+        assert_eq!(s.change, Change::NoEarlier);
+        assert!(s.change_text.contains("no earlier period to compare"));
+        let dev = Query {
+            device: Some(ip("192.0.2.10")),
+            ..q30
+        };
+        let sd = sum(&dev, &d, &stats, "+00:00");
+        assert_eq!(sd.total, [72, 24]);
+        assert_eq!(sd.present, 29 * 24 + 11);
+        assert_eq!(sd.average.as_deref(), Some("3 B per day"));
+        assert_eq!(sd.peak.as_deref(), Some("2026-12-10, 96 B"));
+        assert_eq!(sd.change, Change::NoEarlier);
+    }
+
+    #[test]
+    fn the_change_needs_a_complete_earlier_period() {
+        let hn = NOW / HOUR;
+        let mut stats = Stats::default();
+        live(&mut stats, 100, 0);
+        let day = |n: u64| {
+            let mut h = span(hn - 24, hn - 1, [100, 0]);
+            h.extend(span(hn - 48, hn - 25, [n, 0]));
+            h
+        };
+        // Complete: earlier 24 x 50 = 1 200; now 2 300 + 100: up 100 %.
+        let d = mk_daily(day(50));
+        let s = sum(&Query::default(), &d, &stats, "+00:00");
+        assert_eq!(s.change, Change::Percent(100));
+        // One earlier hour missing: no change shown, and the page says why.
+        let mut gap = day(50);
+        gap.retain(|(h, _)| *h != hn - 30);
+        let s = sum(&Query::default(), &mk_daily(gap), &stats, "+00:00");
+        assert_eq!(s.change, Change::Incomplete);
+        assert!(s.change_text.contains("no history line"));
+        // The oldest and the newest hour of the earlier period count too.
+        for edge in [hn - 48, hn - 25, hn - 24, hn - 10, hn - 1] {
+            let mut gap = day(50);
+            gap.retain(|(h, _)| *h != edge);
+            let s = sum(&Query::default(), &mk_daily(gap), &stats, "+00:00");
+            assert_eq!(s.change, Change::Incomplete, "{edge}");
+        }
+        // The whole earlier period is missing.
+        let s = sum(
+            &Query::default(),
+            &mk_daily(span(hn - 24, hn - 1, [1, 1])),
+            &stats,
+            "+00:00",
+        );
+        assert_eq!(s.change, Change::Incomplete);
+        // A zero earlier total is "new", never a division.
+        let s = sum(&Query::default(), &mk_daily(day(0)), &stats, "+00:00");
+        assert_eq!(s.change, Change::New);
+        assert!(s.change_text.starts_with("new"));
+        // Both zero: still "new" (nothing to divide by).
+        let empty = Stats::default();
+        let s = sum(
+            &Query::default(),
+            &mk_daily(span(hn - 48, hn - 1, [0, 0])),
+            &empty,
+            "+00:00",
+        );
+        assert_eq!(s.change, Change::New);
+        // A counter reset is a smaller hour after a larger one: sums only, no underflow.
+        let mut reset = span(hn - 24, hn - 1, [200, 0]);
+        reset.extend(span(hn - 48, hn - 37, [200, 0]));
+        reset.extend(span(hn - 36, hn - 25, [5, 0]));
+        let s = sum(&Query::default(), &mk_daily(reset), &empty, "+00:00");
+        // Earlier 12 x 200 + 12 x 5 = 2 460; now 24 x 200 = 4 800: up 95 %.
+        assert_eq!(s.change, Change::Percent(95));
+        // Down, and saturating numbers.
+        let s = sum(&Query::default(), &mk_daily(day(1000)), &stats, "+00:00");
+        assert_eq!(s.change, Change::Percent(-90));
+        let huge = [u64::MAX, u64::MAX];
+        let mut big = span(hn - 24, hn - 1, huge);
+        big.extend(span(hn - 48, hn - 25, huge));
+        let s = sum(&Query::default(), &mk_daily(big), &stats, "+00:00");
+        assert_eq!(s.total, [u64::MAX, u64::MAX]);
+        assert_eq!(s.change, Change::Percent(0));
+    }
+
+    #[test]
+    fn the_7_day_change_compares_the_same_hours_a_week_earlier() {
+        let hn = NOW / HOUR;
+        let mut stats = Stats::default();
+        live(&mut stats, 10, 0);
+        let q7 = Query {
+            range: Range::D7,
+            ..Query::default()
+        };
+        // 7 days ending today at 10:00Z start at 2026-12-05 00:00Z: first = hn - 6 * 24 - 10.
+        let first = hn - 6 * 24 - 10;
+        let mut hours = span(hn - 168, hn - 1, [10, 0]);
+        hours.extend(span(hn - 336, hn - 169, [5, 0]));
+        let s = sum(&q7, &mk_daily(hours.clone()), &stats, "+00:00");
+        assert_eq!(s.hours as u64, hn - first + 1);
+        // Range total: 154 past hours x 10 + 10 live = 1 550; the change: 168 x 10 against 168 x 5.
+        assert_eq!(s.total, [1550, 0]);
+        assert_eq!(s.change, Change::Percent(100));
+        let mut gap = hours.clone();
+        gap.retain(|(h, _)| *h != hn - 336);
+        let s = sum(&q7, &mk_daily(gap), &stats, "+00:00");
+        assert_eq!(s.change, Change::Incomplete);
+        // Less history than a week and a week: nothing to compare, no panic near the epoch.
+        let s = summary(
+            &Daily::default(),
+            &Stats::default(),
+            3 * HOUR,
+            &q7,
+            UtcOffset::UTC,
+        );
+        assert_eq!(s.change, Change::Incomplete);
+    }
+
+    #[test]
+    fn missing_hours_are_counted_not_shown_as_zero() {
+        let hn = NOW / HOUR;
+        let mut hours = span(hn - 23, hn - 1, [100, 10]);
+        for gone in [hn - 2, hn - 9, hn - 23] {
+            hours.retain(|(h, _)| *h != gone);
+        }
+        let stats = Stats::default();
+        let s = sum(&Query::default(), &mk_daily(hours), &stats, "+00:00");
+        assert_eq!((s.hours, s.present, s.missing), (24, 21, 3));
+        assert_eq!(s.total, [2000, 200]);
+        let none: Vec<u64> = s
+            .slots
+            .iter()
+            .filter(|x| x.value.is_none())
+            .map(|x| x.hour)
+            .collect();
+        assert_eq!(none, vec![hn - 23, hn - 9, hn - 2]);
+        // A present hour of zero is not missing.
+        let mut z = span(hn - 23, hn - 1, [0, 0]);
+        z.retain(|(h, _)| *h != hn - 4);
+        let s = sum(&Query::default(), &mk_daily(z), &stats, "+00:00");
+        assert_eq!((s.present, s.missing, s.total), (23, 1, [0, 0]));
+        assert!(s.peak.is_none());
+        // Nothing at all: only the live hour is present.
+        let s = sum(&Query::default(), &Daily::default(), &stats, "+00:00");
+        assert_eq!((s.present, s.missing), (1, 23));
+    }
+
+    #[test]
+    fn the_page_shows_the_summary_first_with_the_zone_and_the_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Traffic::new(TrafficConfig {
+            apps_file: dir.path().join("apps.toml"),
+            history_dir: dir.path().join("history"),
+            wan_if: Some("eth0".into()),
+            display_utc_offset: UtcOffset::parse("+05:30").unwrap(),
+            ..TrafficConfig::default()
+        });
+        write_day(
+            &dir,
+            0,
+            &[hour_line([3000, 500], &[("192.0.2.10", None, 40, 8)])],
+        );
+        let html = t.trends_at(NOW, None).render().unwrap();
+        assert_plain_svg_page(&html);
+        let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("<h2>Summary</h2>") < at("<h2>WAN</h2>"));
+        assert!(at("<h1>Trends</h1>") < at("<h2>Summary</h2>"));
+        assert!(html.contains("Last 24 hours, times in UTC+05:30."));
+        assert!(html.contains("<dt>Total</dt><dd>3.5 kB</dd>"));
+        assert!(html.contains("<dt>Download</dt><dd>3.0 kB</dd>"));
+        assert!(html.contains("<dt>Upload</dt><dd>500 B</dd>"));
+        assert!(html.contains("<dt>Busiest hour</dt><dd>2026-12-11 05:30, 3.5 kB</dd>"));
+        // Only the 00:00Z hour and the live one have data: 22 of 24 hours have no line.
+        assert!(html.contains(
+            "2 of 24 hours have data; 22 hours have no history line and are not counted"
+        ));
+        assert!(html.contains("no history line"));
+        assert!(html.contains("<strong>Last 24 hours</strong>"));
+        assert!(html.contains("<a href=\"/trends?range=7d\">Last 7 days</a>"));
+        assert!(html.contains("<a href=\"/trends?range=30d\">Last 30 days</a>"));
+        // The charts and the 30-day section are still there.
+        assert!(html.contains("<h2>Last 30 days</h2>"));
+        assert!(html.contains("30-day total: 3.0 kB down, 500 B up."));
+        // The links of one device keep the device.
+        let one = t
+            .trends_with(
+                NOW,
+                &Query {
+                    device: Some(ip("192.0.2.10")),
+                    range: Range::D7,
+                    ..Query::default()
+                },
+            )
+            .render()
+            .unwrap();
+        assert!(one.contains("<strong>Last 7 days</strong>"));
+        assert!(one.contains("<a href=\"/trends?device=192.0.2.10\">Last 24 hours</a>"));
+        assert!(
+            one.contains("<a href=\"/trends?range=30d&#38;device=192.0.2.10\">Last 30 days</a>")
+        );
+        assert!(one.contains("<dt>Total</dt><dd>48 B</dd>"));
+    }
+
+    #[test]
+    fn a_page_request_opens_no_history_file_once_the_cache_is_current() {
+        let (d, t) = traffic();
+        write_day(&d, 0, &[hour_line([1_000, 0], &[])]);
+        let a = t.trends_with(NOW, &Query::default());
+        assert_eq!(t.daily_reads(), 1);
+        std::fs::remove_dir_all(d.path().join("history")).unwrap();
+        for raw in [
+            "range=7d",
+            "range=30d&device=192.0.2.10",
+            "dir=up&sort=name&page=2",
+            "",
+        ] {
+            let page = t.trends_with(NOW + 600, &q(raw));
+            assert!(page.summary.is_some(), "{raw}");
+            assert!(page.render().unwrap().contains("<h2>Summary</h2>"));
+        }
+        assert_eq!(t.daily_reads(), 1);
+        assert!(a.summary.unwrap().present >= 2);
+        // The next hour reads once more.
+        t.trends_with(NOW + HOUR, &Query::default());
+        assert_eq!(t.daily_reads(), 2);
+    }
+
+    #[test]
+    fn the_hour_just_ended_comes_from_the_rings_when_the_cache_lacks_it() {
+        let hn = NOW / HOUR;
+        // A cache read before the sampler wrote hour hn - 1.
+        let mut hours = span(hn - 24, hn - 2, [100, 10]);
+        hours.extend(span(hn - 48, hn - 25, [50, 5]));
+        let d = mk_daily(hours);
+        let mut stats = Stats::default();
+        // Traffic counted in the last minutes of hour hn - 1, and some in the hour in progress.
+        stats.wan.add(hn * HOUR - 120, 400, 40);
+        live(&mut stats, 7, 0);
+        let s = sum(&Query::default(), &d, &stats, "+00:00");
+        assert_eq!((s.present, s.missing), (24, 0));
+        assert_eq!(s.slots[22].hour, hn - 1);
+        assert_eq!(s.slots[22].value, Some([400, 40]));
+        assert_eq!(s.total, [22 * 100 + 400 + 7, 22 * 10 + 40]);
+        // The change counts that hour too: 23 x 100 + 400 = 2 700 + 253 against 24 x 55.
+        assert!(matches!(s.change, Change::Percent(_)), "{:?}", s.change);
+        // A device has no WAN-style gap: its ring has nothing, the hour is present as zero.
+        let dev = Query {
+            device: Some(ip("192.0.2.10")),
+            ..Query::default()
+        };
+        let sd = sum(&dev, &d, &stats, "+00:00");
+        assert_eq!(sd.slots[22].value, Some([0, 0]));
+        // No traffic in the rings for that hour: it stays missing, never zero.
+        let s = sum(&Query::default(), &d, &Stats::default(), "+00:00");
+        assert_eq!((s.present, s.missing), (23, 1));
+        assert_eq!(s.slots[22].value, None);
+        assert_eq!(s.change, Change::Incomplete);
+        // An older hour missing from the cache is not taken from the rings.
+        let mut stats = Stats::default();
+        stats.wan.add((hn - 5) * HOUR + 60, 9, 9);
+        let mut gap = span(hn - 24, hn - 1, [100, 10]);
+        gap.retain(|(h, _)| *h != hn - 5);
+        let s = sum(&Query::default(), &mk_daily(gap), &stats, "+00:00");
+        assert_eq!(s.slots[18].value, None);
+    }
+
+    #[test]
+    fn the_change_compares_complete_hours_not_the_hour_in_progress() {
+        let hn = NOW / HOUR;
+        let mut hours = span(hn - 24, hn - 1, [100, 0]);
+        hours.extend(span(hn - 48, hn - 25, [50, 0]));
+        let d = mk_daily(hours);
+        let mut quiet = Stats::default();
+        live(&mut quiet, 1, 0);
+        let mut busy = Stats::default();
+        live(&mut busy, 5_000_000, 0);
+        let a = sum(&Query::default(), &d, &quiet, "+00:00");
+        let b = sum(&Query::default(), &d, &busy, "+00:00");
+        // The totals include the hour in progress, the change does not: 2 400 against 1 200.
+        assert_eq!(a.total, [2300 + 1, 0]);
+        assert_eq!(b.total, [2300 + 5_000_000, 0]);
+        assert_eq!(a.change, Change::Percent(100));
+        assert_eq!(b.change, Change::Percent(100));
+    }
+
+    /// One file a day for 31 days (today up to 09:00), every hour of it.
+    fn write_every_hour(hist: &std::path::Path) {
+        std::fs::create_dir_all(hist).unwrap();
+        for back in 0..=30u64 {
+            let date = history::date_of(T0 - back * DAY);
+            let hours = if back == 0 { 10 } else { 24 };
+            let text: String = (0..hours)
+                .map(|h| {
+                    format!(
+                        "{}\n",
+                        serde_json::json!({
+                            "hour": format!("{date}T{h:02}:00Z"),
+                            "wan": {"in": 10, "out": 1},
+                            "devices": [],
+                        })
+                    )
+                })
+                .collect();
+            std::fs::write(hist.join(format!("{date}.jsonl")), text).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_30_day_range_in_any_zone_finds_its_first_hours_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let hist = dir.path().join("history");
+        write_every_hour(&hist);
+        let d = daily::read(&hist, NOW);
+        assert_eq!(d.files, 31);
+        assert!(d.within_bounds());
+        let q30 = Query {
+            range: Range::D30,
+            ..Query::default()
+        };
+        for off in ["+00:00", "+05:30", "-08:00", "+14:00", "-12:00", "+05:45"] {
+            let s = sum(&q30, &d, &Stats::default(), off);
+            assert_eq!(s.days.len(), 30, "{off}");
+            assert_eq!(s.missing, 0, "{off}");
+            assert_eq!(s.present, s.hours, "{off}");
+            assert!(s.slots.iter().all(|x| x.value.is_some()), "{off}");
+        }
+        // +05:30: the first display day starts at 18:30Z two UTC days before the 30th file.
+        let s = sum(&q30, &d, &Stats::default(), "+05:30");
+        assert_eq!(
+            s.slots[0].hour,
+            daily::parse_hour("2026-11-11T19:00Z").unwrap()
+        );
+        // The extra file is not shown by the 30-day section by UTC day.
+        let m = month(&d, &Stats::default(), true, None);
+        assert!(!m.no_files);
+    }
+
+    #[test]
+    fn the_wan_top_names_come_from_the_name_map_and_the_work_is_bounded() {
+        // 30 days x 24 hours x 64 devices, every address different: 46 080 devices.
+        let today = (NOW / DAY) as i64;
+        let first_hour = (today as u64 - 29) * 24;
+        let mut hours = Vec::new();
+        let mut n: u128 = 0;
+        for h in 0..720u64 {
+            let mut devices = Vec::new();
+            for _ in 0..history::MAX_DEVICES {
+                n += 1;
+                let addr = IpAddr::V6(std::net::Ipv6Addr::from((0x2001_0db8u128 << 96) | n));
+                devices.push((addr, [n as u64, 0]));
+            }
+            hours.push(daily::Hour {
+                hour: first_hour + h,
+                devices,
+                ..daily::Hour::default()
+            });
+        }
+        let biggest = IpAddr::V6(std::net::Ipv6Addr::from((0x2001_0db8u128 << 96) | n));
+        let mut d = mk_daily(Vec::new());
+        d.hours = hours;
+        d.names.insert(biggest, "host-top".to_string());
+        SERIES_CALLS.with(|c| c.set(0));
+        let m = month(&d, &Stats::default(), true, None);
+        // Only the five charts of the busiest devices read the hours again, none for the names.
+        assert_eq!(SERIES_CALLS.with(|c| c.get()), TOP_DEVICES);
+        assert_eq!(m.devices.len(), TOP_DEVICES);
+        let wan = m.wan.unwrap();
+        assert_eq!(wan.top.entries.len(), TOP_N);
+        assert_eq!(wan.top.entries[0].label, format!("host-top ({biggest})"));
+        assert!(wan.top.entries[1].label.starts_with("- ("));
+        // One device: one pass.
+        SERIES_CALLS.with(|c| c.set(0));
+        month(&d, &Stats::default(), true, Some(biggest));
+        assert_eq!(SERIES_CALLS.with(|c| c.get()), 1);
     }
 
     #[test]

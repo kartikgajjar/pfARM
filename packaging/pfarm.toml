@@ -15,6 +15,11 @@ listen = "127.0.0.1:8443"
 # query_log = "/var/log/pihole/pihole.log"
 # helper_socket = "/run/pfarm/helper.sock"
 
+# Time zone of the Trends page: a fixed offset from UTC, "+HH:MM" or "-HH:MM" (-12:00 to
+# +14:00, minutes 00, 15, 30 or 45), for example "+05:30". No daylight-saving rules: edit it
+# when the clocks change. History files stay in UTC.
+# display_utc_offset = "+00:00"
+
 # Interfaces for the Traffic page. Without both, every interface except lo is listed.
 #   wan_if = "<WAN_IF>"
 #   lan_if = "<LAN_IF>"

@@ -43,6 +43,7 @@ pub fn run(config: &Config) -> Result<(), String> {
         wan_if: config.wan_if.clone(),
         lan_if: config.lan_if.clone(),
         apps_file: crate::apps::DEFAULT_OVERRIDE.into(),
+        display_utc_offset: config.display_utc_offset,
     });
     let state = AppState::new(hash)
         .with_devices(crate::devices::DevicesState::new(

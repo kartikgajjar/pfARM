@@ -1,0 +1,103 @@
+{
+  "item": "R060-1",
+  "row": "R1",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "fd0786a269e8072778681f8ae671b941cc9d7ab12eb2d4e5d17095a12937ff6e",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "a2583588da7e2fe5b458e4d5f254a2cfd73eb199",
+    "Cargo.toml": "2a84708a147b0808a5542d9f93f7916c19eb6ca6",
+    "crates/pfarm/src/config.rs": "70036ada3a93dd5badab1f7f96bec7cb5a63cd0b",
+    "crates/pfarm/src/daily.rs": "4f83112c202591a6db9f52b9b5876df3f7d527b2",
+    "crates/pfarm/src/server.rs": "43be3283599240644134c2bf6c5a0a3cbae34daa",
+    "crates/pfarm/src/traffic.rs": "870f3c47ad61e4ec99dabd140b41a6038fed0c77",
+    "crates/pfarm/src/trends.rs": "290fc1be116621f0223b57af8a7188b3d6bbf841",
+    "crates/pfarm/src/web.rs": "646d35651a44d918520e30ebd3802507d207f56c",
+    "crates/pfarm/templates/trends.html": "14e68ae1ca426fa7d24ccee1e36b68ceec612b95",
+    "packaging/pfarm.toml": "ab70ff2e88cad69b438ba87ccb421630e2ee6d9b"
+  },
+  "head": "e0825d8b4e3cefcdc9186ea9dc5d62ebb1fe6c53",
+  "checked": [
+    {
+      "bar": "display_utc_offset accepts exactly +HH:MM/-HH:MM, -12:00..+14:00, minutes 00/15/30/45, default UTC; listed accepted/refused values tested with error naming the key; packaging commented default; packaged_default_config_parses passes",
+      "result": "met",
+      "evidence": "config.rs UtcOffset::parse (len 6, sign, colon, ASCII digits, minutes set, signed range check); tests display_utc_offset_accepts_exactly_the_documented_forms (+05:30, -08:00, +14:00, -12:00, +00:00, default UTC) and display_utc_offset_refuses_the_rest_naming_the_key (5:30, +5:30, +05:07, +14:15, -12:30, +05:30x, \"\" and more, each asserting the key name); packaging/pfarm.toml '# display_utc_offset = \"+00:00\"'; packaged_default_config_parses count 6; cargo test exit 0"
+    },
+    {
+      "bar": "daily.rs hourly sums keyed by strictly parsed YYYY-MM-DDTHH:00Z; no/malformed/out-of-day hour skipped and counted; same-hour lines added with saturation",
+      "result": "met",
+      "evidence": "daily.rs parse_hour (17 bytes, shape, :00, calendar round-trip via date_of) and parse_day (h/24 == file day else skipped += 1); tests a_line_without_a_good_hour_is_skipped_and_counted (skipped_lines == total for missing/null/number/list/malformed/other-day), a_line_of_another_day_is_skipped_even_when_that_day_has_a_file, parse_hour_is_strict, two_lines_of_one_hour_are_added_with_saturation (u64::MAX)"
+    },
+    {
+      "bar": "Existing input limits hold; within_bounds covers hourly data after hostile-input tests; doc comment gives worst-case memory",
+      "result": "met",
+      "evidence": "MAX_FILE_BYTES/MAX_LINES/MAX_LINE_DEVICES/MAX_NAME unchanged, MAX_DEVICES enforced per hour in add_line, names capped by MAX_NAMES; symlink/directory/too-large tests kept; within_bounds checks hour count, strict order, day window, devices per hour, names count/length, called at daily.rs:495,610,665,838,858,889 and trends.rs:2918; module doc + WORST_CASE_BYTES (~2.3 MB, const assert < 3 MiB) and a_full_day_of_hours_with_the_most_devices_stays_within_the_memory_bound"
+    },
+    {
+      "bar": "Two Trends page calls within one hour read the history directory once (Cache reads stays 1)",
+      "result": "met",
+      "evidence": "trends.rs test a_page_request_opens_no_history_file_once_the_cache_is_current: daily_reads()==1 after first call, history dir deleted, 4 more queries at NOW+600 render with summary, reads still 1; NOW+HOUR gives 2; daily.rs the_cache_reads_once_an_hour"
+    },
+    {
+      "bar": "Query::parse defaults for bad/absent/over-512 input; parses all valid values and IPv4/IPv6 device; no raw query text in page",
+      "result": "met",
+      "evidence": "trends.rs query_defaults_for_nothing_and_for_bad_input (None, '', unknown keys/values, page 0/5/-1/99999999999, non-IP device, >512 bytes, conflicts), query_parses_every_valid_value (all range/dir/sort/page 1..4, 192.0.2.10, 2001:db8::a incl. percent-encoded), no_raw_query_text_reaches_the_page (markup in every parameter and a key); web.rs trends handler uses Query::parse(uri.query())"
+    },
+    {
+      "bar": "Summary 24h/7d/30d (WAN and one device): total, down, up, peak, average for 7d/30d; days cut at display offset; +05:30 and -08:00 differ from UTC as hours move; totals agree with hourly lines",
+      "result": "met",
+      "evidence": "trends.rs summary(); tests the_24_hour_summary_counts_the_live_hour_and_the_cache (WAN + device, no average), days_are_cut_at_the_display_offset_and_agree_with_the_hours (UTC/+05:30/-08:00 per-day totals for hand-placed hours, total == sum of days == sum of slots), the_30_day_summary_for_the_wan_and_for_one_device, 7d device total in the_page_shows_the_summary_first_with_the_zone_and_the_gaps"
+    },
+    {
+      "bar": "Change for 24h/7d only with complete earlier period; 'new' on zero earlier; never 30d; tests for missing hour, zero earlier, counter reset",
+      "result": "met",
+      "evidence": "summary() change: shift 0 -> NoEarlier ('no earlier period to compare'), any None -> Incomplete, before==0 -> New, percent in i128; tests the_change_needs_a_complete_earlier_period (missing middle/edge hours, zero earlier, both zero, smaller-next-hour reset, saturation), the_7_day_change_compares_the_same_hours_a_week_earlier, the_30_day_summary... NoEarlier"
+    },
+    {
+      "bar": "Missing hours not zero: summary counts hours with no line; gap test shows them missing, not 0 B",
+      "result": "met",
+      "evidence": "HourSlot.value None, Summary.present/missing; test missing_hours_are_counted_not_shown_as_zero (24/21/3, zero-valued present hour not missing); page text 'N hours have no history line and are not counted'"
+    },
+    {
+      "bar": "/trends shows summary at top with zone; charts and device sections render; no <script>, no style=; CSP unchanged",
+      "result": "met",
+      "evidence": "templates/trends.html summary section right after <h1>; test the_page_shows_the_summary_first_with_the_zone_and_the_gaps (Summary before WAN, 'times in UTC+05:30', 30-day section present); assert_plain_svg_page (trends.rs:1361) checks <script and style=; web.rs diff touches only the trends handler body and a test config field, so no CSP change"
+    },
+    {
+      "bar": "Version 0.7.0 in Cargo.toml and three Cargo.lock entries; no dependency moved; dev.py check passes",
+      "result": "met",
+      "evidence": "Cargo.toml workspace.package version 0.7.0; Cargo.lock diff changes only pfarm, pfarm-classify, pfarm-helper version lines; fmt --check, clippy -D warnings, cargo test --all, linux_proof (265 passed) all exit 0"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "The fallback that takes the hour just ended from the rings decides 'present' from WAN ring traffic even for a device query. So a device with nothing in its ring shows that hour as present zero, while the WAN view of the same hour may show it as missing. The test documents this behaviour; R2 should decide whether a device hour should follow the WAN presence or stay missing."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/traffic.rs",
+      "text": "Cache and write race: Cache::get can read before the sampler writes hour h-1 and then keeps that result for the whole hour. The ring fallback covers this only when there was WAN traffic. With no traffic in that hour, h-1 stays missing and the 24h change shows Incomplete until the next hour."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/trends.html",
+      "text": "The existing chart note still says 'times in UTC' directly under a summary that says 'times in UTC+05:30'. This is correct, because the charts are still UTC, but a reader may take it as a contradiction. R2 should align them."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/daily.rs",
+      "text": "The bad-lines test and the deep-nesting hostile tests assert skipped_lines but do not call within_bounds. Other hostile tests do call it, so this is a minor coverage gap."
+    },
+    {
+      "severity": "note",
+      "text": "The diff carries docs/prd/verdicts/R060-1-R1-1.json, the verdict file from an earlier verify run on the packet branch. That is the factory process, not product scope. Its product_files hashes do not match the current files, so the gate should rely on this run's verdict."
+    }
+  ],
+  "evidence": ".factory/evidence/R060-1-R1-2",
+  "time": "2026-12-13T17:53:55-08:00"
+}
