@@ -1803,6 +1803,24 @@
             "python tools/dev.py check passes"
           ],
           "human_look": false
+        },
+        {
+          "id": "R6",
+          "title": "Revert hardening (security review H1-H7)",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "A second revert of the same decision is refused with an error and writes no second revert Decision; the check and the mark happen under the registry lock (H1, test).",
+            "A Label, Approval or Archived revert is refused when the current value differs from the recorded after value: rename A, rename B, revert the first: error, the label stays B (H2, test).",
+            "A mark_failed error is logged with the decision id only and counted in write_errors; a decision marked failed, or one whose change never reached the registry, cannot be reverted (H3, test).",
+            "A replayed merge or restored suggestion checks the current registry: do_move refuses a target archived since, put_back skips entries that are missing or already present (H5, H7, test).",
+            "trim_decisions trims by bytes as well as by count, so decisions.jsonl is never set aside for size by normal use; one undo record is capped at 16 KiB and an action whose undo would exceed it is refused without a change (H4, test).",
+            "revert_merge_approximately moves back only interfaces whose first_seen is at or before the merge time and never leaves the target device with no interface (H6, test).",
+            "An undo that cannot put back every item (ring full) says so in the revert error or the revert Decision and in the log line, never silently (H7, test).",
+            "python tools/dev.py check passes."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R080-1-R6.md"
         }
       ]
     }
