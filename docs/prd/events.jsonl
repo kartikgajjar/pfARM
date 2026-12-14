@@ -191,3 +191,12 @@
 {"time": "2026-12-13T18:58:58-08:00", "item": "R060-1", "kind": "human-look", "row": "R3", "note": "User looked at the R3 device section on a scratch console with synthetic data and said: Integrate R3"}
 {"time": "2026-12-13T18:59:02-08:00", "item": "R060-1", "kind": "integrate-start", "pid": 108124, "note": "working level A0"}
 {"time": "2026-12-13T18:59:05-08:00", "item": "R060-1", "kind": "merged", "row": "R3"}
+{"time": "2026-12-13T17:24:49-08:00", "item": "R060-2", "kind": "item-added", "note": "Trends phase 2, cached history: incremental aggregates, previous-period comparison, weekday x hour heatmap, sparklines, device drill-down (#11)"}
+{"time": "2026-12-13T18:46:52-08:00", "item": "R060-2", "kind": "row-added", "row": "R1", "note": "Incremental snapshot: append the hour at tick, rebuild the aggregates, publish by Arc swap"}
+{"time": "2026-12-13T18:46:52-08:00", "item": "R060-2", "kind": "row-added", "row": "R2", "note": "Weekday x hour heatmap on the overview and the device page"}
+{"time": "2026-12-13T18:46:53-08:00", "item": "R060-2", "kind": "row-added", "row": "R3", "note": "Sparklines and change column in the device table; device drill-down page"}
+{"time": "2026-12-13T18:47:51-08:00", "item": "R060-2", "kind": "packet-start", "row": "R1", "note": "open"}
+{"time": "2026-12-13T19:06:32-08:00", "item": "R060-2", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-13T19:11:28-08:00", "item": "R060-2", "kind": "verdict", "row": "R1", "verdict": "PASS+NOTES", "run": "2"}
+{"time": "2026-12-13T19:11:38-08:00", "item": "R060-2", "kind": "integrate-start", "pid": 97796, "note": "working level A0"}
+{"time": "2026-12-13T19:11:41-08:00", "item": "R060-2", "kind": "merged", "row": "R1"}
