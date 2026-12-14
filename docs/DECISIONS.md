@@ -60,6 +60,7 @@ win over older ones; a changed decision gets a new id that names the one it repl
 | U54 | 2026-12-14 | No performance view (internet speed, available bandwidth): the console stays light. The next piece of work is a simplified configuration of restrictions. | "no, we want this ro kwep it light. o think simplified restriction configuration could be the next one" |
 | U55 | 2026-12-14 | Look at R052-1 R1: every chart gets horizontal grid lines, each labelled with its value and unit, and a clearer legend. | "add horizontal lines with clear legands." |
 | U56 | 2026-12-14 | R052-1 (issue #10) is finished and merged first. The Trends dashboard redesign (KPIs, ranges, device analytics, heatmap, insights; the user's pasted spec) comes later as its own issue; whether the console may carry a small first-party script (U21) is decided then: "will have to change". | "Finish it first (Rec.)" + "Wait, will have to change." + "continue with merge, redesign UI comes later." |
+| U57 | 2026-12-14 | The later Trends redesign follows the user's second spec ("Lightweight Network Analytics UI Redesign"): zero JavaScript, server-rendered HTML, CSS and SVG only, GET forms and links, cached bounded aggregates, firewall first. U21 stays; the question in U56 is answered: no script. | "Zero JavaScript ... Do not use JavaScript under any circumstances." + "pfARM must remain a high-performance firewall first." |
 
 Derived: tier T3 (public exposure, auth writes, always on). Max parallel agents: 3.
 Budgets: AGENTS.md 24,000 bytes; 10 minutes per check; 7 days stale; no suite cap.
