@@ -92,6 +92,20 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Information disclosure: the top 3 shows only what the Traffic and Trends pages already show behind the login.
 - Spoofing, Repudiation, Elevation: no change; no handler, header, check or permission changes.
 
+## R060-1: Trends phase 1 (summary, ranges, one chart, device section, display offset)
+- Tampering / injection: new input is the query string of `/trends` (`range`, `dir`, `device`, `sort`, `page`). It is
+  parsed into closed enums, an IP address and a page number 1 to 4; at most 512 bytes are read; any other value gives
+  the default, and no raw query text is written to the page. Device names stay escaped by Askama; no `<script>`, no
+  `style=` attribute, and the CSP is unchanged.
+- Tampering of the history files: `daily.rs` now also parses each line's `hour` field, strictly
+  (`YYYY-MM-DDTHH:00Z`, inside the file's UTC day); the file, line, device and name limits stay.
+- Denial of service: the hourly cache holds at most 31 days x 24 hours x 65 devices (worst-case memory in
+  `daily.rs`); it is read from disk at most once an hour, and a page request never opens a history file. Range,
+  sort and page work on that bounded cache. Measured on the lab before ship (design R060-1).
+- Configuration: `display_utc_offset` is read once at start; a bad value stops the start with an error naming the key.
+- Information disclosure: the page shows only what Trends and Traffic already show behind the login.
+- Spoofing, Repudiation, Elevation: no change; the route stays GET behind the login, LAN only.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
