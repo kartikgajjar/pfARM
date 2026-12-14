@@ -1613,7 +1613,8 @@
             "Auto link needs High, no conflict and a 20-point lead; Suggestion needs Medium and a 10-point lead; otherwise a Provisional device with possible matches; every Auto link writes a Decision and Revert restores the previous state and adds a RejectedPair (tests).",
             "Scenarios A, B, C, E, F and G from design section 12 are unit tests that pass (D is checked in Phase 4); a 60-device benchmark test shows a tick at most 5 ms on this machine as a guide (the lab figure is U73); python tools/dev.py check passes."
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R070-1-R4.md"
         }
       ]
     }
