@@ -13,6 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use askama::Template;
 
+use crate::identity::keyed::{value_key, Key, ValueKey};
+
 pub const DEFAULT_LEASES_FILE: &str = "/etc/pihole/dhcp.leases";
 pub const DEFAULT_QUERY_LOG: &str = "/var/log/pihole/pihole.log";
 
@@ -36,11 +38,41 @@ pub struct Lease {
     pub mac: String,
     pub ip: IpAddr,
     pub name: Option<String>,
+    /// Keyed hash of the client-id; the id itself is never kept.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub client_id: Option<ValueKey>,
+}
+
+/// Longest client-id (decoded bytes) that is accepted.
+const MAX_CLIENT_ID: usize = 255;
+
+/// Decodes colon-separated hex; None for `*`, empty, odd, non-hex or over-long input.
+fn decode_client_id(field: &str) -> Option<Vec<u8>> {
+    if field == "*" {
+        return None;
+    }
+    let mut out = Vec::new();
+    for g in field.split(':') {
+        if g.is_empty() || g.len() > 2 || !g.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        if out.len() >= MAX_CLIENT_ID {
+            return None;
+        }
+        out.push(u8::from_str_radix(g, 16).ok()?);
+    }
+    Some(out)
 }
 
 /// Parses dnsmasq lease lines: `expiry mac ip hostname client-id`. A hostname of `*` is unknown.
-/// Lines that do not fit (for example IPv6 `duid` lines) are skipped.
+/// Lines that do not fit (for example IPv6 `duid` lines) are skipped. The client-id is not kept.
 pub fn parse_leases(text: &str) -> Vec<Lease> {
+    parse_leases_keyed(text, None)
+}
+
+/// Like `parse_leases`; with a key the client-id is kept as a keyed hash.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn parse_leases_keyed(text: &str, key: Option<&Key>) -> Vec<Lease> {
     text.lines()
         .filter_map(|line| {
             let mut f = line.split_whitespace();
@@ -48,11 +80,16 @@ pub fn parse_leases(text: &str) -> Vec<Lease> {
             let mac = f.next()?.to_ascii_lowercase();
             let ip = f.next()?.parse().ok()?;
             let name = f.next().filter(|n| *n != "*").map(str::to_string);
+            let client_id = match (key, f.next().and_then(decode_client_id)) {
+                (Some(k), Some(bytes)) => Some(value_key(k, b"client-id", &bytes)),
+                _ => None,
+            };
             Some(Lease {
                 expiry,
                 mac,
                 ip,
                 name,
+                client_id,
             })
         })
         .collect()
@@ -476,6 +513,55 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(l[1].name, None);
         assert_eq!(l[1].mac, "00:00:5e:00:53:0b");
         assert_eq!(l[2].expiry, 0);
+    }
+
+    fn cid(line: &str, key: Option<&Key>) -> Option<ValueKey> {
+        parse_leases_keyed(line, key)[0].client_id
+    }
+
+    #[test]
+    fn client_id_missing_star_and_unkeyed_give_none() {
+        let k = Key::from_bytes([7; 16]);
+        assert_eq!(cid("0 00:00:5e:00:53:0a 192.0.2.10 host-a", Some(&k)), None);
+        assert_eq!(
+            cid("0 00:00:5e:00:53:0a 192.0.2.10 host-a *", Some(&k)),
+            None
+        );
+        let valid = "0 00:00:5e:00:53:0a 192.0.2.10 host-a 11:aa:bb:cc";
+        assert!(cid(valid, Some(&k)).is_some());
+        assert_eq!(cid(valid, None), None);
+        assert_eq!(parse_leases(valid)[0].client_id, None);
+    }
+
+    #[test]
+    fn client_id_bad_forms_give_none() {
+        let k = Key::from_bytes([7; 16]);
+        for bad in [
+            "zz:01", "01:0x", "01::02", "001:02", "01:02:", ":01", "0x01",
+        ] {
+            let line = format!("0 00:00:5e:00:53:0a 192.0.2.10 host-a {bad}");
+            assert_eq!(cid(&line, Some(&k)), None, "{bad}");
+        }
+        let id = |n: usize| vec!["ab"; n].join(":");
+        let line = |n| format!("0 00:00:5e:00:53:0a 192.0.2.10 host-a {}", id(n));
+        assert!(cid(&line(255), Some(&k)).is_some());
+        assert_eq!(cid(&line(256), Some(&k)), None);
+        assert_eq!(cid(&line(1000), Some(&k)), None);
+    }
+
+    #[test]
+    fn client_id_hash_depends_on_key_and_value() {
+        let a = Key::from_bytes([1; 16]);
+        let b = Key::from_bytes([2; 16]);
+        let l1 = "0 00:00:5e:00:53:0a 192.0.2.10 h 11:aa:bb";
+        let l2 = "0 00:00:5e:00:53:0a 192.0.2.10 h 11:aa:bc";
+        assert_eq!(cid(l1, Some(&a)), cid(l1, Some(&a)));
+        assert_ne!(cid(l1, Some(&a)), cid(l1, Some(&b)));
+        assert_ne!(cid(l1, Some(&a)), cid(l2, Some(&a)));
+        assert_eq!(
+            cid(l1, Some(&a)),
+            Some(value_key(&a, b"client-id", &[0x11, 0xaa, 0xbb]))
+        );
     }
 
     #[test]
