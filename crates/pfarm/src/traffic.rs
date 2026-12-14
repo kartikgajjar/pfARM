@@ -1072,7 +1072,7 @@ fn outside_rows(stats: &Stats, now: u64) -> Vec<OutsideRow> {
 }
 
 /// Domain totals of one device (or all devices), with their app and category.
-fn domain_totals<'a>(
+pub(crate) fn domain_totals<'a>(
     stats: &'a Stats,
     now: u64,
     span: u64,

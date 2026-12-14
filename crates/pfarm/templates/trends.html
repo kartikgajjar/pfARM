@@ -1,25 +1,31 @@
 {% extends "base.html" %}
+{% macro top(t) %}
+<h4>{{ t.heading }}</h4>
+{% if t.entries.is_empty() %}<p class="note">{{ t.empty }}</p>
+{% else %}<ol class="top">{% for e in t.entries %}<li>{% if e.link.is_empty() %}{{ e.label }}{% else %}<a href="{{ e.link }}">{{ e.label }}</a>{% endif %}: {{ e.down }} down, {{ e.up }} up</li>{% endfor %}</ol>
+{% endif %}{% if !t.other.is_empty() %}<p class="note">{{ t.other }}</p>
+{% endif %}{% endmacro %}
 {% macro chart(c, one) %}
 <section>
 <h3>{% if c.link.is_empty() %}{{ c.heading }}{% else %}<a href="{{ c.link }}">{{ c.heading }}</a>{% endif %}</h3>
-{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="0 0 720 120" role="img"><title>{{ c.title }}</title><line class="axis" x1="0" y1="120" x2="720" y2="120"/><polyline class="down" points="{{ c.down }}"/><polyline class="up" points="{{ c.up }}"/></svg>
-<p class="note">Solid line: download. Dashed line: upload. {{ c.scale }}</p>
+{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="{{ c.frame.view_box }}" role="img"><title>{{ c.title }}</title>{% for g in c.grid %}<line class="grid" x1="{{ c.frame.left }}" y1="{{ g.y }}" x2="{{ c.frame.right }}" y2="{{ g.y }}"/>{% endfor %}<line class="axis" x1="{{ c.frame.left }}" y1="{{ c.frame.base }}" x2="{{ c.frame.right }}" y2="{{ c.frame.base }}"/><polyline class="down" points="{{ c.down }}"/><polyline class="up" points="{{ c.up }}"/><text class="caption" x="0" y="{{ c.frame.caption_y }}">{{ c.caption }}</text><rect class="keybox" x="{{ c.frame.box_x }}" y="{{ c.frame.box_y }}" width="{{ c.frame.box_w }}" height="{{ c.frame.box_h }}"/><line class="key-down" x1="{{ c.frame.a1 }}" y1="{{ c.frame.key_y }}" x2="{{ c.frame.a2 }}" y2="{{ c.frame.key_y }}"/><text class="key" x="{{ c.frame.at }}" y="{{ c.frame.key_y }}">Download</text><line class="key-up" x1="{{ c.frame.b1 }}" y1="{{ c.frame.key_y }}" x2="{{ c.frame.b2 }}" y2="{{ c.frame.key_y }}"/><text class="key" x="{{ c.frame.bt }}" y="{{ c.frame.key_y }}">Upload</text>{% for g in c.grid %}<text class="yl" x="{{ c.frame.y_label_x }}" y="{{ g.y }}">{{ g.text }}</text>{% endfor %}{% for l in c.x_labels %}<text class="{{ l.class }}" x="{{ l.x }}" y="{{ c.frame.x_label_y }}">{{ l.text }}</text>{% endfor %}</svg>
 {% else if c.folded %}<p class="note">This device has no 24-hour history of its own: the console keeps one for at most 64 devices and counts the others together as "other".</p>
 {% else if c.filled == 0 && one %}<p class="note">No traffic recorded for this device in the last 24 hours.</p>
 {% else %}<p class="note">Still collecting: a chart shows once two 10-minute buckets hold data.</p>
 {% endif %}
 <p>{{ c.summary }}</p>
+{% if c.drawn %}{% call top(c.top) %}{% endcall %}{% endif %}
 </section>
 {% endmacro %}
 {% macro days(c, one) %}
 <section>
 <h3>{% if c.link.is_empty() %}{{ c.heading }}{% else %}<a href="{{ c.link }}">{{ c.heading }}</a>{% endif %}</h3>
-{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="0 0 720 120" role="img"><title>{{ c.title }}</title><line class="axis" x1="0" y1="120" x2="720" y2="120"/>{% for b in c.bars %}<rect class="{{ b.class_down }}" x="{{ b.x_down }}" y="{{ b.y_down }}" width="9" height="{{ b.h_down }}"/><rect class="{{ b.class_up }}" x="{{ b.x_up }}" y="{{ b.y_up }}" width="9" height="{{ b.h_up }}"/>{% endfor %}</svg>
-<p class="note">Left bar of each day: download. Right bar: upload. {{ c.scale }}</p>
+{% if c.drawn %}<svg class="{{ c.class_name }}" viewBox="{{ c.frame.view_box }}" role="img"><title>{{ c.title }}</title>{% for g in c.grid %}<line class="grid" x1="{{ c.frame.left }}" y1="{{ g.y }}" x2="{{ c.frame.right }}" y2="{{ g.y }}"/>{% endfor %}<line class="axis" x1="{{ c.frame.left }}" y1="{{ c.frame.base }}" x2="{{ c.frame.right }}" y2="{{ c.frame.base }}"/>{% for b in c.bars %}<rect class="{{ b.class_down }}" x="{{ b.x_down }}" y="{{ b.y_down }}" width="9" height="{{ b.h_down }}"/><rect class="{{ b.class_up }}" x="{{ b.x_up }}" y="{{ b.y_up }}" width="9" height="{{ b.h_up }}"/>{% endfor %}<text class="caption" x="0" y="{{ c.frame.caption_y }}">{{ c.caption }}</text><rect class="keybox" x="{{ c.frame.box_x }}" y="{{ c.frame.box_y }}" width="{{ c.frame.box_w }}" height="{{ c.frame.box_h }}"/><rect class="key-down" x="{{ c.frame.a1 }}" y="{{ c.frame.key_rect_y }}" width="30" height="14"/><text class="key" x="{{ c.frame.at }}" y="{{ c.frame.key_y }}">Download, left bar</text><rect class="key-up" x="{{ c.frame.b1 }}" y="{{ c.frame.key_rect_y }}" width="30" height="14"/><text class="key" x="{{ c.frame.bt }}" y="{{ c.frame.key_y }}">Upload, right bar</text>{% for g in c.grid %}<text class="yl" x="{{ c.frame.y_label_x }}" y="{{ g.y }}">{{ g.text }}</text>{% endfor %}{% for l in c.x_labels %}<text class="{{ l.class }}" x="{{ l.x }}" y="{{ c.frame.x_label_y }}">{{ l.text }}</text>{% endfor %}</svg>
 {% else if one %}<p class="note">No traffic recorded for this device in the history files of the last 30 days.</p>
 {% else %}<p class="note">No traffic in the history files of the last 30 days.</p>
 {% endif %}
 <p>{{ c.summary }}</p>
+{% if c.drawn %}{% call top(c.top) %}{% endcall %}{% endif %}
 </section>
 {% endmacro %}
 {% block title %}Trends{% endblock %}

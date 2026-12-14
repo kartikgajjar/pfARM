@@ -1,0 +1,92 @@
+{
+  "item": "R052-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "4f8ed5326ee2d68161fbdb52d1dcd1968a0e795670488748a9509cae36356d5c",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "7af312b02077f6cabf630f5535ff5bbed2d36d5a",
+    "Cargo.toml": "9a5e38c6148dd020c345828a186f6805445fdd1f",
+    "crates/pfarm/src/daily.rs": "0f89f80cbc70d9ed9972da7ff489ff183a0c3f22",
+    "crates/pfarm/src/traffic.rs": "f835e3609dc5159bde4f39d4ffd8c82cdbf0f8bc",
+    "crates/pfarm/src/trends.rs": "c237bed86b39760324c3acf16ba30ad24586461a",
+    "crates/pfarm/static/style.css": "1df19fdd3228968573655a73d905c141987349e7",
+    "crates/pfarm/templates/trends.html": "6bb32a11c6a0e5c647f47c2e6c7a2ec61573c567"
+  },
+  "head": "58449a20fa7ad477194097e5b563d31572fa94ad",
+  "checked": [
+    {
+      "bar": "Legend in every chart names Download and Upload as SVG <text> next to a style sample (solid/dashed line on 24-hour, 'left bar'/'right bar' on 30-day); <title> stays",
+      "result": "met",
+      "evidence": "templates/trends.html chart macro: line.key-down + 'Download', line.key-up + 'Upload'; days macro: rect.key-down + 'Download, left bar', rect.key-up + 'Upload, right bar'; <title> kept. Tests every_24_hour_chart_has_a_legend_and_axis_labels and every_30_day_chart_has_a_legend_and_axis_labels (overview and ?device=)."
+    },
+    {
+      "bar": "Vertical (0 and top value with unit) and horizontal (first/middle/last HH:MM UTC or date) axis labels as <text> in viewBox margins",
+      "result": "met",
+      "evidence": "trends.rs frame(): LEFT=112, TOP=34, BOTTOM=34 margins, plot shifted by LEFT/TOP in points() and day_chart(); x_labels at 0, 1/4, 1/2, 3/4, last; caption '{max} per 10 minutes' / 'per day'; yl '0' and max_text. Test labels_sit_in_the_margins_and_small_ones_are_readable checks positions; assert_labels checks >=3 xl and >=2 yl."
+    },
+    {
+      "bar": "Small chart labels sized in viewBox units, >= 11 px at 30rem, arithmetic shown",
+      "result": "met",
+      "evidence": "trends.rs SMALL_LABEL=20 comment: 480/842 units -> 11.4 px; const assert SMALL_LABEL*SMALL_MAX_PX/VIEW_W >= 11; style.css 'svg.chart.small text { font-size: 20px; }' with comment."
+    },
+    {
+      "bar": "'Solid line... Scale...' and 'Left bar... Scale...' sentences gone; totals and peak line stays",
+      "result": "met",
+      "evidence": "trends.html removed both <p class=\"note\"> lines; scale field removed; tests assert !contains('Solid line'), ('Scale:'), ('Left bar of each day') and keep '24-hour total:', 'Busiest day:' assertions."
+    },
+    {
+      "bar": "Top 3 under each chart, amounts, ordered by total with fixed tie-break, four kinds",
+      "result": "met",
+      "evidence": "ranked_devices (trends.rs:398 total desc then IP), month top sort (trends.rs:691), busiest_days (trends.rs:588, earlier day on tie), domain_totals sort (traffic.rs:1116, domain name on tie). WAN entries linked to /trends?device=. Tests the_24_hour_wan_top_3..., the_24_hour_device_top_3... (overview and one view), the_30_day_wan_top_3..., the_30_day_device_top_3..._with_ties_by_date."
+    },
+    {
+      "bar": "'other' never takes a place; a line when it would rank in top 3; no padding; empty says no traffic yet",
+      "result": "met",
+      "evidence": "device_top: entries from real devices only, other_line when fewer than 3 devices have total >= other; daily.rs adds Day.other from OTHER lines. Tests other_never_takes_a_place_but_gets_a_line_when_it_would_rank, the_30_day_wan_top_3_lists_devices_and_the_other_line, fewer_than_three_entries_are_not_padded_and_none_says_so, a_30_day_top_3_without_devices_says_there_is_no_traffic_yet."
+    },
+    {
+      "bar": "Computed on request from held data; no new timer, file I/O, store, crate, JS; assert_plain_svg_page passes",
+      "result": "met",
+      "evidence": "Only reuse of stats.devices.totals, domain_totals (made pub(crate)), Daily days already read; Day.other filled in the existing add_line parse. No Cargo dependency change. New tests call assert_plain_svg_page on both views; template adds no style=, script or href inside svg."
+    },
+    {
+      "bar": "Tests cover legend/axis per chart kind, four top 3 lists, fewer/none, other line, escaped < > name",
+      "result": "met",
+      "evidence": "Tests listed above plus a_device_name_with_markup_is_escaped_in_a_top_3_entry (&#60;i&#62;...)."
+    },
+    {
+      "bar": "Version 0.6.0 in Cargo.toml, Cargo.lock 0.6.0 for three workspace crates only; diff limited to crates/, Cargo.toml, Cargo.lock",
+      "result": "met",
+      "evidence": "Diff: Cargo.toml workspace.package version 0.6.0; Cargo.lock changes only pfarm, pfarm-classify, pfarm-helper versions; other files under crates/pfarm only."
+    },
+    {
+      "bar": "python tools/dev.py check passes (fmt, clippy -D warnings, cargo test --all)",
+      "result": "not met",
+      "evidence": "fmt, clippy and cargo test passed on Windows, but the Linux proof (tools/linux_proof.py) exited 1: trends::tests::labels_sit_in_the_margins_and_small_ones_are_readable panicked at trends.rs:1537 (NotFound reading static/style.css). The test uses compile-time env!(\"CARGO_MANIFEST_DIR\") only, while the existing style_sheet_has_the_chart_classes_and_dashed_upload (trends.rs:1546) first reads the runtime variable. cargo test --all as run by CI on Linux fails the same way."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "labels_sit_in_the_margins_and_small_ones_are_readable reads style.css through env!(\"CARGO_MANIFEST_DIR\") only, and the Linux proof fails with NotFound at trends.rs:1537. Fix: resolve the directory as the existing test does (std::env::var(\"CARGO_MANIFEST_DIR\").unwrap_or_else(|_| env!(...).to_string())), or include_str!(\"../static/style.css\"), then rerun linux_proof."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/trends.rs",
+      "text": "Legend positions are fixed offsets (key at 310/250 plus up to 276 units). This is fine at the current 842-unit viewBox but may overlap the caption if a long max value is shown. Check it visually with a large value."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/daily.rs",
+      "text": "Day gains a public field 'other'. Every other constructor of Day in the crate compiles, so nothing is missed, but the history-file format itself is unchanged (it is read only), which is consistent with 'no new file read or write'."
+    }
+  ],
+  "evidence": ".factory/evidence/R052-1-R1-1",
+  "time": "2026-12-13T14:09:17-08:00",
+  "cause": "test-harness"
+}
