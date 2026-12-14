@@ -18,11 +18,13 @@ mod chart;
 mod devices;
 mod drill;
 mod heat;
+mod insights;
 mod spark;
 pub use chart::{range_chart, RangeChart};
 pub use devices::DeviceSection;
 pub use drill::{build as drill, Drill};
 pub use heat::page_heat;
+pub use insights::{view as findings_view, FindingsView};
 
 /// Devices in the ranked top list of the device section.
 pub(crate) const TOP_DEVICES: usize = 5;
@@ -99,6 +101,8 @@ pub struct TrendsPage {
     pub heat: Option<heat::Heatmap>,
     /// The one-device page: the daily totals and the note on missing history of its own.
     pub drill: Option<Drill>,
+    /// The findings at the top, set by `Traffic::trends_with` from the snapshot.
+    pub findings: Option<FindingsView>,
     /// "2026-12-11 10:00 (UTC)": when the hourly cache was read (empty: not set).
     pub updated: String,
     /// The link to this very page, built from the parsed query (never the raw query string).
@@ -134,6 +138,7 @@ pub fn page(stats: &Stats, wan_configured: bool, device: Option<IpAddr>) -> Tren
         devices: None,
         heat: None,
         drill: None,
+        findings: None,
         updated: String::new(),
         refresh: String::new(),
         csrf: crate::web::Csrf::default(),

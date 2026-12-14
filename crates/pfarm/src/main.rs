@@ -7,6 +7,7 @@ mod cred;
 mod daily;
 mod devices;
 mod dnslog;
+mod findings;
 mod handshakes;
 mod health;
 mod helper_client;

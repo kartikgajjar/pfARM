@@ -19,6 +19,9 @@
 //! - `series`: the 7 display days before today and today so far, per device (the busiest
 //!   `MAX_SERIES_DEVICES` over those days), with the present hours of each day.
 //!
+//! - `findings`: the insights of `findings.rs`, made from the aggregates above at the end of
+//!   `build` (no second pass over the files).
+//!
 //! Not built here: the heatmap of one device. Choosing its devices needs the device totals
 //! first, so it would be a second pass over the hours; `trends/heat.rs` makes those cells on the
 //! request, from the cached hours of the same window.
@@ -30,6 +33,7 @@ use std::net::IpAddr;
 
 use crate::config::UtcOffset;
 use crate::daily::{self, Daily};
+use crate::findings::{self, DeviceFindings, Finding, Findings};
 use crate::history::{self, DAY, HOUR, MAX_DEVICES};
 
 /// Display days in `days`: the `DAYS` shown and the one before them.
@@ -103,6 +107,8 @@ pub struct Snapshot {
     /// [weekday, Monday = 0][hour of the display day].
     pub heat: [[Cell; 24]; 7],
     pub series: Series,
+    /// The findings (R060-3), made at the end of `build`; a request only reads them.
+    pub findings: Findings,
 }
 
 /// The most memory a snapshot holds beyond its `Daily` (bytes, sizes of the parts).
@@ -110,7 +116,9 @@ pub const WORST_CASE_BYTES: usize = std::mem::size_of::<Snapshot>()
     + SNAPSHOT_DAYS
         * (std::mem::size_of::<Day>()
             + MAX_DAY_DEVICES * std::mem::size_of::<(IpAddr, [u64; 2])>())
-    + MAX_SERIES_DEVICES * std::mem::size_of::<(IpAddr, [[u64; 2]; SERIES_DAYS])>();
+    + MAX_SERIES_DEVICES * std::mem::size_of::<(IpAddr, [[u64; 2]; SERIES_DAYS])>()
+    + findings::MAX_OVERVIEW * std::mem::size_of::<Finding>()
+    + MAX_DEVICES * std::mem::size_of::<DeviceFindings>();
 const _: () = assert!(WORST_CASE_BYTES < 1024 * 1024);
 
 #[cfg(test)]
@@ -224,6 +232,8 @@ pub fn build(daily: Daily, now: u64, offset: UtcOffset) -> Snapshot {
     list.truncate(MAX_SERIES_DEVICES);
     list.shrink_to_fit();
     series.devices = list;
+    // The findings read the aggregates above and at most the last 24 cached hours by lookup.
+    let findings = findings::compute(&days, &heat, &daily, today, now, offset);
     Snapshot {
         daily,
         built_at: now,
@@ -232,6 +242,7 @@ pub fn build(daily: Daily, now: u64, offset: UtcOffset) -> Snapshot {
         days,
         heat,
         series,
+        findings,
     }
 }
 
@@ -565,7 +576,9 @@ mod tests {
                 .map(|d| d.devices.capacity() * std::mem::size_of::<(IpAddr, [u64; 2])>())
                 .sum::<usize>()
             + s.series.devices.capacity()
-                * std::mem::size_of::<(IpAddr, [[u64; 2]; SERIES_DAYS])>();
+                * std::mem::size_of::<(IpAddr, [[u64; 2]; SERIES_DAYS])>()
+            + s.findings.overview.capacity() * std::mem::size_of::<Finding>()
+            + s.findings.per_device.capacity() * std::mem::size_of::<DeviceFindings>();
         assert!(held <= WORST_CASE_BYTES, "{held} > {WORST_CASE_BYTES}");
         assert!(held < 1024 * 1024, "{held}");
         assert!(s.days.iter().all(|d| d.devices.len() <= MAX_DAY_DEVICES));
