@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.8.0 (2026-12-14)
+
+R070-1: Device identity and private MAC detection (#12)
+
+- MAC bit classification and lease client-id parsing
+- Identity registry: model, caps, atomic file, .prev, migration and seed, retention
+- Collectors: leases, ARP, IPv6 neighbours, change detection, coalescing queue, Health counters
+- Correlation engine with the Phase 1 signals; scenarios A to G as tests
+- Version 0.8.0
+
 ## v0.7.0 (2026-12-13)
 
 R060-1: Trends phase 1, presentation: summary, stacked SVG charts, range and direction, one device section, last updated (#11)
