@@ -609,10 +609,10 @@ mod tests {
         Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n])
     }
 
-    /// A private MAC: the documentation range 00:00:5e:00:53:xx with the locally administered
-    /// bit set (a private MAC cannot lie inside the /24 itself).
-    fn private(n: u8) -> Mac {
-        Mac([0x02, 0x00, 0x5e, 0x00, 0x53, n])
+    /// Marks an interface as a private MAC. Its address stays in the documentation range
+    /// 00:00:5e:00:53:xx (which has no locally administered bit), so the type is set by hand.
+    fn make_private(i: &mut Interface) {
+        i.kind = MacBits::LocalUnicast;
     }
 
     fn device(n: u16, label: Option<&str>) -> Device {
@@ -762,7 +762,7 @@ mod tests {
         // 6: archived, online.
         let specs: [(u16, Mac, u64, Option<&str>); 6] = [
             (1, hw(1), NOW - 10, Some("Device A")),
-            (2, private(2), NOW - 20, Some("Device B")),
+            (2, hw(2), NOW - 20, Some("Device B")),
             (3, hw(3), NOW - 3600, Some("Device C")),
             (4, hw(4), NOW - 7200, Some("Device D")),
             (5, hw(5), NOW - 7200, Some("Device E")),
@@ -773,6 +773,7 @@ mod tests {
             reg.interfaces
                 .push(iface(n, mac, seen, Some(&format!("192.0.2.{n}"))));
         }
+        make_private(&mut reg.interfaces[1]);
         reg.devices[5].archived = true;
         reg.devices[2].approval = Approval::Approved;
         reg.devices[3].approval = Approval::Ignored;
@@ -1113,20 +1114,19 @@ mod tests {
             }
             reg.devices.push(dev);
             for k in 0..(1024 / n.max(1)).clamp(1, 4) {
-                // 256 devices times four interfaces do not fit in one /24: the first two come
-                // from 00:00:5e:00:53:xx (plain and with the local bit), the others repeat that
-                // prefix with the local bit and the interface number in the fourth byte.
-                let mac = match k {
-                    0 => private(d as u8),
-                    1 => hw(d as u8),
-                    _ => Mac([0x02, 0x00, 0x5e, k as u8, 0x53, d as u8]),
-                };
+                // Every MAC comes from 00:00:5e:00:53:xx. 256 devices times four interfaces do
+                // not fit in one /24, so at the cap the last byte repeats; devices stay distinct
+                // by id, which is all this timing test needs.
+                let mac = hw((d * 4 + k) as u8);
                 let mut i = iface(
                     dn,
                     mac,
                     NOW - (d as u64 * 37) % 4000 - k as u64,
                     Some(&format!("192.0.2.{}", d % 250 + 1)),
                 );
+                if k == 0 {
+                    make_private(&mut i);
+                }
                 if k == 1 {
                     i.link = Link::Auto {
                         score: 90,

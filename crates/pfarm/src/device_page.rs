@@ -878,6 +878,51 @@ mod tests {
         assert_eq!(html.matches("approximate revert").count(), 1);
     }
 
+    /// Bar 4: an old merge, followed by a newer decision on an interface the merge moved, is
+    /// labelled "approximate revert" and keeps its Revert button.
+    #[test]
+    fn approximate_label_on_an_old_merge_revert() {
+        let reg = small();
+        let mut merge = decision(1, None);
+        merge.action = "merge".to_string();
+        merge.undo = Some(Undo {
+            op: Op::Merge(Move {
+                from: id(2),
+                to: id(1),
+                moved: Moved {
+                    interfaces: vec![(hw(2), Link::Admin)],
+                    ..Moved::default()
+                },
+                archive_from: Some(false),
+                suggestions: Vec::new(),
+                possible: Vec::new(),
+            }),
+            reversed: false,
+        });
+        let newer = decision(
+            2,
+            Some(Op::Reject(Reject {
+                device: id(1),
+                interface: hw(2),
+                evicted: None,
+                suggestions: Vec::new(),
+                possible: Vec::new(),
+            })),
+        );
+        let out = Outside {
+            decisions: vec![merge, newer],
+            ..Outside::default()
+        };
+        let page = page_of(&reg, &out);
+        let by: HashMap<u64, &DecisionRow> = page.decisions.iter().map(|d| (d.id, d)).collect();
+        assert!(by[&1].can_revert);
+        assert!(by[&1].approximate);
+        assert!(!by[&2].approximate);
+        let html = page.render().unwrap();
+        assert_eq!(html.matches("approximate revert").count(), 1);
+        assert!(html.contains("/devices/decisions/1/revert"));
+    }
+
     #[test]
     fn not_put_back_count_is_shown() {
         let reg = small();
@@ -948,8 +993,9 @@ mod tests {
     fn interfaces_show_type_link_and_joined() {
         let mut reg = small();
         reg.interfaces[0].link = Link::AdminSplit;
-        let private = Mac([0x02, 0x00, 0x5e, 0x00, 0x53, 9]);
-        let mut i = iface(1, private);
+        // In-range MAC; the private type is set by hand (the /24 has no locally administered bit).
+        let mut i = iface(1, hw(9));
+        i.kind = mac::MacBits::LocalUnicast;
         i.link = Link::Suggested { score: 55 };
         reg.interfaces.push(i);
         let page = page_of(&reg, &Outside::default());
@@ -1035,9 +1081,9 @@ mod tests {
     #[test]
     fn words_of_the_page() {
         let (mut reg, out) = at_caps();
-        let private = Mac([0x02, 0x00, 0x5e, 0x00, 0x53, 200]);
-        reg.interfaces[0].mac = private;
-        reg.interfaces[0].kind = crate::identity::mac::classify(&private);
+        // In-range MAC; the private type is set by hand (the /24 has no locally administered bit).
+        reg.interfaces[0].mac = hw(200);
+        reg.interfaces[0].kind = mac::MacBits::LocalUnicast;
         // One decision older than a newer one on the same interface: approximate.
         let mut out = out;
         out.decisions

@@ -13,7 +13,7 @@
 {% endif %}
 
 <h2>Name</h2>
-<form method="post" action="/devices/{{ id }}/rename"><input type="hidden" name="csrf" value="{{ csrf }}"><label class="inline">Name <input type="text" name="label" value="{{ label }}" maxlength="64" required></label> <button type="submit">Rename</button></form>
+<form method="post" action="/devices/{{ id }}/rename"><input type="hidden" name="csrf" value="{{ csrf }}"><label class="inline">Name <input type="text" name="label" value="{{ label }}" maxlength="48" required></label> <button type="submit">Rename</button></form>
 {% if let Some(h) = hint %}<p class="note">Possible name: {{ h.maker }} (from {{ h.matched }} of {{ h.total }} lookups). It is only a guess from the DNS names this device looks up.</p>
 <form method="post" action="/devices/{{ id }}/rename"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="label" value="{{ h.maker }}"><button type="submit">Use this name</button></form>
 {% endif %}
