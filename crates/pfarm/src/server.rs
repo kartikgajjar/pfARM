@@ -359,7 +359,7 @@ fn plain_reply(head: &[u8], listen: Option<SocketAddr>) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Writes all of `data` (tokio's io-util feature is not enabled); the caller drops the stream after.
+/// Writes all of `data` (tokio's io-util feature is not enabled).
 async fn write_all(stream: &TcpStream, mut data: &[u8]) -> std::io::Result<()> {
     while !data.is_empty() {
         stream.writable().await?;
@@ -370,6 +370,35 @@ async fn write_all(stream: &TcpStream, mut data: &[u8]) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Most bytes the plain path reads and discards after its reply.
+const PLAIN_DRAIN_MAX: usize = 64 * 1024;
+
+/// After the plain reply: shuts down the write side (FIN), then reads and discards what the client
+/// still sends (a request body) until EOF or `PLAIN_DRAIN_MAX` bytes, so the close does not reset
+/// the connection and lose the reply. The caller bounds it by the deadline and drops the stream.
+async fn shutdown_and_drain(stream: &mut TcpStream) {
+    use tokio::io::AsyncWrite;
+    if std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_shutdown(cx))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let mut buf = vec![0u8; 4096];
+    let mut total = 0;
+    while total < PLAIN_DRAIN_MAX {
+        if stream.readable().await.is_err() {
+            return;
+        }
+        match stream.try_read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => total += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(_) => return,
+        }
+    }
 }
 
 /// What the first byte of a connection says.
@@ -429,11 +458,13 @@ async fn accept_loop(
         tokio::spawn(async move {
             let _permit = permit;
             let _slot = slot;
+            // One deadline for the peek, the TLS accept and the whole plain path.
             let deadline = tokio::time::Instant::now() + limits.handshake;
+            let mut stream = stream;
             match classify(&stream, deadline).await {
                 Start::Tls => {
                     let Ok(Ok(tls)) =
-                        tokio::time::timeout(limits.handshake, acceptor.accept(stream)).await
+                        tokio::time::timeout_at(deadline, acceptor.accept(stream)).await
                     else {
                         return;
                     };
@@ -441,7 +472,12 @@ async fn accept_loop(
                 }
                 Start::Plain(head) => {
                     let reply = plain_reply(&head, listen);
-                    let _ = tokio::time::timeout_at(deadline, write_all(&stream, &reply)).await;
+                    if let Ok(Ok(())) =
+                        tokio::time::timeout_at(deadline, write_all(&stream, &reply)).await
+                    {
+                        let _ = tokio::time::timeout_at(deadline, shutdown_and_drain(&mut stream))
+                            .await;
+                    }
                 }
                 Start::Close => {}
             }
@@ -593,20 +629,51 @@ mod tests {
             .expect("ninth connection was closed at once");
         assert!(matches!(refused, Ok(0) | Err(_)));
 
-        // A slot is freed when a connection ends; the next connection is then kept open.
+        // A slot is freed when a connection ends. The freed slot is shown by an answer: a plain
+        // request on a kept connection gets the 301, a refused one reads EOF (or a reset) with no
+        // bytes. No read window decides it; the whole retry is bounded by 5 s.
         drop(held.pop());
-        let mut accepted = false;
-        for _ in 0..50 {
-            let next = TcpStream::connect(addr).await.unwrap();
-            let r =
-                tokio::time::timeout(Duration::from_millis(100), read_some(&next, &mut buf)).await;
-            if r.is_err() {
-                accepted = true;
-                break;
+        let answered = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let next = TcpStream::connect(addr).await.unwrap();
+                try_send(&next, b"GET / HTTP/1.1\r\nHost: 192.0.2.1\r\n\r\n").await;
+                let seen = read_until_close(&next).await;
+                if seen.starts_with(b"HTTP/1.1 301") {
+                    return;
+                }
+                assert!(seen.is_empty(), "unexpected reply {seen:?}");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(answered.is_ok(), "freed slot never answered within 5 s");
+        task.abort();
+    }
+
+    /// Like `send`, but a refused connection may fail the write: errors end it quietly.
+    async fn try_send(s: &TcpStream, mut data: &[u8]) {
+        while !data.is_empty() {
+            if s.writable().await.is_err() {
+                return;
+            }
+            match s.try_write(data) {
+                Ok(n) => data = &data[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => return,
             }
         }
-        assert!(accepted, "slot was not freed");
-        task.abort();
+    }
+
+    /// Everything read until EOF or an error (a reset), with no time limit of its own.
+    async fn read_until_close(s: &TcpStream) -> Vec<u8> {
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 512];
+        loop {
+            match read_some(s, &mut chunk).await {
+                Ok(0) | Err(_) => return seen,
+                Ok(n) => seen.extend_from_slice(&chunk[..n]),
+            }
+        }
     }
 
     /// A running `accept_loop` on 127.0.0.1:0 with its certificate (PEM).
@@ -750,6 +817,8 @@ mod tests {
         for cert in CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
             roots.add(cert.unwrap()).unwrap();
         }
+        // rustls deprecates `crypto::ring::default_provider` (no post-quantum key exchange); the
+        // server uses the same ring provider, and this test client only needs to reach it.
         #[allow(deprecated)]
         let provider = ring::default_provider();
         let config = ClientConfig::builder_with_provider(Arc::new(provider))
@@ -812,17 +881,61 @@ mod tests {
     #[tokio::test]
     async fn silent_or_unfinished_plain_client_is_closed_within_the_handshake_limit() {
         let (addr, _, task) = listening(handshake_ms(300)).await;
+        // The close is bounded by the limit plus 1 s.
+        let within = Duration::from_millis(300 + 1000);
         // Sends nothing.
         let silent = TcpStream::connect(addr).await.unwrap();
-        assert!(read_to_close(&silent, Duration::from_secs(5))
-            .await
-            .is_empty());
+        assert!(read_to_close(&silent, within).await.is_empty());
         // Starts a head and never ends it.
         let slow = TcpStream::connect(addr).await.unwrap();
         send(&slow, b"GET / HTTP/1.1\r\nHost: 192.0.2.1\r\n").await;
-        assert!(read_to_close(&slow, Duration::from_secs(5))
-            .await
-            .is_empty());
+        assert!(read_to_close(&slow, within).await.is_empty());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn late_tls_start_then_stall_is_closed_within_one_handshake_limit() {
+        // The TLS accept after the peek runs under the deadline taken before the peek: a client
+        // that sends 0x16 after 0.7 of the limit and stalls is closed about one limit from
+        // connect, not two.
+        let limit = Duration::from_millis(1000);
+        let (addr, _, task) = listening(handshake_ms(1000)).await;
+        let start = tokio::time::Instant::now();
+        let client = TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(limit * 7 / 10).await;
+        send(&client, &[0x16]).await;
+        let left = (limit * 3 / 2).saturating_sub(start.elapsed());
+        assert!(read_to_close(&client, left).await.is_empty());
+        assert!(start.elapsed() < limit * 3 / 2, "closed after 1.5 limits");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn plain_post_with_a_body_gets_the_whole_redirect_then_eof() {
+        let (addr, _, task) = listening(Limits::DEFAULT).await;
+        let client = TcpStream::connect(addr).await.unwrap();
+        let mut request =
+            b"POST /login HTTP/1.1\r\nHost: 192.0.2.1:8443\r\nContent-Length: 16384\r\n\r\n"
+                .to_vec();
+        request.resize(request.len() + 16384, b'a');
+        send(&client, &request).await;
+        // Read until the reply is complete, then the next read must be EOF (Ok(0)), not a reset.
+        let expected: &[u8] = b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://192.0.2.1:8443/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 512];
+        let end = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match read_some(&client, &mut chunk).await {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => seen.extend_from_slice(&chunk[..n]),
+                    Err(e) => return Err(e),
+                }
+            }
+        })
+        .await
+        .expect("server did not close in time");
+        assert_eq!(seen, expected);
+        assert!(end.is_ok(), "reset instead of EOF: {end:?}");
         task.abort();
     }
 
