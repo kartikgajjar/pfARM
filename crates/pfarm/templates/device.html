@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ name }}{% endblock %}
+{% block content %}
+<h1>{{ name }}</h1>
+<p><a href="/devices">All devices</a></p>
+
+<h2>State</h2>
+<p>Identity: {{ identity }}. Approval: {{ approval }}.{% if archived %} <span class="badge">archived</span>{% endif %}</p>
+<form method="post" action="/devices/{{ id }}/approve" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Approve</button></form>
+<form method="post" action="/devices/{{ id }}/ignore" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Ignore</button></form>
+{% if archived %}<form method="post" action="/devices/{{ id }}/unarchive" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Unarchive</button></form>
+{% else %}<form method="post" action="/devices/{{ id }}/archive" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Archive</button></form>
+{% endif %}
+
+<h2>Name</h2>
+<form method="post" action="/devices/{{ id }}/rename"><input type="hidden" name="csrf" value="{{ csrf }}"><label class="inline">Name <input type="text" name="label" value="{{ label }}" maxlength="64" required></label> <button type="submit">Rename</button></form>
+{% if let Some(h) = hint %}<p class="note">Possible name: {{ h.maker }} (from {{ h.matched }} of {{ h.total }} lookups). It is only a guess from the DNS names this device looks up.</p>
+<form method="post" action="/devices/{{ id }}/rename"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="label" value="{{ h.maker }}"><button type="submit">Use this name</button></form>
+{% endif %}
+
+<h2>Interfaces</h2>
+{% if interfaces.is_empty() %}<p class="note">No interfaces.</p>
+{% else %}<div class="scroll"><table class="devices">
+<thead><tr><th>MAC</th><th>MAC type</th><th>Link</th><th>First seen</th><th>Last seen</th><th></th></tr></thead>
+<tbody>
+{% for i in interfaces %}<tr><td>{{ i.mac }}</td><td>{{ i.mac_type }}</td><td>{{ i.link }}{% if i.joined %} <span class="badge">joined automatically</span>{% endif %}</td><td>{{ i.first_seen }}</td><td>{{ i.last_seen }}</td><td>{% if i.can_split %}<form method="post" action="/devices/{{ id }}/split"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="interface" value="{{ i.mac }}"><button type="submit">Split out</button></form>{% endif %}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+<p class="note">A Private MAC is a random address a phone or laptop uses in place of its Hardware MAC. An interface joined automatically was linked by pfARM; split it out if it is not the same device.</p>
+<h3>MAC history</h3>
+{% if mac_history.is_empty() %}<p class="note">No MAC history.</p>
+{% else %}<div class="scroll"><table class="devices">
+<thead><tr><th>MAC</th><th>From</th><th>To</th></tr></thead>
+<tbody>
+{% for m in mac_history %}<tr><td>{{ m.0 }}</td><td>{{ m.1 }}</td><td>{{ m.2 }}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+
+<h2>Address history</h2>
+{% for i in interfaces %}<h3>{{ i.mac }}</h3>
+{% if i.ips.is_empty() %}<p class="note">No addresses.</p>
+{% else %}<div class="scroll"><table class="devices">
+<thead><tr><th>Address</th><th>From</th><th>To</th><th>Source</th></tr></thead>
+<tbody>
+{% for s in i.ips %}<tr><td>{{ s.0 }}</td><td>{{ s.1 }}</td><td>{{ s.2 }}</td><td>{{ s.3 }}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% endfor %}
+
+<h2>Network</h2>
+{% if net.is_empty() %}<p class="note">Nothing to show.</p>
+{% else %}<div class="scroll"><table class="devices">
+<thead><tr><th>MAC</th><th>Address</th><th>Lease host name</th><th>Lease expires</th><th>ARP</th><th>DNS queries</th><th>Blocked</th></tr></thead>
+<tbody>
+{% for n in net %}<tr><td>{{ n.mac }}</td><td>{{ n.ip }}</td><td>{{ n.lease_name }}</td><td>{{ n.lease_expiry }}</td><td>{{ n.arp }}</td><td>{{ n.queries }}</td><td>{{ n.blocked }}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+
+<h2>Evidence</h2>
+{% if evidence.is_empty() %}<p class="note">No evidence.</p>
+{% else %}<div class="scroll"><table class="devices">
+<thead><tr><th>Kind</th><th>Value</th><th>Weight</th><th>Seen</th><th>Last seen</th></tr></thead>
+<tbody>
+{% for e in evidence %}<tr><td>{{ e.kind }}</td><td>{{ e.value }}</td><td>{{ e.weight }}</td><td>{{ e.count }}</td><td>{{ e.last_seen }}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+
+<h2>Conflicts</h2>
+{% if conflicts.is_empty() %}<p class="note">No conflicts.</p>
+{% else %}<ul>{% for c in conflicts %}<li>{{ c }}</li>{% endfor %}</ul>
+{% endif %}
+
+<h2>Possible matches</h2>
+<p class="note">A possible match is an interface that may be the same device as this one. Confirm joins it; Reject keeps them apart.</p>
+{% if matches.is_empty() %}<p class="note">No possible matches.</p>
+{% else %}<div class="scroll"><table class="devices">
+<thead><tr><th>Interface</th><th>On device</th><th>May join</th><th>Score</th><th></th></tr></thead>
+<tbody>
+{% for m in matches %}<tr><td>{{ m.interface }}</td><td><a href="/devices/{{ m.owner_id }}">{{ m.owner }}</a></td><td><a href="/devices/{{ m.target_id }}">{{ m.target }}</a></td><td>{{ m.score }}</td><td><form method="post" action="/devices/{{ m.target_id }}/confirm" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="interface" value="{{ m.interface }}"><button type="submit">Confirm</button></form> <form method="post" action="/devices/{{ m.target_id }}/reject" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="interface" value="{{ m.interface }}"><button type="submit">Reject</button></form></td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% if !targets.is_empty() %}<form method="post" action="/devices/{{ id }}/merge"><input type="hidden" name="csrf" value="{{ csrf }}"><label class="inline">Merge into <select name="into">{% for t in targets %}<option value="{{ t.0 }}">{{ t.1 }}</option>{% endfor %}</select></label> <button type="submit">Merge</button></form>
+{% endif %}
+
+<h2>Decisions</h2>
+{% if decisions.is_empty() %}<p class="note">No decisions.</p>
+{% else %}<div class="scroll"><table class="devices">
+<thead><tr><th>When</th><th>By</th><th>Action</th><th>Before</th><th>After</th><th></th></tr></thead>
+<tbody>
+{% for d in decisions %}<tr><td>{{ d.at }}</td><td>{{ d.actor }}</td><td>{{ d.action }}</td><td>{{ d.before }}</td><td>{{ d.after }}{% if d.not_put_back > 0 %} <span class="error">{{ d.not_put_back }} entries could not be put back.</span>{% endif %}</td><td>{% if d.reverted %}<span class="note">reverted</span>{% endif %}{% if d.failed %}<span class="note">not saved</span>{% endif %}{% if d.can_revert %}<form method="post" action="/devices/decisions/{{ d.id }}/revert"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="device" value="{{ id }}"><button type="submit">Revert</button></form>{% if d.approximate %} <span class="note">approximate revert: newer changes touch the same interfaces</span>{% endif %}{% endif %}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+
+<h2>Policy</h2>
+<p class="note">Not available: pfARM is read-only.</p>
+{% endblock %}

@@ -27,6 +27,7 @@ use pfarm_classify::engine::{self, Flow as EngineFlow, Known, Transport};
 use crate::apps::{self, Apps};
 use crate::conntrack::{self, Flow, FlowTracker};
 use crate::daily::Daily;
+use crate::dnsclients::{self, DnsClients};
 use crate::dnslog::{DnsAnswers, LogTail};
 use crate::handshakes::{self, Names};
 use crate::history::{self, FlowMark, HistoryFile, NameFrom, Stats, DAY, HOUR, OTHER};
@@ -224,6 +225,8 @@ pub struct Core {
     tracker: FlowTracker,
     tail: LogTail,
     dns: DnsAnswers,
+    /// DNS counts per client address (the detail page, U76 and U78).
+    clients: DnsClients,
     rdns: RdnsCache,
     names: Names,
     pub stats: Stats,
@@ -249,6 +252,7 @@ impl Core {
             tracker: FlowTracker::default(),
             tail,
             dns: DnsAnswers::default(),
+            clients: DnsClients::default(),
             rdns: RdnsCache::default(),
             names: Names::default(),
             stats: Stats::default(),
@@ -260,8 +264,9 @@ impl Core {
     }
 
     /// Empties everything learned and counted (Settings, Reset all data): the statistics (links,
-    /// devices, apps, categories, protocols, domains, device names), the DNS answers, the
-    /// reverse lookups, the handshake names and the flow tracker's per-flow starting points.
+    /// devices, apps, categories, protocols, domains, device names), the DNS answers, the DNS
+    /// counts per client (queries, blocked, makers), the reverse lookups, the handshake names
+    /// and the flow tracker's per-flow starting points.
     ///
     /// Kept, because they are settings or positions, not data: the app list, the interface
     /// names, the query-log position (old lines are not read again), the last interface
@@ -277,6 +282,7 @@ impl Core {
         self.stats = Stats::default();
         self.names = Names::default();
         self.dns = DnsAnswers::default();
+        self.clients.clear();
         self.rdns = RdnsCache::default();
         self.tracker = FlowTracker::default();
         self.status.counted = 0;
@@ -289,15 +295,27 @@ impl Core {
         self.resets += 1;
     }
 
-    /// Reads new lines of the query log.
+    /// Counts DNS makers with `table` from now on (tests use a fixed table).
+    #[cfg(test)]
+    pub fn set_makers(&mut self, table: &'static [(&'static str, &'static str)]) {
+        self.clients = DnsClients::with_table(table);
+    }
+
+    /// Reads new lines of the query log, read at `now`: the DNS answers and the DNS counts per
+    /// client both come from this one reader.
     pub fn feed_log<R: std::io::Read + std::io::Seek>(
         &mut self,
         src: &mut R,
         len: u64,
         ident: Option<u64>,
+        now: u64,
     ) -> std::io::Result<()> {
         let dns = &mut self.dns;
-        self.tail.advance(src, len, ident, &mut |l| dns.line(l))
+        let clients = &mut self.clients;
+        self.tail.advance(src, len, ident, &mut |l| {
+            dns.line(l);
+            clients.line(l, now);
+        })
     }
 
     /// First half of a sample: names, WAN and LAN bytes, outside DNS, and each flow's growth.
@@ -728,6 +746,19 @@ impl Traffic {
         f(&mut self.core())
     }
 
+    /// The DNS counts of the last 24 hours up to `now` for each of `ips` (in order) and the
+    /// possible name over all of them (the device detail page). Locks the counting state only
+    /// for the lookup.
+    pub fn dns_for(
+        &self,
+        ips: &[IpAddr],
+        now: u64,
+    ) -> (Vec<dnsclients::Counts>, Option<dnsclients::Hint>) {
+        let core = self.core();
+        let counts = ips.iter().map(|ip| core.clients.counts(ip, now)).collect();
+        (counts, core.clients.hint(ips, now))
+    }
+
     fn read_local(&self) -> Option<LocalInfo> {
         let v4 = parse_fib_trie(&read_proc("/proc/net/fib_trie")?);
         let mut info = parse_if_inet6(
@@ -778,13 +809,14 @@ impl Traffic {
     ) {
         let cfg = &self.0.cfg;
         let pending = {
+            let at = at.unwrap_or_else(now_secs);
             let mut core = self.core();
             let fed = File::open(&cfg.query_log).and_then(|mut f| {
                 let meta = f.metadata()?;
-                core.feed_log(&mut f, meta.len(), crate::devices::file_ident(&meta))
+                core.feed_log(&mut f, meta.len(), crate::devices::file_ident(&meta), at)
             });
             core.status.log_error = fed.is_err();
-            core.prepare(at.unwrap_or_else(now_secs), input)
+            core.prepare(at, input)
         };
         let now = pending.now;
         let answers = if pending.ask.is_empty() {
@@ -1709,6 +1741,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
                 &mut Cursor::new(LOG.as_bytes().to_vec()),
                 LOG.len() as u64,
                 None,
+                0,
             )
             .unwrap();
             let mut fake = |ips: &[IpAddr]| {
@@ -2526,6 +2559,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
                 &mut Cursor::new(log.clone().into_bytes()),
                 log.len() as u64,
                 None,
+                0,
             )
             .unwrap();
             for (k, now) in [(1, T0), (2, T0 + 60), (3, T0 + 120)] {
@@ -2695,6 +2729,7 @@ br-lan:  300000     800    0    0    0     0          0         0   900000     9
             &mut Cursor::new(LOG.as_bytes().to_vec()),
             LOG.len() as u64,
             None,
+            0,
         )
         .unwrap();
         let mut asked = Vec::new();

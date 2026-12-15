@@ -29,7 +29,7 @@ pub const MAX_Q_CHARS: usize = 64;
 /// percent-encoded, is 768 bytes).
 pub const MAX_QUERY_BYTES: usize = 1024;
 
-const UNNAMED: &str = "Unnamed device";
+pub(crate) const UNNAMED: &str = "Unnamed device";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Conn {
@@ -389,7 +389,7 @@ struct Fact<'a> {
 }
 
 /// The newest address of an interface.
-fn current_ip(i: &Interface) -> Option<IpAddr> {
+pub(crate) fn current_ip(i: &Interface) -> Option<IpAddr> {
     i.ip_history
         .iter()
         .max_by_key(|s| (s.to, s.from))
@@ -397,7 +397,7 @@ fn current_ip(i: &Interface) -> Option<IpAddr> {
 }
 
 /// Host names from the leases, by MAC (the lease with the latest expiry wins; 0 never expires).
-fn lease_names(leases: &[Lease]) -> HashMap<Mac, &str> {
+pub(crate) fn lease_names(leases: &[Lease]) -> HashMap<Mac, &str> {
     let mut best: HashMap<Mac, (u64, &str)> = HashMap::new();
     for l in leases {
         let (Some(mac), Some(name)) = (Mac::parse(&l.mac), l.name.as_deref()) else {
@@ -411,13 +411,30 @@ fn lease_names(leases: &[Lease]) -> HashMap<Mac, &str> {
     best.into_iter().map(|(m, (_, n))| (m, n)).collect()
 }
 
+/// The open suggestions as (interface, device) pairs, each once: a suggestion is open while its
+/// interface is not linked to the suggested device (confirmed) and the pair was not rejected.
+pub fn open_suggestions(reg: &Registry) -> HashSet<(Mac, DeviceId)> {
+    let linked: HashSet<(Mac, DeviceId)> =
+        reg.interfaces.iter().map(|i| (i.mac, i.device)).collect();
+    let rejected: HashSet<(Mac, DeviceId)> = reg
+        .rejected
+        .iter()
+        .map(|p| (p.interface, p.device))
+        .collect();
+    reg.suggestions
+        .iter()
+        .map(|s| (s.interface, s.device))
+        .filter(|p| !linked.contains(p) && !rejected.contains(p))
+        .collect()
+}
+
 fn facts<'a>(reg: &'a Registry, leases: &'a [Lease], now: u64) -> Vec<Fact<'a>> {
     let mut by_device: HashMap<DeviceId, Vec<&Interface>> = HashMap::new();
     for i in &reg.interfaces {
         by_device.entry(i.device).or_default().push(i);
     }
     let named = lease_names(leases);
-    let suggested: HashSet<DeviceId> = reg.suggestions.iter().map(|s| s.device).collect();
+    let suggested: HashSet<DeviceId> = open_suggestions(reg).into_iter().map(|(_, d)| d).collect();
     reg.devices
         .iter()
         .map(|dev| {
@@ -457,7 +474,7 @@ fn facts<'a>(reg: &'a Registry, leases: &'a [Lease], now: u64) -> Vec<Fact<'a>> 
         .collect()
 }
 
-fn identity_text(i: Identity) -> &'static str {
+pub(crate) fn identity_text(i: Identity) -> &'static str {
     match i {
         Identity::Unknown => "Unknown",
         Identity::Provisional => "Provisional",
@@ -466,7 +483,7 @@ fn identity_text(i: Identity) -> &'static str {
     }
 }
 
-fn approval_text(a: Approval) -> &'static str {
+pub(crate) fn approval_text(a: Approval) -> &'static str {
     match a {
         Approval::Unreviewed => "Unreviewed",
         Approval::Approved => "Approved",
@@ -514,7 +531,7 @@ pub fn build(reg: &Registry, leases: &[Lease], now: u64, q: &InventoryQuery) -> 
             .iter()
             .filter(|f| !f.dev.archived && f.dev.approval == Approval::Unreviewed)
             .count(),
-        suggestions: reg.suggestions.len(),
+        suggestions: open_suggestions(reg).len(),
         joined: all.iter().filter(|f| !f.dev.archived && f.joined).count(),
     };
     let needle = q.q.to_lowercase();
@@ -592,8 +609,10 @@ mod tests {
         Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n])
     }
 
-    fn private(hi: u8, lo: u8) -> Mac {
-        Mac([0x02, 0x00, 0x00, 0x00, hi, lo])
+    /// A private MAC: the documentation range 00:00:5e:00:53:xx with the locally administered
+    /// bit set (a private MAC cannot lie inside the /24 itself).
+    fn private(n: u8) -> Mac {
+        Mac([0x02, 0x00, 0x5e, 0x00, 0x53, n])
     }
 
     fn device(n: u16, label: Option<&str>) -> Device {
@@ -743,7 +762,7 @@ mod tests {
         // 6: archived, online.
         let specs: [(u16, Mac, u64, Option<&str>); 6] = [
             (1, hw(1), NOW - 10, Some("Device A")),
-            (2, private(0, 2), NOW - 20, Some("Device B")),
+            (2, private(2), NOW - 20, Some("Device B")),
             (3, hw(3), NOW - 3600, Some("Device C")),
             (4, hw(4), NOW - 7200, Some("Device D")),
             (5, hw(5), NOW - 7200, Some("Device E")),
@@ -926,6 +945,47 @@ mod tests {
     }
 
     #[test]
+    fn open_suggestions_leave_out_confirmed_and_rejected_and_count_once() {
+        let mut reg = registry_mixed();
+        // Open: hw(33) is not on device 3.
+        reg.suggestions.push(Suggestion {
+            interface: hw(33),
+            device: id(3),
+            score: 40,
+            second_interface: false,
+            at: NOW,
+        });
+        // Confirmed: hw(34) is linked to device 4 now, its suggestion is no longer open.
+        reg.interfaces
+            .push(iface(4, hw(34), NOW - 7200, Some("192.0.2.34")));
+        reg.suggestions.push(Suggestion {
+            interface: hw(34),
+            device: id(4),
+            score: 40,
+            second_interface: false,
+            at: NOW,
+        });
+        let p = build(&reg, &[], NOW, &q(""));
+        assert_eq!(p.summary.suggestions, 1);
+        let badge: Vec<&str> = p
+            .rows
+            .iter()
+            .filter(|r| r.possible)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(badge, ["Device C"]);
+        // The same pair twice counts once.
+        let dup = reg.suggestions[0];
+        reg.suggestions.push(dup);
+        assert_eq!(build(&reg, &[], NOW, &q("")).summary.suggestions, 1);
+        // Rejected: the pair is left out.
+        reg.add_rejected(id(3), hw(33));
+        let p = build(&reg, &[], NOW, &q(""));
+        assert_eq!(p.summary.suggestions, 0);
+        assert!(p.rows.iter().all(|r| !r.possible));
+    }
+
+    #[test]
     fn auto_links_into_reviewed_devices_are_flagged_and_counted() {
         let mut reg = registry_mixed();
         // Device 3 is Approved: an engine link (decision 9) of a new interface into it is flagged.
@@ -1053,10 +1113,13 @@ mod tests {
             }
             reg.devices.push(dev);
             for k in 0..(1024 / n.max(1)).clamp(1, 4) {
-                let mac = if k == 0 {
-                    private(dn as u8, (dn >> 8) as u8)
-                } else {
-                    Mac([0x02, 0x00, 0x00, k as u8, dn as u8, (dn >> 8) as u8])
+                // 256 devices times four interfaces do not fit in one /24: the first two come
+                // from 00:00:5e:00:53:xx (plain and with the local bit), the others repeat that
+                // prefix with the local bit and the interface number in the fourth byte.
+                let mac = match k {
+                    0 => private(d as u8),
+                    1 => hw(d as u8),
+                    _ => Mac([0x02, 0x00, 0x5e, k as u8, 0x53, d as u8]),
                 };
                 let mut i = iface(
                     dn,

@@ -144,12 +144,13 @@ impl TrendsPage {
             return;
         };
         let new = format!("{label} ({ip})");
-        let mut old = None;
+        // The heatmap heading is built from the chart's heading, so it is set from the same
+        // text (never a search and replace inside the old heading).
         if let Some(c) = &mut self.chart {
-            old = Some(std::mem::replace(&mut c.heading, new.clone()));
-        }
-        if let (Some(old), Some(h)) = (old, &mut self.heat) {
-            h.heading = h.heading.replace(&old, &new);
+            c.heading.clone_from(&new);
+            if let Some(h) = &mut self.heat {
+                h.heading = heat::device_heading(&new);
+            }
         }
     }
 }

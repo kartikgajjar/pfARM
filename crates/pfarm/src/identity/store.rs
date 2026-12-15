@@ -238,7 +238,7 @@ pub fn load(dir: &Path) -> (Option<Registry>, LoadOutcome) {
 /// Writes registry.json: a full tmp file (synced), the old file renamed to .prev, the tmp file
 /// renamed into place, the directory synced. A failure leaves the previous registry.json whole
 /// (the caller keeps the registry in memory and tries again at the next due save). The
-/// decisions file is cut to its newest 4096 lines on the way.
+/// decisions file is trimmed on the way (`trim_decisions`: 4096 lines and half the read limit).
 pub fn save(dir: &Path, reg: &Registry) -> Result<(), String> {
     ensure_dir(dir)?;
     let json = serde_json::to_vec(reg).map_err(|e| format!("identity: cannot encode: {e}"))?;
@@ -451,8 +451,11 @@ fn update_decision(
     Ok(true)
 }
 
-/// Rewrites decisions.jsonl (through a tmp file and a rename) to its newest 4096 lines when it
-/// has more.
+/// Rewrites decisions.jsonl (through a tmp file and a rename) to its newest lines that fit both
+/// 4096 lines and KEEP_DECISIONS_BYTES (half the read limit), when it holds more. It runs from
+/// `save` only, after the registry is written: decisions appended between two saves (engine
+/// decisions, admin actions) grow the file until the next save trims it. The collector's rate
+/// cap keeps that growth far below MAX_DECISIONS_FILE; a file over the read limit is set aside.
 pub fn trim_decisions(dir: &Path) -> Result<(), String> {
     let path = dir.join(DECISIONS);
     let bytes = match read_limited(&path, MAX_DECISIONS_FILE) {

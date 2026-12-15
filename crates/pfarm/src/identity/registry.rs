@@ -513,9 +513,9 @@ impl Registry {
     pub const EVIDENCE: usize = 32;
     pub const MAC_HISTORY_TOTAL: usize = 1024;
     pub const IP_HISTORY_TOTAL: usize = 2048;
-    /// Evidence entries over all devices: 1408 (it was 1536 in R3; lowered to keep the worst-case
-    /// file under 1 MiB now that the evidence carries the generic flag and the interface the
-    /// Decision id; the scale-60 target needs far fewer). One device keeps at most `EVIDENCE` (32).
+    /// Evidence entries over all devices: at most 1408, which keeps the worst-case registry file
+    /// under 1 MiB with the generic flag and the Decision id each entry carries (the scale-60
+    /// target needs far fewer). One device keeps at most `EVIDENCE` (32).
     pub const EVIDENCE_TOTAL: usize = 1408;
     pub const MAX_REJECTED: usize = 256;
     pub const MAX_SUGGESTIONS: usize = 64;

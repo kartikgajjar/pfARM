@@ -470,6 +470,9 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/rules", get(rules))
         .route("/devices", get(devices))
+        .route("/devices/{id}", get(device_detail))
+        .route("/devices/{id}/{action}", post(device_action))
+        .route("/devices/decisions/{decision}/revert", post(device_revert))
         .route("/traffic", get(traffic))
         .route("/trends", get(trends))
         .route("/settings", get(settings))
@@ -516,6 +519,24 @@ impl SessionPage for crate::health::HealthPage {
 }
 
 impl SessionPage for crate::inventory::InventoryPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+impl SessionPage for crate::device_page::DevicePage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+impl SessionPage for crate::device_page::ConfirmPage {
+    fn csrf_mut(&mut self) -> &mut Csrf {
+        &mut self.csrf
+    }
+}
+
+impl SessionPage for crate::device_page::ErrorPage {
     fn csrf_mut(&mut self) -> &mut Csrf {
         &mut self.csrf
     }
@@ -629,6 +650,252 @@ async fn devices(State(s): State<AppState>, h: HeaderMap, uri: axum::http::Uri) 
     .await;
     match built {
         Ok(page) => protected(&s, &h, page),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+const NO_IDENTITY: &str = "Device identity is not available.";
+const NO_DEVICE: &str = "No such device.";
+
+/// The device error page (404, 400 or 500) with a plain sentence, inside the frame.
+fn device_error(
+    token: Csrf,
+    status: StatusCode,
+    message: impl Into<String>,
+    back: &str,
+) -> Response {
+    let page = crate::device_page::ErrorPage::new(message, back.to_string());
+    render_session_status(status, token, page)
+}
+
+/// The device detail page (R080-1 R4). The registry is read once, inside `spawn_blocking`, into
+/// an owned snapshot; leases, ARP, DNS counts and the decision log are read after the lock is
+/// gone. A GET never changes anything (the possible name is only offered).
+async fn device_detail(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let Some(token) = s.session_token(&h) else {
+        return Redirect::to("/login").into_response();
+    };
+    let Some(identity) = s.0.identity.clone() else {
+        return device_error(token, StatusCode::NOT_FOUND, NO_IDENTITY, "/devices");
+    };
+    let Some(id) = crate::identity::registry::DeviceId::parse(&id) else {
+        return device_error(token, StatusCode::NOT_FOUND, NO_DEVICE, "/devices");
+    };
+    let devices = s.0.devices.clone();
+    let traffic = s.0.traffic.clone();
+    let built = tokio::task::spawn_blocking(move || {
+        let snap = identity.with_registry(|reg| crate::device_page::snapshot(reg, &id))?;
+        let ips = snap.current_ips();
+        let (counts, hint) = traffic.dns_for(&ips, crate::identity::now_secs());
+        let out = crate::device_page::Outside {
+            leases: devices.leases(),
+            arp: crate::devices::read_arp()
+                .map(|t| crate::devices::parse_arp(&t))
+                .unwrap_or_default(),
+            dns: ips.into_iter().zip(counts).collect(),
+            hint,
+            decisions: crate::identity::store::load_decisions(identity.dir()),
+            failed: identity.failed_ids(),
+        };
+        Some(crate::device_page::build(&snap, &out))
+    })
+    .await;
+    match built {
+        Ok(Some(page)) => render_session(token, page),
+        Ok(None) => device_error(token, StatusCode::NOT_FOUND, NO_DEVICE, "/devices"),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The fields of every device action form; each action reads the ones it needs.
+#[derive(Deserialize)]
+struct DeviceForm {
+    csrf: Option<String>,
+    label: Option<String>,
+    interface: Option<String>,
+    into: Option<String>,
+    confirm: Option<String>,
+    /// The device page to go back to after a revert.
+    device: Option<String>,
+}
+
+fn see_device(id: &crate::identity::registry::DeviceId) -> Response {
+    Redirect::to(&format!("/devices/{id}")).into_response()
+}
+
+/// One admin action on a device. Order: the POST check (403 or /login, nothing changes), the
+/// registry (404), the id and action (404), the device (404), the fields (400). Merge, split and
+/// archive answer a confirmation page until the form carries confirm=1. The action runs in
+/// `spawn_blocking`, outside any registry lock taken here.
+async fn device_action(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    axum::extract::Path((id, action)): axum::extract::Path<(String, String)>,
+    form: Result<Form<DeviceForm>, FormRejection>,
+) -> Response {
+    use crate::identity::actions::Action;
+    use crate::identity::mac::Mac;
+    use crate::identity::registry::DeviceId;
+    let form = form.ok().map(|Form(f)| f);
+    let token = form.as_ref().and_then(|f| f.csrf.clone());
+    if let Err(refused) = s.check_post(&h, token.as_deref()) {
+        return refused;
+    }
+    let Some(csrf) = s.session_token(&h) else {
+        return Redirect::to("/login").into_response();
+    };
+    let Some(identity) = s.0.identity.clone() else {
+        return device_error(csrf, StatusCode::NOT_FOUND, NO_IDENTITY, "/devices");
+    };
+    let known = [
+        "rename",
+        "approve",
+        "ignore",
+        "confirm",
+        "reject",
+        "merge",
+        "split",
+        "archive",
+        "unarchive",
+    ];
+    let (Some(id), true) = (DeviceId::parse(&id), known.contains(&action.as_str())) else {
+        return device_error(csrf, StatusCode::NOT_FOUND, NO_DEVICE, "/devices");
+    };
+    let Some(form) = form else {
+        return device_error(
+            csrf,
+            StatusCode::BAD_REQUEST,
+            "The form was not complete.",
+            "/devices",
+        );
+    };
+    let back = format!("/devices/{id}");
+    let into = form.into.as_deref().map(DeviceId::parse);
+    let interface = form.interface.as_deref().map(Mac::parse);
+    // The names for the confirmation page, read under the lock and copied out.
+    let lookup = {
+        let identity = identity.clone();
+        let into = into.flatten();
+        tokio::task::spawn_blocking(move || {
+            identity.with_registry(|reg| {
+                reg.device(&id).map(|_| {
+                    let other = into
+                        .and_then(|o| reg.device(&o).map(|_| crate::device_page::name_in(reg, &o)));
+                    (crate::device_page::name_in(reg, &id), other)
+                })
+            })
+        })
+        .await
+    };
+    let (name, other) = match lookup {
+        Ok(Some(names)) => names,
+        Ok(None) => return device_error(csrf, StatusCode::NOT_FOUND, NO_DEVICE, "/devices"),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let bad = |what: &str| {
+        device_error(
+            csrf.clone(),
+            StatusCode::BAD_REQUEST,
+            format!("The {what} in the form is not valid."),
+            &back,
+        )
+    };
+    let act = match action.as_str() {
+        "rename" => Action::Rename {
+            label: form.label.clone().unwrap_or_default(),
+        },
+        "approve" => Action::Approve,
+        "ignore" => Action::Ignore,
+        "archive" => Action::Archive,
+        "unarchive" => Action::Unarchive,
+        "merge" => match into {
+            Some(Some(into)) if other.is_some() => Action::Merge { into },
+            _ => return bad("device to merge into"),
+        },
+        "confirm" | "reject" | "split" => {
+            let Some(Some(mac)) = interface else {
+                return bad("interface");
+            };
+            match action.as_str() {
+                "confirm" => Action::Confirm { interface: mac },
+                "reject" => Action::Reject { interface: mac },
+                _ => Action::Split { interface: mac },
+            }
+        }
+        _ => return device_error(csrf, StatusCode::NOT_FOUND, NO_DEVICE, "/devices"),
+    };
+    if crate::device_page::CONFIRMED.contains(&action.as_str())
+        && form.confirm.as_deref() != Some("1")
+    {
+        let page = match &act {
+            Action::Merge { into } => crate::device_page::confirm_page(
+                &id,
+                &name,
+                "merge",
+                Some((into, other.as_deref().unwrap_or_default())),
+                None,
+            ),
+            Action::Split { interface } => {
+                crate::device_page::confirm_page(&id, &name, "split", None, Some(interface))
+            }
+            _ => crate::device_page::confirm_page(&id, &name, "archive", None, None),
+        };
+        return render_session(csrf, page);
+    }
+    let done =
+        tokio::task::spawn_blocking(move || identity.act(&id, act, crate::identity::now_secs()))
+            .await;
+    match done {
+        Ok(Ok(_)) => see_device(&id),
+        Ok(Err(e)) => {
+            let (status, text) = crate::device_page::error_of(&action, &e);
+            device_error(csrf, status, text, &back)
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Reverts one decision, then goes back to the device page the form came from.
+async fn device_revert(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    axum::extract::Path(decision): axum::extract::Path<String>,
+    form: Result<Form<DeviceForm>, FormRejection>,
+) -> Response {
+    let form = form.ok().map(|Form(f)| f);
+    let token = form.as_ref().and_then(|f| f.csrf.clone());
+    if let Err(refused) = s.check_post(&h, token.as_deref()) {
+        return refused;
+    }
+    let Some(csrf) = s.session_token(&h) else {
+        return Redirect::to("/login").into_response();
+    };
+    let Some(identity) = s.0.identity.clone() else {
+        return device_error(csrf, StatusCode::NOT_FOUND, NO_IDENTITY, "/devices");
+    };
+    let Ok(decision) = decision.parse::<u64>() else {
+        return device_error(csrf, StatusCode::NOT_FOUND, "No such decision.", "/devices");
+    };
+    let device = form
+        .and_then(|f| f.device)
+        .and_then(|d| crate::identity::registry::DeviceId::parse(&d));
+    let back = device.map_or("/devices".to_string(), |d| format!("/devices/{d}"));
+    let done =
+        tokio::task::spawn_blocking(move || identity.revert(decision, crate::identity::now_secs()))
+            .await;
+    match done {
+        Ok(Ok(_)) => Redirect::to(&back).into_response(),
+        Ok(Err(e)) if e == "no such decision" => {
+            device_error(csrf, StatusCode::NOT_FOUND, "No such decision.", &back)
+        }
+        Ok(Err(e)) => {
+            let (status, text) = crate::device_page::error_of("revert", &e);
+            device_error(csrf, status, text, &back)
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1803,8 +2070,9 @@ mod tests {
             // A page with the base navigation (and its Log out form) is a session page.
             if text.contains("{% extends \"base.html\" %}") && !text.contains("{% block nav %}") {
                 assert!(
-                    SESSION_PAGES.iter().any(|(_, t)| *t == name),
-                    "{name} is not in SESSION_PAGES"
+                    SESSION_PAGES.iter().any(|(_, t)| *t == name)
+                        || DEVICE_TEMPLATES.contains(&name.as_str()),
+                    "{name} is not in SESSION_PAGES or DEVICE_TEMPLATES"
                 );
             }
             // Any form a page adds carries the token.
@@ -3159,5 +3427,549 @@ mod tests {
                 f.display()
             );
         }
+    }
+
+    // Device detail page and admin actions (R080-1 R4). Documentation MACs and addresses only.
+
+    /// The device pages: served under /devices/<id>, checked by `device_pages_carry_the_token_only_in_hidden_fields`.
+    const DEVICE_TEMPLATES: [&str; 3] = ["device.html", "device_confirm.html", "device_error.html"];
+
+    fn doc_mac(n: u8) -> crate::identity::mac::Mac {
+        crate::identity::mac::Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n])
+    }
+
+    /// Device A (interfaces :01 and :03, the second joined automatically) and device B
+    /// (interface :02 at 192.0.2.10), with :02 offered to A as a suggestion and a possible match.
+    struct DeviceFixture {
+        f: ResetFixture,
+        a: crate::identity::registry::DeviceId,
+        b: crate::identity::registry::DeviceId,
+    }
+
+    fn device_fixture() -> DeviceFixture {
+        use crate::identity::registry::{IpSource, Link, Suggestion};
+        let f = reset_fixture();
+        std::fs::write(f.path("state/identity/decisions.jsonl"), "").unwrap();
+        let (a, b) = f.identity.with_registry(|r| {
+            let a = r.interface(&doc_mac(1)).unwrap().device;
+            let ip: IpAddr = "192.0.2.10".parse().unwrap();
+            let b = r
+                .observe(doc_mac(2), Some((ip, IpSource::Lease)), 1100)
+                .unwrap();
+            assert!(r.attach(
+                &a,
+                doc_mac(3),
+                Link::Auto {
+                    score: 90,
+                    decision: 7
+                },
+                1200
+            ));
+            r.set_suggestion(Suggestion {
+                interface: doc_mac(2),
+                device: a,
+                score: 70,
+                second_interface: false,
+                at: 1300,
+            });
+            r.set_possible(doc_mac(2), &[(a, 40)]);
+            (a, b)
+        });
+        DeviceFixture { f, a, b }
+    }
+
+    /// The registry as JSON; the decision counter is left out (an undo cannot give it back).
+    fn registry_json(identity: &crate::identity::IdentityState) -> String {
+        identity.with_registry(|r| {
+            let mut c = r.clone();
+            c.next_decision_id = 0;
+            serde_json::to_string(&c).unwrap()
+        })
+    }
+
+    fn decision_lines(f: &ResetFixture) -> String {
+        std::fs::read_to_string(f.path("state/identity/decisions.jsonl")).unwrap()
+    }
+
+    fn post_form(
+        path: &str,
+        cookie: Option<&str>,
+        body: &str,
+        extra: &[(&str, &str)],
+    ) -> Request<Body> {
+        let mut b = Request::post(path).header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(c) = cookie {
+            b = b.header(COOKIE, c);
+        }
+        for (k, v) in extra {
+            b = b.header(*k, *v);
+        }
+        b.body(Body::from(body.to_string())).unwrap()
+    }
+
+    /// Every action route of device A with the fields that make it do something, and with
+    /// confirm=1 where the action asks first.
+    fn every_action(d: &DeviceFixture) -> Vec<(String, String)> {
+        let a = d.a;
+        [
+            ("rename", "label=Kitchen".to_string()),
+            ("approve", String::new()),
+            ("ignore", String::new()),
+            ("archive", "confirm=1".to_string()),
+            ("unarchive", String::new()),
+            (
+                "confirm",
+                "interface=00%3A00%3A5e%3A00%3A53%3A02".to_string(),
+            ),
+            (
+                "reject",
+                "interface=00%3A00%3A5e%3A00%3A53%3A02".to_string(),
+            ),
+            ("merge", format!("into={}&confirm=1", d.b)),
+            (
+                "split",
+                "interface=00%3A00%3A5e%3A00%3A53%3A03&confirm=1".to_string(),
+            ),
+        ]
+        .into_iter()
+        .map(|(action, fields)| (format!("/devices/{a}/{action}"), fields))
+        .collect()
+    }
+
+    fn with_csrf(token: &str, fields: &str) -> String {
+        if fields.is_empty() {
+            format!("csrf={token}")
+        } else {
+            format!("csrf={token}&{fields}")
+        }
+    }
+
+    #[tokio::test]
+    async fn every_device_post_is_refused_without_session_token_or_from_another_site() {
+        let d = device_fixture();
+        let app = &d.f.app;
+        let cookie = logged_in(app).await;
+        let token = token_of(app, &cookie).await;
+        let before = registry_json(&d.f.identity);
+        let mut routes = every_action(&d);
+        routes.push((
+            "/devices/decisions/1/revert".to_string(),
+            format!("device={}", d.a),
+        ));
+        for (path, fields) in &routes {
+            // No session: the login, nothing else.
+            let res = send(app, post_form(path, None, &with_csrf(&token, fields), &[])).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
+            assert_eq!(res.headers()[LOCATION], "/login", "{path}");
+            for (body, extra) in [
+                (fields.clone(), vec![]),
+                (with_csrf("not-the-token", fields), vec![]),
+                (
+                    with_csrf(&token, fields),
+                    vec![("sec-fetch-site", "cross-site")],
+                ),
+                (
+                    with_csrf(&token, fields),
+                    vec![("origin", "https://203.0.113.9"), ("host", "192.0.2.1")],
+                ),
+            ] {
+                let res = send(app, post_form(path, Some(&cookie), &body, &extra)).await;
+                assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path} {extra:?}");
+            }
+        }
+        assert_eq!(registry_json(&d.f.identity), before);
+        assert_eq!(decision_lines(&d.f), "");
+    }
+
+    #[tokio::test]
+    async fn every_action_answers_303_and_its_revert_gives_the_registry_back() {
+        for i in 0..every_action(&device_fixture()).len() {
+            let d = device_fixture();
+            if i == 4 {
+                // Unarchive needs an archived device.
+                d.f.identity.with_registry(|r| {
+                    let p = r.devices.iter().position(|x| x.id == d.a).unwrap();
+                    r.devices[p].archived = true;
+                });
+            }
+            let (path, fields) = every_action(&d).remove(i);
+            let app = &d.f.app;
+            let cookie = logged_in(app).await;
+            let token = token_of(app, &cookie).await;
+            let before = registry_json(&d.f.identity);
+            let res = send(
+                app,
+                post_form(&path, Some(&cookie), &with_csrf(&token, &fields), &[]),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
+            assert_eq!(
+                res.headers()[LOCATION],
+                format!("/devices/{}", d.a),
+                "{path}"
+            );
+            assert_ne!(
+                registry_json(&d.f.identity),
+                before,
+                "{path} changed nothing"
+            );
+            let decision = crate::identity::store::load_decisions(d.f.identity.dir())
+                .last()
+                .unwrap()
+                .id;
+            // The page offers the revert of what was just done.
+            let page =
+                text_of(send(app, get_with(&format!("/devices/{}", d.a), Some(&cookie))).await)
+                    .await;
+            assert!(
+                page.contains(&format!("action=\"/devices/decisions/{decision}/revert\"")),
+                "{path}"
+            );
+            let res = send(
+                app,
+                post_form(
+                    &format!("/devices/decisions/{decision}/revert"),
+                    Some(&cookie),
+                    &format!("csrf={token}&device={}", d.a),
+                    &[],
+                ),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "revert of {path}");
+            assert_eq!(res.headers()[LOCATION], format!("/devices/{}", d.a));
+            assert_eq!(registry_json(&d.f.identity), before, "revert of {path}");
+            // A second revert of the same decision is refused with a plain sentence.
+            let res = send(
+                app,
+                post_form(
+                    &format!("/devices/decisions/{decision}/revert"),
+                    Some(&cookie),
+                    &format!("csrf={token}&device={}", d.a),
+                    &[],
+                ),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(registry_json(&d.f.identity), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_split_and_archive_ask_first_and_change_nothing_until_confirmed() {
+        let d = device_fixture();
+        let app = &d.f.app;
+        let cookie = logged_in(app).await;
+        let token = token_of(app, &cookie).await;
+        let before = registry_json(&d.f.identity);
+        for (path, fields) in every_action(&d) {
+            let Some(fields) = fields
+                .strip_suffix("confirm=1")
+                .map(|f| f.trim_end_matches('&').to_string())
+            else {
+                continue;
+            };
+            let res = send(
+                app,
+                post_form(&path, Some(&cookie), &with_csrf(&token, &fields), &[]),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            let text = text_of(res).await;
+            assert!(text.contains(&format!("action=\"{path}\"")), "{path}");
+            assert!(text.contains("name=\"confirm\" value=\"1\""), "{path}");
+            assert!(
+                text.contains(&format!("{HIDDEN_PREFIX}{token}\">")),
+                "{path}"
+            );
+            assert!(text.contains(">Confirm</button>"), "{path}");
+            assert!(
+                text.contains(&format!("<a href=\"/devices/{}\">Cancel</a>", d.a)),
+                "{path}"
+            );
+            // Any other value of the field is not a confirmation either.
+            let res = send(
+                app,
+                post_form(
+                    &path,
+                    Some(&cookie),
+                    &with_csrf(&token, &format!("{fields}&confirm=yes")),
+                    &[],
+                ),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+        }
+        assert_eq!(registry_json(&d.f.identity), before);
+        assert_eq!(decision_lines(&d.f), "");
+    }
+
+    #[tokio::test]
+    async fn unknown_or_malformed_ids_are_404_and_no_session_goes_to_login() {
+        let d = device_fixture();
+        let app = &d.f.app;
+        let res = send(app, get_with(&format!("/devices/{}", d.a), None)).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers()[LOCATION], "/login");
+        let cookie = logged_in(app).await;
+        let token = token_of(app, &cookie).await;
+        let unknown = "00000000-0000-4000-8000-000000000000";
+        assert!(crate::identity::registry::DeviceId::parse(unknown).is_some());
+        for path in [
+            format!("/devices/{unknown}"),
+            "/devices/not-an-id".to_string(),
+            format!("/devices/{}x", d.a),
+        ] {
+            let res = send(app, get_with(&path, Some(&cookie))).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+            let text = text_of(res).await;
+            assert!(text.contains("No such device."), "{path}");
+            // In the frame: the navigation and the Log out form.
+            assert!(text.contains("action=\"/logout\""), "{path}");
+        }
+        let before = registry_json(&d.f.identity);
+        for path in [
+            format!("/devices/{unknown}/rename"),
+            "/devices/not-an-id/approve".to_string(),
+            format!("/devices/{}/delete", d.a),
+            "/devices/decisions/999/revert".to_string(),
+            "/devices/decisions/abc/revert".to_string(),
+        ] {
+            let res = send(
+                app,
+                post_form(&path, Some(&cookie), &with_csrf(&token, "label=x"), &[]),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(registry_json(&d.f.identity), before);
+    }
+
+    #[tokio::test]
+    async fn without_a_registry_the_detail_page_and_every_post_are_404() {
+        let app = app();
+        let cookie = logged_in(&app).await;
+        let token = token_of(&app, &cookie).await;
+        let id = "00000000-0000-4000-8000-000000000000";
+        let res = send(&app, get_with(&format!("/devices/{id}"), Some(&cookie))).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(text_of(res)
+            .await
+            .contains("Device identity is not available."));
+        for action in [
+            "rename",
+            "approve",
+            "ignore",
+            "confirm",
+            "reject",
+            "merge",
+            "split",
+            "archive",
+            "unarchive",
+        ] {
+            let path = format!("/devices/{id}/{action}");
+            let res = send(
+                &app,
+                post_form(&path, Some(&cookie), &with_csrf(&token, "confirm=1"), &[]),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let res = send(
+            &app,
+            post_form(
+                "/devices/decisions/1/revert",
+                Some(&cookie),
+                &with_csrf(&token, ""),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_detail_page_has_its_sections_and_shows_a_label_as_text() {
+        let d = device_fixture();
+        let app = &d.f.app;
+        let cookie = logged_in(app).await;
+        let token = token_of(app, &cookie).await;
+        let res = send(
+            app,
+            post_form(
+                &format!("/devices/{}/rename", d.a),
+                Some(&cookie),
+                &with_csrf(&token, "label=%3Cb%3Ex%3C%2Fb%3E"),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let res = send(app, get_with(&format!("/devices/{}", d.a), Some(&cookie))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = text_of(res).await;
+        assert!(!text.contains("<b>x</b>"));
+        assert!(text.contains("&#60;b&#62;x&#60;/b&#62;"));
+        let mut at = 0;
+        for h in [
+            "State",
+            "Name",
+            "Interfaces",
+            "Address history",
+            "Network",
+            "Evidence",
+            "Conflicts",
+            "Possible matches",
+            "Decisions",
+            "Policy",
+        ] {
+            let p = text[at..]
+                .find(&format!("<h2>{h}</h2>"))
+                .unwrap_or_else(|| panic!("{h} missing or out of order"));
+            at += p;
+        }
+        assert!(text.contains("Not available: pfARM is read-only."));
+        assert!(text.contains("joined automatically"));
+        for word in ["suspicious", "spoofed"] {
+            assert!(!text.to_lowercase().contains(word));
+        }
+    }
+
+    #[tokio::test]
+    async fn device_pages_carry_the_token_only_in_hidden_fields() {
+        let d = device_fixture();
+        let app = &d.f.app;
+        let cookie = logged_in(app).await;
+        let token = token_of(app, &cookie).await;
+        let hidden = format!("{HIDDEN_PREFIX}{token}\">");
+        // A decision, so the page has a Revert form too.
+        send(
+            app,
+            post_form(
+                &format!("/devices/{}/approve", d.a),
+                Some(&cookie),
+                &with_csrf(&token, ""),
+                &[],
+            ),
+        )
+        .await;
+        let pages = [
+            send(app, get_with(&format!("/devices/{}", d.a), Some(&cookie))).await,
+            send(
+                app,
+                post_form(
+                    &format!("/devices/{}/archive", d.a),
+                    Some(&cookie),
+                    &with_csrf(&token, ""),
+                    &[],
+                ),
+            )
+            .await,
+            send(
+                app,
+                post_form(
+                    &format!("/devices/{}/merge", d.a),
+                    Some(&cookie),
+                    &with_csrf(&token, "into=bad"),
+                    &[],
+                ),
+            )
+            .await,
+        ];
+        for (n, res) in pages.into_iter().enumerate() {
+            for (name, value) in res.headers() {
+                assert!(
+                    !value.to_str().unwrap_or_default().contains(&token),
+                    "{n} {name}"
+                );
+            }
+            let text = text_of(res).await;
+            let forms = text.matches("<form method=\"post\"").count();
+            assert!(forms >= 1, "{n}");
+            assert_eq!(text.matches("<form").count(), forms, "{n}");
+            assert_eq!(text.matches(&hidden).count(), forms, "{n}");
+            assert!(!text.replace(&hidden, "").contains(&token), "{n}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_field_is_a_400_page_in_plain_words() {
+        let d = device_fixture();
+        let app = &d.f.app;
+        let cookie = logged_in(app).await;
+        let token = token_of(app, &cookie).await;
+        let before = registry_json(&d.f.identity);
+        for (action, fields) in [
+            ("merge", "into=bad&confirm=1"),
+            ("split", "interface=bad&confirm=1"),
+            ("confirm", ""),
+            // Rejecting the device's own interface: the engine's refusal, in a sentence.
+            ("reject", "interface=00%3A00%3A5e%3A00%3A53%3A01"),
+        ] {
+            let path = format!("/devices/{}/{action}", d.a);
+            let res = send(
+                app,
+                post_form(&path, Some(&cookie), &with_csrf(&token, fields), &[]),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path}");
+            let text = text_of(res).await;
+            assert!(text.contains("<p class=\"error\">"), "{path}");
+            assert!(
+                text.contains(&format!("href=\"/devices/{}\"", d.a)),
+                "{path}"
+            );
+        }
+        assert_eq!(registry_json(&d.f.identity), before);
+    }
+
+    #[tokio::test]
+    async fn the_possible_name_is_shown_but_only_a_post_applies_it() {
+        static TABLE: &[(&str, &str)] = &[("example.com", "Maker A")];
+        let d = device_fixture();
+        let app = &d.f.app;
+        let now = crate::identity::now_secs();
+        d.f.traffic.with_core(|core| {
+            core.set_makers(TABLE);
+            let log = "Dec 11 10:00:00 dnsmasq[1]: query[A] www.example.com from 192.0.2.10\n\
+                       Dec 11 10:00:01 dnsmasq[1]: query[A] other.example.net from 192.0.2.10\n";
+            let mut src = std::io::Cursor::new(log.as_bytes().to_vec());
+            core.feed_log(&mut src, log.len() as u64, None, now)
+                .unwrap();
+        });
+        let cookie = logged_in(app).await;
+        let token = token_of(app, &cookie).await;
+        let page = format!("/devices/{}", d.b);
+        for _ in 0..2 {
+            let text = text_of(send(app, get_with(&page, Some(&cookie))).await).await;
+            assert!(
+                text.contains("Possible name: Maker A (from 1 of 2 lookups)"),
+                "{text}"
+            );
+            assert!(text.contains(&format!("action=\"/devices/{}/rename\"", d.b)));
+            assert!(text.contains("name=\"label\" value=\"Maker A\""));
+            assert!(text.contains("Use this name"));
+            // A GET never applies it.
+            let label =
+                d.f.identity
+                    .with_registry(|r| r.device(&d.b).unwrap().label.clone());
+            assert_eq!(label, None);
+        }
+        let res = send(
+            app,
+            post_form(
+                &format!("/devices/{}/rename", d.b),
+                Some(&cookie),
+                &with_csrf(&token, "label=Maker%20A"),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let label =
+            d.f.identity
+                .with_registry(|r| r.device(&d.b).unwrap().label.clone());
+        assert_eq!(label.as_deref(), Some("Maker A"));
+        let text = text_of(send(app, get_with(&page, Some(&cookie))).await).await;
+        assert!(!text.contains("Possible name:"));
     }
 }
