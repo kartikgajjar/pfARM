@@ -113,6 +113,29 @@ def judge(res: dict) -> list[str]:
         bad.append("the Trends GET form (range and direction) did not load its page")
     if not str(res.get("after_logout", "")).startswith("/login"):
         bad.append("logout did not return to the login page")
+    bad += judge_devices(res)
+    return bad
+
+
+RENAME_TO = "pfARM browser check"
+
+
+def judge_devices(res: dict) -> list[str]:
+    """The device steps (R080-1 R4), judged when the run has them: a record from before v0.9.0 has none."""
+    if "devices_page" not in res:
+        return []
+    bad = []
+    page = str(res.get("devices_page", ""))
+    if not page.startswith("/devices |") or page.endswith("no device"):
+        bad.append("the Devices page did not load or listed no device")
+    if not str(res.get("device_page", "")).startswith("/devices/"):
+        bad.append("the device detail page did not load from the Devices table")
+    if not str(res.get("device_rename", "")).endswith(f"| label={RENAME_TO}"):
+        bad.append("the rename form did not save the new name")
+    before = str(res.get("device_label_before", ""))
+    revert = str(res.get("device_revert", ""))
+    if not revert.startswith("/devices/") or not revert.endswith(f"| label={before}"):
+        bad.append("Revert did not give the old name back")
     return bad
 
 
@@ -163,6 +186,30 @@ def drive(exe, url, password, port=19333):
         if res["trends_form"] == "submitted":
             time.sleep(2.5)
             res["trends_form"] = t.js("location.pathname + location.search + ' | ' + document.body.innerText.slice(0, 120).replace(/\\s+/g, ' ')")
+        # the device pages (R080-1 R4): the first device in the table, a rename, then Revert of that rename
+        t.call("Page.navigate", url=url + "/devices")
+        time.sleep(2)
+        res["devices_page"] = t.js(
+            "(function(){var a=document.querySelector('table.devices a[href^=\"/devices/\"]');"
+            "return location.pathname + ' | ' + (a ? a.getAttribute('href') : 'no device');})()")
+        href = str(res["devices_page"]).split(" | ", 1)[-1]
+        if href.startswith("/devices/"):
+            t.js("document.querySelector('table.devices a[href^=\"/devices/\"]').click(); 1")
+            time.sleep(2)
+            res["device_page"] = t.js(where)
+            label = "(function(){var f=[...document.forms].find(f=>/\\/rename$/.test(f.action));" \
+                    "var i=f&&f.querySelector('input[type=text][name=label]'); return i ? i.value : 'no rename form';})()"
+            res["device_label_before"] = t.js(label)
+            t.js("(function(){var f=[...document.forms].find(f=>/\\/rename$/.test(f.action));"
+                 f"f.querySelector('input[name=label]').value={json.dumps(RENAME_TO)}; f.submit(); return 1;}})()")
+            time.sleep(2.5)
+            res["device_rename"] = t.js(f"location.pathname + ' | label=' + {label}")
+            res["device_revert"] = t.js(
+                "(function(){var f=[...document.forms].find(f=>/\\/revert$/.test(f.action));"
+                "if(!f) return 'no revert form'; f.submit(); return 'submitted';})()")
+            if res["device_revert"] == "submitted":
+                time.sleep(2.5)
+                res["device_revert"] = t.js(f"location.pathname + ' | label=' + {label}")
         res["logout"] = t.js(
             "(function(){var f=[...document.forms].find(f=>/logout/.test(f.action)); if(!f) return 'no logout form';"
             "f.submit(); return 'submitted';})()")

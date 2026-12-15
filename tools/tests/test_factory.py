@@ -722,6 +722,16 @@ class LifecycleTest(unittest.TestCase):
             self.assertTrue(bc.judge({}))
             self.assertTrue(bc.judge(good | {"trends_form": "no trends form"}), "a missing Trends GET form must be a fail")
             self.assertTrue(bc.judge(good | {"trends_form": "/login | Password"}))
+            dev = {"devices_page": "/devices | /devices/d1", "device_page": "/devices/d1 | Printer",
+                   "device_label_before": "Printer", "device_rename": f"/devices/d1 | label={bc.RENAME_TO}",
+                   "device_revert": "/devices/d1 | label=Printer"}
+            self.assertEqual(bc.judge(good | dev), [], "the device steps pass")
+            self.assertTrue(bc.judge(good | dev | {"devices_page": "/devices | no device"}), "no device must be a fail")
+            self.assertTrue(bc.judge(good | dev | {"device_rename": "/devices/d1 | label=Printer"}))
+            self.assertTrue(bc.judge(good | dev | {"device_revert": f"/devices/d1 | label={bc.RENAME_TO}"}),
+                            "a revert that kept the new name must be a fail")
+            self.assertTrue(bc.judge(good | dev | {"device_revert": "no revert form"}))
+            self.assertTrue(bc.judge(good | {"devices_page": "/login | Password"}), "device steps present are judged")
             rec.write_text(bc.record(refused, bc.judge(refused), "0.5.1"), encoding="utf-8")
             self.assertIn("not a pass", ship.browser_gap(d, ["crates/pfarm/src/web.rs"], "0.5.1"))
             rec.write_text(bc.record(good, [], "0.5.1"), encoding="utf-8")
