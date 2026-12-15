@@ -4,12 +4,6 @@
 
 R090-1: Console: plain HTTP on the console port redirects to HTTPS (#13)
 
-- Plain HTTP on the console port redirects to HTTPS, version 0.9.1
-
-## v0.9.1 (2026-12-15)
-
-R090-1: Console: plain HTTP on the console port redirects to HTTPS (#13)
-
 - Plain HTTP on the console port answers 301 to HTTPS on the same port (Safari showed "cannot parse response")
 - Browser check also probes plain HTTP on the TLS port
 - Version 0.9.1
