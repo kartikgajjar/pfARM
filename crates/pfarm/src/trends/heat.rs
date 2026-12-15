@@ -156,6 +156,11 @@ pub fn device_cells(daily: &Daily, today: i64, ip: &IpAddr, offset: UtcOffset) -
     cells
 }
 
+/// The heading of one device's heatmap; `label` is the chart's heading ("Device A (192.0.2.1)").
+pub fn device_heading(label: &str) -> String {
+    format!("By weekday and hour: {label}")
+}
+
 /// The heatmap for a page. `label` is the chart's heading (the device's name and address, or
 /// "WAN"); `None` for the overview means there is no WAN chart, so no heatmap. A device kept
 /// only under "other" (`folded`) has none either, and a snapshot not yet loaded has none.
@@ -174,7 +179,7 @@ pub fn page_heat(
         None => (snap.heat, format!("{label} by weekday and hour")),
         Some(ip) => (
             device_cells(&snap.daily, snap.today, &ip, offset),
-            format!("By weekday and hour: {label}"),
+            device_heading(label),
         ),
     };
     let mut h = heatmap(&cells);

@@ -2,7 +2,8 @@
 //! devices and interfaces with its files.
 //!
 //! The collectors (`collect`) tick the registry every 30 s; an interface that appears without a
-//! device is correlated once by the engine (`correlate`). There is no page yet.
+//! device is correlated once by the engine (`correlate`). The Detail page (`device_page`) shows
+//! one device and runs the admin actions (`actions`) through `act` and `revert`.
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod actions;
@@ -52,6 +53,8 @@ struct Inner {
     id_floor: Mutex<u64>,
     /// Ids of decisions whose save failed in this run (newest last, `MAX_FAILED_IDS` at most):
     /// kept in memory because the failed mark in the file may itself fail to be written (H3).
+    /// Memory only: after a restart a failed decision whose mark was not written can show a
+    /// Revert button again; that revert then fails and the page shows the error.
     failed_ids: Mutex<Vec<u64>>,
 }
 
@@ -118,12 +121,12 @@ pub fn ip_labels_of(r: &Registry) -> IpLabels {
         .iter()
         .filter_map(|d| Some((&d.id, d.label.as_ref()?)))
         .collect();
-    let mut best: std::collections::HashMap<std::net::IpAddr, (u64, &String)> =
+    // I2: every device takes part, labelled or not; an unlabelled device holding the newest span
+    // of an address leaves that address without a label (not the label of its former holder).
+    let mut best: std::collections::HashMap<std::net::IpAddr, (u64, Option<&String>)> =
         std::collections::HashMap::new();
     for i in &r.interfaces {
-        let Some(label) = labelled.get(&i.device) else {
-            continue;
-        };
+        let label = labelled.get(&i.device).copied();
         let Some(span) = i.ip_history.iter().max_by_key(|s| (s.to, s.from)) else {
             continue;
         };
@@ -133,7 +136,7 @@ pub fn ip_labels_of(r: &Registry) -> IpLabels {
         }
     }
     best.into_iter()
-        .map(|(ip, (_, l))| (ip, l.clone()))
+        .filter_map(|(ip, (_, l))| Some((ip, l?.clone())))
         .collect()
 }
 
@@ -275,6 +278,11 @@ impl IdentityState {
 
     pub fn with_registry<R>(&self, f: impl FnOnce(&mut Registry) -> R) -> R {
         f(&mut lock(&self.0.registry))
+    }
+
+    /// Ids of decisions whose save failed in this run (memory only; see `failed_ids` in Inner).
+    pub fn failed_ids(&self) -> Vec<u64> {
+        lock(&self.0.failed_ids).clone()
     }
 
     /// Writes the registry when a write is due (at most once a minute); a failed write is
@@ -615,6 +623,24 @@ mod tests {
         let labels = state.ip_labels();
         assert_eq!(labels.len(), 1);
         assert_eq!(labels[&ip("192.0.2.3")], "Device B");
+    }
+
+    #[test]
+    fn i2_an_unlabelled_device_taking_an_address_drops_the_old_label() {
+        use registry::IpSource::Lease;
+        let state =
+            IdentityState::new(PathBuf::from("unused"), Registry::new(), LoadOutcome::Fresh);
+        let ip: std::net::IpAddr = "192.0.2.10".parse().unwrap();
+        state.with_registry(|r| {
+            let a = r.observe(doc(1), Some((ip, Lease)), 1000).unwrap();
+            assert!(r.set_label(&a, Some("Device A")));
+        });
+        assert_eq!(state.ip_labels()[&ip], "Device A");
+        // Unlabelled B takes the address later: no label for it, not A's.
+        state.with_registry(|r| {
+            r.observe(doc(2), Some((ip, Lease)), 2000).unwrap();
+        });
+        assert!(!state.ip_labels().contains_key(&ip), "A's label is gone");
     }
 
     #[test]

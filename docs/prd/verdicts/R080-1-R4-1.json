@@ -1,0 +1,99 @@
+{
+  "item": "R080-1",
+  "row": "R4",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "2b501a36f8d5412b6dee25c16bedb7aa07f1cb6807aefbee0ec1552a96ac3257",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/device_page.rs": "e6ee40af2ca63b551412e8742e547740d42a2963",
+    "crates/pfarm/src/dnsclients.rs": "7d1cc6b1c18c1ce16ad2e6f659c947d5969f59a5",
+    "crates/pfarm/src/identity.rs": "0d511026597fc3615f8d73d027fdfe009e0da413",
+    "crates/pfarm/src/identity/registry.rs": "dc18a507b2837c9467fcf7dd810bf6d4b0aabaaf",
+    "crates/pfarm/src/identity/store.rs": "8f1ebf870d19c33bcc5299e981c0b814669117d4",
+    "crates/pfarm/src/inventory.rs": "0241e3a092c745a8fe9bebf0327c7f409f3e5fb4",
+    "crates/pfarm/src/main.rs": "e25ce678814d3382fdc72317222617c181be7732",
+    "crates/pfarm/src/traffic.rs": "535eb4a5d81bf3b03d15ab77dafd2ff62b0a4c1b",
+    "crates/pfarm/src/trends.rs": "dd80e3ab3c9d582893e830a817df0e2fde39aa2c",
+    "crates/pfarm/src/trends/heat.rs": "cb3ae507382e9ebb00625419af5f25db02df50c7",
+    "crates/pfarm/src/web.rs": "d4abd5cfa9efb01e4d17f9090616478c2bd316d1",
+    "crates/pfarm/templates/device.html": "9c2fb99aa9e75908cd74fb285f2715e53e59c310",
+    "crates/pfarm/templates/device_confirm.html": "1960f8f12d23398c3f127f72bbc5bcabdb2aded6",
+    "crates/pfarm/templates/device_error.html": "48fdd9f6506cf53141e39f5b8cad7af01a2aea5f",
+    "crates/pfarm/templates/devices.html": "0bf2632e5f37849c3272668b55b7be49ef83fe96"
+  },
+  "head": "f716a67a4a9f192a6162d5e29d7943db850f12c8",
+  "checked": [
+    {
+      "bar": "GET /devices/<id> shows design R080-1 §4 sections, bounded by registry caps; unknown id -> 404; render within 50 ms at caps (test)",
+      "result": "met",
+      "evidence": "device_page.rs tests sections_come_in_order and render_at_caps_is_fast (50 ms; debug builds allow 10x, documented). web.rs tests the_detail_page_has_its_sections_and_shows_a_label_as_text and unknown_or_malformed_ids_are_404_and_no_session_goes_to_login. decision_rows takes the newest 64 and dnsclients caps at MAX_CLIENTS 4096 and MAX_RECENT 256."
+    },
+    {
+      "bar": "POST /devices/<id>/<action> and POST /devices/decisions/<decision>/revert need session + CSRF; missing/wrong token -> 403 on every POST route (test per route); success -> 303",
+      "result": "met",
+      "evidence": "web.rs device_action and device_revert call check_post before any other work. The test every_device_post_is_refused_without_session_token_or_from_another_site covers every route: no session gives 303 /login; a missing token, a wrong token, a cross-site request and a foreign Origin each give 403, and the registry is unchanged. every_action_answers_303_and_its_revert_gives_the_registry_back checks the 303 on success."
+    },
+    {
+      "bar": "Merge, split, archive show a confirmation page before applying",
+      "result": "met",
+      "evidence": "web.rs shows confirm_page unless confirm==\"1\". Test merge_split_and_archive_ask_first_and_change_nothing_until_confirmed; device_page.rs test confirm_page_posts_the_same_form_with_confirm."
+    },
+    {
+      "bar": "Revert of an old merge decision labelled 'approximate revert'",
+      "result": "met",
+      "evidence": "device_page.rs decision_rows marks a decision approximate when a newer decision that did not fail touches the same MACs. Test approximate_label_when_a_newer_decision_touches_the_interface (see the note: the test does not use a Merge decision)."
+    },
+    {
+      "bar": "Possible name (U78): built-in table <=64 suffixes; hint = maker with most queries in 24h, shown with basis only when device has no label; 'Use this name' posts rename; nothing applied without the click (tests)",
+      "result": "met",
+      "evidence": "dnsclients.rs MAKERS has 43 entries, with the compile-time assert MAKERS.len() <= MAX_MAKERS (64), plus tests for the 24h window, the hint and the long-table cut. device_page.rs test hint_only_without_a_label_and_with_a_match; web.rs test the_possible_name_is_shown_but_only_a_post_applies_it."
+    },
+    {
+      "bar": "Browser-check steps (inventory, detail, rename round trip, revert) pass against a scratch console on 127.0.0.1",
+      "result": "not met",
+      "evidence": "No browser-check run or output is in the proof results. The steps are in tools/browser_check.py on main (judge_devices at tools/browser_check.py:123, steps at :189-212, commit 8859257), but that commit is outside the packet ('Changed support files: none'). Nothing shows that the steps passed against this packet's build."
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "not met",
+      "evidence": "On Windows, fmt, clippy and cargo test --all exited 0. tools/linux_proof.py exited 1: 529 passed, 1 failed. The failure is server::tests::ninth_connection_from_one_address_is_refused, which panicked at crates/pfarm/src/server.rs:475 'slot was not freed'."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "The Linux proof failed (exit 1) in server::tests::ninth_connection_from_one_address_is_refused (server.rs:475). The packet does not change server.rs. The test depends on timing: it waits 100 ms per try for 50 tries at server.rs:466-473 for the slot to be freed, so it looks flaky under load rather than broken by this packet. Still, the proof did not pass. Rerun the proof, or fix or harden the test in its own row, before integrating."
+    },
+    {
+      "severity": "blocker",
+      "file": "tools/browser_check.py",
+      "text": "Bar 6 has no evidence. No browser-check run of the device steps (list, detail, rename, revert) against a scratch console on 127.0.0.1 is recorded for this packet's build. Run tools/browser_check.py and attach its result."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/templates/device.html",
+      "text": "The rename input has maxlength=\"64\", but valid_label accepts 1-48 characters. The server rejects longer names with a 400, so this is safe, but the form limit should be 48."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/device_page.rs",
+      "text": "approximate_label_when_a_newer_decision_touches_the_interface uses a Confirm decision followed by a Reject. Bar 4 names an old merge decision, so add a case where the old decision is a Merge."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/inventory.rs",
+      "text": "The fixture MAC pattern Mac([0x02,0x00,0x5e,k,0x53,d]) sets the locally administered bit and falls outside the documentation range 00:00:5e:00:53:00/24 when k>=2. These are not home-network values, but AGENTS.md asks for MACs from 00:00:5e:00:53:00/24."
+    },
+    {
+      "severity": "note",
+      "text": "Security and privacy look sound. CSRF and session are checked first on every POST. The revert redirect target is a parsed DeviceId, so there is no open redirect. Askama escapes labels (test markup_in_a_label_is_text). There are no shell or nft calls, and the diff has no secrets. Only placeholder values appear (documentation MACs, 192.0.2.x, 2001:db8::, example domains, public vendor suffixes). Nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R4-1",
+  "time": "2026-12-14T16:46:22-08:00",
+  "cause": "test-harness"
+}

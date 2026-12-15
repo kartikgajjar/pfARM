@@ -10,12 +10,12 @@
 {% if rows.is_empty() %}
 <p class="note">No devices match.</p>
 {% else %}
-<table>
+<div class="scroll"><table class="devices">
 <thead><tr><th>Name</th><th>MAC type</th><th>IP</th><th>Last seen</th><th>Identity</th><th>Approval</th><th>Notes</th></tr></thead>
 <tbody>
 {% for r in rows %}<tr><td><a href="/devices/{{ r.id }}">{{ r.name }}</a></td><td>{{ r.mac_type }} <span class="note">{{ r.mac }}</span></td><td>{{ r.ip }}</td><td>{{ r.last_seen }}{% if r.online %} <span class="note">online</span>{% endif %}</td><td>{{ r.identity }}</td><td>{{ r.approval }}</td><td>{% if r.archived %}<span class="badge">archived</span> {% endif %}{% if r.possible %}<span class="badge">possible match</span> {% endif %}{% if r.joined %}<span class="badge">joined automatically</span>{% endif %}</td></tr>
 {% endfor %}</tbody>
-</table>
+</table></div>
 <p class="note">{{ total }} devices, page {{ page }} of {{ pages }}. {% if let Some(p) = prev %}<a href="{{ p }}">Previous</a>{% endif %}{% if prev.is_some() && next.is_some() %} | {% endif %}{% if let Some(n) = next %}<a href="{{ n }}">Next</a>{% endif %}</p>
 <p class="note">A possible match means an interface may belong to the same device; open the device to review it. A device joined automatically was linked by pfARM into a device you approved: confirm or revert the link on its page.</p>
 {% endif %}
