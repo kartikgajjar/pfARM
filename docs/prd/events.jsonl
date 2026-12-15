@@ -283,3 +283,7 @@
 {"time": "2026-12-14T17:08:54-08:00", "item": "R080-1", "kind": "human-look", "row": "R4", "note": "User accepted at 1280 and 390 (detail and list). Note for R5: list falls back to the DHCP host name, detail heading says Unnamed device."}
 {"time": "2026-12-14T17:08:54-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 103220, "note": "working level A0"}
 {"time": "2026-12-14T17:08:57-08:00", "item": "R080-1", "kind": "merged", "row": "R4"}
+{"time": "2026-12-14T17:10:44-08:00", "item": "R080-1", "kind": "packet-start", "row": "R5", "note": "open"}
+{"time": "2026-12-14T17:19:23-08:00", "item": "R080-1", "kind": "verdict", "row": "R5", "verdict": "PASS+NOTES", "run": "1"}
+{"time": "2026-12-14T17:19:27-08:00", "item": "R080-1", "kind": "integrate-start", "pid": 37312, "note": "working level A0"}
+{"time": "2026-12-14T17:19:30-08:00", "item": "R080-1", "kind": "merged", "row": "R5"}
