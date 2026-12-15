@@ -98,7 +98,8 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
 10. **Timing.** Factory scripts time themselves into `.factory/state/timings.jsonl`; without lead marks a row's
     author time is taken from `dispatch.py start` to its first verify. Mark the lead's own steps as
     they happen: `python tools/timing.py mark lead.<step> --item <item> --row <row> [--note ...]` (brief_ready,
-    dev_spawned, dev_done, dev_returned, user_asked, user_answered). After each row is verified or integrated, run
+    dev_spawned, dev_done, dev_returned, user_asked, user_answered). The Agent call returns at once for an async author:
+    mark `dev_done` when its completion notification arrives (R080-1 R5 showed a 1 s author). After each row is verified or integrated, run
     `python tools/timing.py sync --item <item>` (writes each row's `timing` into backlog.json) and read
     `timing.py report` for the slowest steps. Record each performance finding on the item with
     `timing.py finding <item> --step S --seconds N --text T --action A` (kept in backlog.json `harness_findings`).
