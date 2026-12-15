@@ -1063,9 +1063,15 @@ impl Registry {
 mod tests {
     use super::*;
 
-    /// A synthetic, locally administered MAC for volume tests (not a real address).
+    /// A test MAC, distinct for every n. For n < 256 it is inside the documentation block
+    /// 00:00:5e:00:53:00/24; for larger n (volume tests) it is a synthetic locally administered
+    /// address (first octet 02, then 5e) carrying n in its last three octets.
     fn m(n: u32) -> Mac {
-        Mac([0x02, 0x00, 0x5e, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        if n < 256 {
+            Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n as u8])
+        } else {
+            Mac([0x02, 0x00, 0x5e, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        }
     }
 
     fn ip(n: u32) -> IpAddr {
@@ -1565,6 +1571,7 @@ mod tests {
             }
             for j in 0..4 {
                 r.interfaces.push(Interface {
+                    // Volume fill (devices x 4): synthetic MACs, not a real address.
                     mac: Mac([0xfc, 0xfd, 0xfe, 0xff, k as u8, j]),
                     device: id,
                     kind: MacBits::GlobalUnicast,
@@ -1647,7 +1654,8 @@ mod tests {
     #[test]
     fn sanitize_bounds_a_hostile_registry() {
         let mut r = Registry::new();
-        let id = r.observe(m(1), None, 5).unwrap();
+        // m(256) is locally administered: the kind check below needs the local bit.
+        let id = r.observe(m(256), None, 5).unwrap();
         r.devices[0].last_seen = u64::MAX;
         r.devices[0].label = Some("x".repeat(5000));
         for n in 0..500u32 {

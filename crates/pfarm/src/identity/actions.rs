@@ -1336,6 +1336,7 @@ mod tests {
     #[test]
     fn reject_at_the_cap_gives_the_evicted_pair_back() {
         let (mut r, a, _) = lab();
+        // Volume fill: 256 synthetic MACs that must not collide with the documentation MACs of lab().
         for n in 0..Registry::MAX_REJECTED {
             r.rejected.push_back(RejectedPair {
                 device: a,
@@ -1486,6 +1487,7 @@ mod tests {
     fn a_merge_of_more_than_the_cap_of_interfaces_is_refused() {
         let (mut r, a, b) = lab();
         for n in 0..=MAX_MOVED_INTERFACES as u32 {
+            // Volume fill: synthetic locally administered MACs, distinct from the lab() ones.
             let mac = Mac([2, 0, 0, 0, (n >> 8) as u8, n as u8]);
             assert!(r.attach(&a, mac, Link::Admin, 150));
         }
@@ -1923,6 +1925,7 @@ mod tests {
         let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
         // The source ring fills up after the merge.
         for n in 0..Registry::MAC_HISTORY as u32 + 4 {
+            // Volume fill: synthetic locally administered MACs, distinct from the lab() ones.
             r.record_mac(&a, Mac([2, 0, 0, 0, 7, n as u8]), 520 + u64::from(n));
         }
         let rev = revert(&mut r, &d, 600).unwrap();

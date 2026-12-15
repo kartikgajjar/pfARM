@@ -832,7 +832,8 @@ mod tests {
         Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n])
     }
 
-    /// A locally administered MAC (private address, VM): the local bit of the first octet.
+    /// A locally administered MAC (private address, VM): the local bit of the first octet is what
+    /// these tests check, so it is not in the documentation block (whose first octet is 00).
     fn private(n: u8) -> Mac {
         Mac([0x02, 0x00, 0x5e, 0x00, 0x53, n])
     }
