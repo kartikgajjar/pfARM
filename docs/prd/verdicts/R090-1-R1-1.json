@@ -1,0 +1,87 @@
+{
+  "item": "R090-1",
+  "row": "R1",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "e486db77d675ace4ee0f6e2b87cb45c953de7c67109de9f60809d79eef6e4217",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "80c7925fdf445a9fc441efe89a913fe1b065e149",
+    "Cargo.toml": "e6bfe5b7f905f382b3b0dfb932c6dcbbcde41fb1",
+    "crates/pfarm/src/server.rs": "9089d7dff534eb1c96f54361376eee5f9791b19d"
+  },
+  "head": "1ce8230fc8c4eadfe620bdf3a5b4691b668a252d",
+  "checked": [
+    {
+      "bar": "Plain HTTP (A-Z first byte) gets 301 with Location https://<host>/ (Host value, port kept), Content-Length: 0, Connection: close, then closed; new test against accept_loop on 127.0.0.1:0",
+      "result": "met",
+      "evidence": "server.rs plain_reply builds the exact 301; accept_loop Start::Plain writes it and drops the stream; test plain_http_request_is_redirected_to_https_and_closed (listening() binds 127.0.0.1:0, mixed-case 'hOsT' with spaces, asserts the exact bytes up to close incl. Location https://192.0.2.1:8443/)"
+    },
+    {
+      "bar": "TLS (0x16) served as before; existing tests unchanged; test shows TLS reaches app after peek; other first bytes closed without reply",
+      "result": "met",
+      "evidence": "classify uses stream.peek (nothing consumed) and 0x16 -> Start::Tls -> acceptor.accept + serve_http as before; the only change to existing tests is that the TcpStream import moved to super::*; tls_client_still_reaches_the_app_after_the_peek does POST /echo over rustls and asserts 200 + 'abc'; other_first_bytes_are_closed_without_a_reply covers lowercase 'get', 0x00 and 0x17; linux_proof reports 543 passed, 0 failed"
+    },
+    {
+      "bar": "Plain path holds the same permit and per-address slot; peek and head read under limits.handshake; test for a silent or unfinished client being closed",
+      "result": "met",
+      "evidence": "_permit/_slot are held in the spawned task before classify (server.rs ~429); one deadline = now + limits.handshake used by timeout_at for the peek, read_plain_head and the write; plain_connections_hold_the_per_address_slot (8 held, the 9th with a full head gets no reply, so the test can tell); silent_or_unfinished_plain_client_is_closed_within_the_handshake_limit with a 300 ms limit passed"
+    },
+    {
+      "bar": "No body read, no app route on plain path; head at most 4096 bytes; longer head closed without redirect",
+      "result": "met",
+      "evidence": "The plain path uses only TcpStream try_read/try_write, with no hyper and no app; read_plain_head returns None when len == PLAIN_HEAD_MAX (4096) and no CRLFCRLF; head_longer_than_the_limit_is_closed_without_a_redirect asserts an empty reply"
+    },
+    {
+      "bar": "Host into Location only if 1-255 bytes of [A-Za-z0-9.-:[]]; else listen addr; unspecified listen -> bare 400; tests for CR/LF, '/', '@', space, 256 bytes",
+      "result": "met",
+      "evidence": "host_allowed and plain_reply; unusable_host_never_reaches_location covers lone LF, lone CR, '/', '@', space, empty and 256 bytes (and 255 still allowed); unspecified_listen_address_without_usable_host_gets_a_bare_400 covers 0.0.0.0 and [::] and None; ipv6_listen_address_is_bracketed"
+    },
+    {
+      "bar": "Tests use only documentation addresses and 127.0.0.1/::1 for sockets",
+      "result": "met",
+      "evidence": "Sockets bind and connect to 127.0.0.1:0 only; values used are 192.0.2.1, 203.0.113.5, 2001:db8::1/2, 127.0.0.1:8443, plus 0.0.0.0 and [::] as pure-function inputs, which the Bar's unspecified case needs; hostnames are evil.example and localhost"
+    },
+    {
+      "bar": "Workspace version 0.9.1; Cargo.lock 0.9.1 for the three crates; no dependency added or changed",
+      "result": "met",
+      "evidence": "The Cargo.toml diff changes only the [workspace.package] version; the Cargo.lock diff has exactly three hunks, the version lines of pfarm, pfarm-classify and pfarm-helper"
+    },
+    {
+      "bar": "Diff is server.rs, Cargo.toml, Cargo.lock only",
+      "result": "met",
+      "evidence": "git diff --stat main...pf/R090-1-R1: Cargo.lock, Cargo.toml, crates/pfarm/src/server.rs, 3 files"
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0, cargo clippy --all-targets -D warnings exit 0, cargo test --all exit 0; linux_proof: 4 binaries, 0 failed"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "After the peek, the TLS path starts a fresh limits.handshake timeout for acceptor.accept, so a TLS client can hold its permit and slot for up to about 2x handshake (a slow first byte, then a slow handshake). Bar line 3 is met because the peek itself is under the limit, but using timeout_at(deadline, ...) for the accept as well would keep the old single-handshake bound."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "read_plain_head reads up to 4096 bytes in one go, so body bytes in the same segment as the head can be pulled into the buffer. They are never parsed and no route runs. Separately, when a client sends more than the head (a POST body), the server drops the stream with unread data, which can cause an RST, and some clients may then lose the 301. This does not break the Bar; worth knowing for #13 browser checks."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "The timeout test bounds the close at 5 s with a 300 ms handshake limit. It shows that the connection is closed and not held open, but not tightly 'within the handshake timeout'."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/server.rs",
+      "text": "The test tls_client_still_reaches_the_app_after_the_peek carries #[allow(deprecated)] on ring::default_provider() with no explanation. It is harmless in a test."
+    }
+  ],
+  "evidence": ".factory/evidence/R090-1-R1-1",
+  "time": "2026-12-14T21:20:25-08:00"
+}

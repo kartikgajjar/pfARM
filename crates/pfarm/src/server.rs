@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -14,7 +14,7 @@ use hyper::server::conn::http1;
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio_rustls::TlsAcceptor;
 
@@ -276,12 +276,134 @@ where
     .await;
 }
 
+/// Longest request head the plain HTTP path reads.
+const PLAIN_HEAD_MAX: usize = 4096;
+
+/// Reads the plain request head (up to the blank line, at most `PLAIN_HEAD_MAX` bytes in total).
+/// None: the peer closed, failed, or sent a longer head. No body is read.
+async fn read_plain_head(stream: &TcpStream) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; PLAIN_HEAD_MAX];
+    let mut len = 0;
+    loop {
+        stream.readable().await.ok()?;
+        match stream.try_read(&mut buf[len..]) {
+            Ok(0) => return None,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(_) => return None,
+        }
+        if buf[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+            buf.truncate(len);
+            return Some(buf);
+        }
+        if len == PLAIN_HEAD_MAX {
+            return None;
+        }
+    }
+}
+
+/// The value of the first Host header of a request head, whitespace around it removed.
+fn host_header(head: &[u8]) -> Option<&[u8]> {
+    // The first line is the request line.
+    // Lines end with CRLF only, so a lone CR or LF stays inside the value and fails the check.
+    let mut lines = Vec::new();
+    let mut from = 0;
+    for i in 0..head.len().saturating_sub(1) {
+        if &head[i..i + 2] == b"\r\n" {
+            lines.push(&head[from..i]);
+            from = i + 2;
+        }
+    }
+    lines.push(&head[from..]);
+    lines.into_iter().skip(1).find_map(|line| {
+        let colon = line.iter().position(|&b| b == b':')?;
+        if !line[..colon].eq_ignore_ascii_case(b"host") {
+            return None;
+        }
+        let value = &line[colon + 1..];
+        let start = value.iter().position(|b| !matches!(b, b' ' | b'\t'));
+        let end = value.iter().rposition(|b| !matches!(b, b' ' | b'\t'));
+        Some(match (start, end) {
+            (Some(s), Some(e)) => &value[s..=e],
+            _ => &value[..0],
+        })
+    })
+}
+
+/// A Host value that may go into `Location`: 1 to 255 bytes of letters, digits, `.`, `-`, `:`, `[`, `]`.
+fn host_allowed(host: &[u8]) -> bool {
+    (1..=255).contains(&host.len())
+        && host
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+}
+
+/// The reply to a plain HTTP request head: a 301 to `https://<host>/`, with the Host value when it
+/// is allowed and the listen address otherwise; a bare 400 when neither is usable.
+fn plain_reply(head: &[u8], listen: Option<SocketAddr>) -> Vec<u8> {
+    let host = host_header(head)
+        .filter(|h| host_allowed(h))
+        .map(|h| String::from_utf8_lossy(h).into_owned())
+        .or_else(|| {
+            listen
+                .filter(|a| !a.ip().is_unspecified())
+                .map(|a| a.to_string())
+        });
+    match host {
+        Some(host) => format!(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+        None => "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_string(),
+    }
+    .into_bytes()
+}
+
+/// Writes all of `data` (tokio's io-util feature is not enabled); the caller drops the stream after.
+async fn write_all(stream: &TcpStream, mut data: &[u8]) -> std::io::Result<()> {
+    while !data.is_empty() {
+        stream.writable().await?;
+        match stream.try_write(data) {
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// What the first byte of a connection says.
+enum Start {
+    Tls,
+    Plain(Vec<u8>),
+    Close,
+}
+
+/// Looks at the first byte without consuming it, then (for plain HTTP) reads the request head,
+/// all before `deadline`.
+async fn classify(stream: &TcpStream, deadline: tokio::time::Instant) -> Start {
+    let mut first = [0u8; 1];
+    match tokio::time::timeout_at(deadline, stream.peek(&mut first)).await {
+        Ok(Ok(1)) => {}
+        _ => return Start::Close,
+    }
+    match first[0] {
+        0x16 => Start::Tls,
+        b'A'..=b'Z' => match tokio::time::timeout_at(deadline, read_plain_head(stream)).await {
+            Ok(Some(head)) => Start::Plain(head),
+            _ => Start::Close,
+        },
+        _ => Start::Close,
+    }
+}
+
 async fn accept_loop(
     listener: TcpListener,
     acceptor: TlsAcceptor,
     app: axum::Router,
     limits: Limits,
 ) -> Result<(), String> {
+    let listen = listener.local_addr().ok();
     let limit = Arc::new(Semaphore::new(limits.max_connections));
     let per_address = PerAddress::new(limits.per_address);
     loop {
@@ -307,11 +429,22 @@ async fn accept_loop(
         tokio::spawn(async move {
             let _permit = permit;
             let _slot = slot;
-            let Ok(Ok(tls)) = tokio::time::timeout(limits.handshake, acceptor.accept(stream)).await
-            else {
-                return;
-            };
-            serve_http(tls, app, limits).await;
+            let deadline = tokio::time::Instant::now() + limits.handshake;
+            match classify(&stream, deadline).await {
+                Start::Tls => {
+                    let Ok(Ok(tls)) =
+                        tokio::time::timeout(limits.handshake, acceptor.accept(stream)).await
+                    else {
+                        return;
+                    };
+                    serve_http(tls, app, limits).await;
+                }
+                Start::Plain(head) => {
+                    let reply = plain_reply(&head, listen);
+                    let _ = tokio::time::timeout_at(deadline, write_all(&stream, &reply)).await;
+                }
+                Start::Close => {}
+            }
         });
     }
 }
@@ -319,7 +452,7 @@ async fn accept_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::TcpStream;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
@@ -473,6 +606,255 @@ mod tests {
             }
         }
         assert!(accepted, "slot was not freed");
+        task.abort();
+    }
+
+    /// A running `accept_loop` on 127.0.0.1:0 with its certificate (PEM).
+    async fn listening(limits: Limits) -> (SocketAddr, String, tokio::task::JoinHandle<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::tls::load_or_create(dir.path(), &["localhost".to_string()]).unwrap();
+        let acceptor = TlsAcceptor::from(crate::tls::server_config(&id).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = accept_loop(listener, acceptor, echo_app(), limits).await;
+        });
+        (addr, id.cert_pem, task)
+    }
+
+    /// Everything the server sends until it closes (a reset counts as a close).
+    async fn read_to_close(s: &TcpStream, within: Duration) -> Vec<u8> {
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 512];
+        let end = tokio::time::timeout(within, async {
+            loop {
+                match read_some(s, &mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => seen.extend_from_slice(&chunk[..n]),
+                }
+            }
+        })
+        .await;
+        assert!(end.is_ok(), "server did not close in time");
+        seen
+    }
+
+    fn handshake_ms(ms: u64) -> Limits {
+        Limits {
+            handshake: Duration::from_millis(ms),
+            ..Limits::DEFAULT
+        }
+    }
+
+    const TLS_REPLY_400: &[u8] =
+        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[tokio::test]
+    async fn plain_http_request_is_redirected_to_https_and_closed() {
+        let (addr, _, task) = listening(Limits::DEFAULT).await;
+        let client = TcpStream::connect(addr).await.unwrap();
+        send(
+            &client,
+            b"GET /login HTTP/1.1\r\nhOsT:  192.0.2.1:8443 \r\nAccept: */*\r\n\r\n",
+        )
+        .await;
+        let seen = read_to_close(&client, Duration::from_secs(5)).await;
+        assert_eq!(
+            seen,
+            b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://192.0.2.1:8443/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn plain_request_without_host_uses_the_listen_address() {
+        let (addr, _, task) = listening(Limits::DEFAULT).await;
+        let client = TcpStream::connect(addr).await.unwrap();
+        send(&client, b"GET / HTTP/1.0\r\n\r\n").await;
+        let seen = String::from_utf8(read_to_close(&client, Duration::from_secs(5)).await).unwrap();
+        assert!(seen.starts_with("HTTP/1.1 301 Moved Permanently\r\n"));
+        assert!(seen.contains(&format!("Location: https://{addr}/\r\n")));
+        task.abort();
+    }
+
+    #[test]
+    fn unusable_host_never_reaches_location() {
+        let listen: SocketAddr = "127.0.0.1:8443".parse().unwrap();
+        let long = "a".repeat(256);
+        let bad: Vec<Vec<u8>> = vec![
+            b"GET / HTTP/1.1\r\nHost: evil.example\nSet-Cookie: x=1\r\n\r\n".to_vec(),
+            b"GET / HTTP/1.1\r\nHost: evil.example\rX: y\r\n\r\n".to_vec(),
+            b"GET / HTTP/1.1\r\nHost: evil.example/path\r\n\r\n".to_vec(),
+            b"GET / HTTP/1.1\r\nHost: user@evil.example\r\n\r\n".to_vec(),
+            b"GET / HTTP/1.1\r\nHost: evil.example x\r\n\r\n".to_vec(),
+            b"GET / HTTP/1.1\r\nHost:\r\n\r\n".to_vec(),
+            format!("GET / HTTP/1.1\r\nHost: {long}\r\n\r\n").into_bytes(),
+        ];
+        for head in bad {
+            let reply = String::from_utf8(plain_reply(&head, Some(listen))).unwrap();
+            assert_eq!(
+                reply,
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: https://127.0.0.1:8443/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "head {:?}",
+                String::from_utf8_lossy(&head)
+            );
+        }
+        // 255 bytes are still fine.
+        let edge = "a".repeat(255);
+        let head = format!("GET / HTTP/1.1\r\nHost: {edge}\r\n\r\n");
+        let reply = String::from_utf8(plain_reply(head.as_bytes(), Some(listen))).unwrap();
+        assert!(reply.contains(&format!("Location: https://{edge}/\r\n")));
+    }
+
+    #[test]
+    fn unspecified_listen_address_without_usable_host_gets_a_bare_400() {
+        let any4: SocketAddr = "0.0.0.0:8443".parse().unwrap();
+        let any6: SocketAddr = "[::]:8443".parse().unwrap();
+        for listen in [any4, any6] {
+            for head in [
+                &b"GET / HTTP/1.1\r\n\r\n"[..],
+                b"GET / HTTP/1.1\r\nHost: a/b\r\n\r\n",
+            ] {
+                assert_eq!(plain_reply(head, Some(listen)), TLS_REPLY_400);
+            }
+            // A usable Host still redirects.
+            let ok = plain_reply(
+                b"GET / HTTP/1.1\r\nHost: 203.0.113.5:8443\r\n\r\n",
+                Some(listen),
+            );
+            assert!(ok.starts_with(b"HTTP/1.1 301 "));
+        }
+        assert_eq!(plain_reply(b"GET / HTTP/1.1\r\n\r\n", None), TLS_REPLY_400);
+    }
+
+    #[test]
+    fn ipv6_listen_address_is_bracketed() {
+        let listen: SocketAddr = "[2001:db8::1]:8443".parse().unwrap();
+        let reply =
+            String::from_utf8(plain_reply(b"GET / HTTP/1.1\r\n\r\n", Some(listen))).unwrap();
+        assert!(reply.contains("Location: https://[2001:db8::1]:8443/\r\n"));
+        let host = plain_reply(b"GET / HTTP/1.1\r\nHost: [2001:db8::2]:8443\r\n\r\n", None);
+        assert!(String::from_utf8(host)
+            .unwrap()
+            .contains("Location: https://[2001:db8::2]:8443/\r\n"));
+    }
+
+    #[tokio::test]
+    async fn tls_client_still_reaches_the_app_after_the_peek() {
+        use tokio_rustls::rustls::pki_types::pem::PemObject;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+        use tokio_rustls::rustls::{crypto::ring, ClientConfig, RootCertStore};
+
+        let (addr, cert_pem, task) = listening(Limits::DEFAULT).await;
+        let mut roots = RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        #[allow(deprecated)]
+        let provider = ring::default_provider();
+        let config = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        let request: &[u8] =
+            b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc";
+        let mut sent = 0;
+        while sent < request.len() {
+            sent += std::future::poll_fn(|cx| Pin::new(&mut tls).poll_write(cx, &request[sent..]))
+                .await
+                .unwrap();
+        }
+        let mut out = Vec::new();
+        let read = async {
+            loop {
+                let mut chunk = [0u8; 512];
+                let mut buf = ReadBuf::new(&mut chunk);
+                let got = std::future::poll_fn(|cx| Pin::new(&mut tls).poll_read(cx, &mut buf))
+                    .await
+                    .map(|()| buf.filled().len());
+                match got {
+                    Ok(n) if n > 0 => out.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("HTTP/1.1 200"), "got {text:?}");
+        assert!(text.ends_with("abc"));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn other_first_bytes_are_closed_without_a_reply() {
+        let (addr, _, task) = listening(Limits::DEFAULT).await;
+        for first in [
+            &b"get / HTTP/1.1\r\n\r\n"[..],
+            b"\x00\x01\x02",
+            b"\x17\x03\x03",
+        ] {
+            let client = TcpStream::connect(addr).await.unwrap();
+            send(&client, first).await;
+            assert!(read_to_close(&client, Duration::from_secs(5))
+                .await
+                .is_empty());
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn silent_or_unfinished_plain_client_is_closed_within_the_handshake_limit() {
+        let (addr, _, task) = listening(handshake_ms(300)).await;
+        // Sends nothing.
+        let silent = TcpStream::connect(addr).await.unwrap();
+        assert!(read_to_close(&silent, Duration::from_secs(5))
+            .await
+            .is_empty());
+        // Starts a head and never ends it.
+        let slow = TcpStream::connect(addr).await.unwrap();
+        send(&slow, b"GET / HTTP/1.1\r\nHost: 192.0.2.1\r\n").await;
+        assert!(read_to_close(&slow, Duration::from_secs(5))
+            .await
+            .is_empty());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn head_longer_than_the_limit_is_closed_without_a_redirect() {
+        let (addr, _, task) = listening(Limits::DEFAULT).await;
+        // No blank line within 4096 bytes.
+        let mut long = b"GET / HTTP/1.1\r\nHost: 192.0.2.1\r\nX: ".to_vec();
+        long.resize(PLAIN_HEAD_MAX, b'a');
+        long.extend_from_slice(b"\r\n\r\n");
+        let client = TcpStream::connect(addr).await.unwrap();
+        send(&client, &long).await;
+        assert!(read_to_close(&client, Duration::from_secs(5))
+            .await
+            .is_empty());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn plain_connections_hold_the_per_address_slot() {
+        let (addr, _, task) = listening(Limits::DEFAULT).await;
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            let c = TcpStream::connect(addr).await.unwrap();
+            send(&c, b"GET / HTTP/1.1\r\nHost: 192.0.2.1\r\n").await;
+            held.push(c);
+        }
+        let ninth = TcpStream::connect(addr).await.unwrap();
+        send(&ninth, b"GET / HTTP/1.1\r\n\r\n").await;
+        assert!(read_to_close(&ninth, Duration::from_secs(5))
+            .await
+            .is_empty());
         task.abort();
     }
 }
