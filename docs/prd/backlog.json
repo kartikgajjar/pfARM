@@ -1843,7 +1843,8 @@
             "python tools/release_check.py R080-1 --version 0.9.0 reports no failure other than steps that wait for ship",
             "python tools/dev.py check passes"
           ],
-          "human_look": false
+          "human_look": false,
+          "brief": "docs/briefs/R080-1-R5.md"
         },
         {
           "id": "R6",
