@@ -114,7 +114,40 @@ def judge(res: dict) -> list[str]:
     if not str(res.get("after_logout", "")).startswith("/login"):
         bad.append("logout did not return to the login page")
     bad += judge_devices(res)
+    bad += judge_plain(res)
     return bad
+
+
+def plain_http_probe(port: int) -> str:
+    """A plain-HTTP request on the TLS console port (#13: Safari showed "cannot parse response").
+    Returns "<status code> | <Location>", or what went wrong."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
+            s.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
+            data = b""
+            while b"\r\n\r\n" not in data and len(data) < 8192:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError as e:
+        return f"error | {e.__class__.__name__}"
+    lines = data.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
+    parts = lines[0].split(" ")
+    if not lines[0].startswith("HTTP/1.") or len(parts) < 2:
+        return f"no HTTP answer | {len(data)} bytes"
+    loc = next((l.split(":", 1)[1].strip() for l in lines[1:] if l.lower().startswith("location:")), "")
+    return f"{parts[1]} | {loc}"
+
+
+def judge_plain(res: dict) -> list[str]:
+    """The plain-HTTP step (R090-1), judged when the run has it: a record from before v0.9.1 has none."""
+    if "plain_http" not in res:
+        return []
+    code, _, loc = str(res["plain_http"]).partition(" | ")
+    if code != "301" or not loc.startswith("https://"):
+        return ["plain http on the console port did not redirect to https (301, Location https://)"]
+    return []
 
 
 RENAME_TO = "pfARM browser check"
@@ -255,6 +288,7 @@ def main():
                 time.sleep(0.2)
     try:
         res = drive(find_browser(a.browser), a.url.rstrip("/"), os.environ[a.password_env])
+        res["plain_http"] = plain_http_probe(int(a.url.rsplit(":", 1)[-1].split("/")[0]))
     finally:
         if srv:
             srv.terminate()

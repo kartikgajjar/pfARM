@@ -732,6 +732,17 @@ class LifecycleTest(unittest.TestCase):
                             "a revert that kept the new name must be a fail")
             self.assertTrue(bc.judge(good | dev | {"device_revert": "no revert form"}))
             self.assertTrue(bc.judge(good | {"devices_page": "/login | Password"}), "device steps present are judged")
+            self.assertEqual(bc.judge(good | {"plain_http": "301 | https://127.0.0.1:18445/"}), [])
+            for bad_plain in ("400 | ", "301 | http://127.0.0.1:18445/", "no HTTP answer | 7 bytes", "error | TimeoutError"):
+                self.assertTrue(bc.judge(good | {"plain_http": bad_plain}), f"plain http {bad_plain!r} must be a fail")
+            import socket as _s, threading
+            srv = _s.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+            def answer():
+                c, _ = srv.accept(); c.recv(4096)
+                c.sendall(b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://192.0.2.1:8443/\r\nContent-Length: 0\r\n\r\n"); c.close()
+            t = threading.Thread(target=answer); t.start()
+            self.assertEqual(bc.plain_http_probe(srv.getsockname()[1]), "301 | https://192.0.2.1:8443/")
+            t.join(); srv.close()
             rec.write_text(bc.record(refused, bc.judge(refused), "0.5.1"), encoding="utf-8")
             self.assertIn("not a pass", ship.browser_gap(d, ["crates/pfarm/src/web.rs"], "0.5.1"))
             rec.write_text(bc.record(good, [], "0.5.1"), encoding="utf-8")
