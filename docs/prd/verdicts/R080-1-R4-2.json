@@ -1,0 +1,93 @@
+{
+  "item": "R080-1",
+  "row": "R4",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "69bba4b40ed8631931a4f4cd9dbf8bbedc48b6d66d8cc6c9c341fcaee33222cf",
+  "support_fingerprint": "73dca9fa82060bf00f979db7ee5ff29ff6eabed5f2a6d1c3467babb0589ed405",
+  "product_files": {
+    "crates/pfarm/src/device_page.rs": "67717cffd032d1a68e3af99983117f7412044332",
+    "crates/pfarm/src/dnsclients.rs": "7d1cc6b1c18c1ce16ad2e6f659c947d5969f59a5",
+    "crates/pfarm/src/identity.rs": "0d511026597fc3615f8d73d027fdfe009e0da413",
+    "crates/pfarm/src/identity/registry.rs": "dc18a507b2837c9467fcf7dd810bf6d4b0aabaaf",
+    "crates/pfarm/src/identity/store.rs": "8f1ebf870d19c33bcc5299e981c0b814669117d4",
+    "crates/pfarm/src/inventory.rs": "8c027cee72408df67a9d473318c89d0397028c12",
+    "crates/pfarm/src/main.rs": "e25ce678814d3382fdc72317222617c181be7732",
+    "crates/pfarm/src/traffic.rs": "535eb4a5d81bf3b03d15ab77dafd2ff62b0a4c1b",
+    "crates/pfarm/src/trends.rs": "dd80e3ab3c9d582893e830a817df0e2fde39aa2c",
+    "crates/pfarm/src/trends/heat.rs": "cb3ae507382e9ebb00625419af5f25db02df50c7",
+    "crates/pfarm/src/web.rs": "d4abd5cfa9efb01e4d17f9090616478c2bd316d1",
+    "crates/pfarm/templates/device.html": "8b76f3fa67034c5f43aed38de1bb154ab6fb2076",
+    "crates/pfarm/templates/device_confirm.html": "1960f8f12d23398c3f127f72bbc5bcabdb2aded6",
+    "crates/pfarm/templates/device_error.html": "48fdd9f6506cf53141e39f5b8cad7af01a2aea5f",
+    "crates/pfarm/templates/devices.html": "0bf2632e5f37849c3272668b55b7be49ef83fe96"
+  },
+  "head": "363126de73efd84fd85be72280f4bf63538a22c6",
+  "checked": [
+    {
+      "bar": "GET /devices/<id> shows the design section 4 sections, each bounded by the registry caps; an unknown id answers 404; the page renders within 50 ms at the caps (test)",
+      "result": "met",
+      "evidence": "device_page.rs caps MAX_MACS 64, MAX_IPS 32, MAX_EVIDENCE 32, MAX_POSSIBLE 64, MAX_DECISIONS 64; tests device_page::render_at_caps_is_fast, sections_come_in_order; web.rs tests the_detail_page_has_its_sections_and_shows_a_label_as_text, unknown_or_malformed_ids_are_404_and_no_session_goes_to_login, without_a_registry_the_detail_page_and_every_post_are_404"
+    },
+    {
+      "bar": "POST /devices/<id>/<action> and POST /devices/decisions/<decision>/revert need a session and the CSRF token; a missing or wrong token answers 403 on every POST route (test per route); success answers 303",
+      "result": "met",
+      "evidence": "web.rs device_action and device_revert call s.check_post(&h, token) first; test every_device_post_is_refused_without_session_token_or_from_another_site (missing token, wrong token, cross-site and foreign Origin each give 403 on both routes, registry and decisions unchanged); every_action_answers_303_and_its_revert_gives_the_registry_back"
+    },
+    {
+      "bar": "Merge, split and archive show a confirmation page before the action is applied",
+      "result": "met",
+      "evidence": "device_page.rs CONFIRMED = [merge, split, archive]; device_confirm.html; tests merge_split_and_archive_ask_first_and_change_nothing_until_confirmed, confirm_page_posts_the_same_form_with_confirm"
+    },
+    {
+      "bar": "A revert of an old merge decision is labelled 'approximate revert'",
+      "result": "met",
+      "evidence": "tests device_page::approximate_label_on_an_old_merge_revert (added in run 2), approximate_label_when_a_newer_decision_touches_the_interface"
+    },
+    {
+      "bar": "Possible name (U78): built-in table of at most 64 suffixes; hint is the maker with most queries in 24 h, shown with basis only when the device has no label; 'Use this name' posts the rename action, nothing applied without the click (tests)",
+      "result": "met",
+      "evidence": "dnsclients.rs MAKERS const-asserted <= MAX_MAKERS 64; tests the_builtin_table_fits_its_cap_and_has_no_test_domains, counts_and_hints_cover_the_last_24_hours_only, the_hint_is_the_maker_with_most_lookups_over_all_addresses, device_page::hint_only_without_a_label_and_with_a_match, web::the_possible_name_is_shown_but_only_a_post_applies_it (two GETs leave the label None; the POST rename sets it)"
+    },
+    {
+      "bar": "Browser-check steps (inventory, detail, rename round trip, revert) pass against a scratch console on 127.0.0.1",
+      "result": "met",
+      "evidence": "docs/prd/browser/R080-1-R4.md: exit 0, steps devices_page, device_page, device_label_before \"\", device_rename label=pfARM browser check, device_revert label=; scratch console on 127.0.0.1 built at ac4a75f, the parent of head 363126d, which only adds the record, so the product is the same; judged by tools/browser_check.py:123 judge_devices, steps at :189-212"
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "cargo fmt --all --check exit 0; cargo clippy --all-targets -D warnings exit 0; cargo test --all exit 0; tools/linux_proof.py exit 0: 531 passed; 0 failed, 4 Linux test binaries, 0 failed (the run-1 flake did not recur)"
+    },
+    {
+      "bar": "human look",
+      "result": "human_look",
+      "evidence": "recorded by dispatch.py look"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "The detail page reads the whole decision log (load_decisions) on every GET. The log is bounded by trim_decisions and runs after the registry lock is dropped, so the cost is fine at the caps; worth caching if the log cap grows.",
+      "file": "crates/pfarm/src/web.rs"
+    },
+    {
+      "severity": "note",
+      "text": "DnsClients clears the 'recent' queries all at once when it reaches MAX_RECENT 256, rather than dropping the oldest. This is bounded and safe, but recent context is briefly lost after a wrap.",
+      "file": "crates/pfarm/src/dnsclients.rs"
+    },
+    {
+      "severity": "note",
+      "text": "failed_ids lives in memory only (as its doc comment says), so a Revert button for a failed decision can reappear after a restart. The revert then gives 400, so this is safe; it is documented, not fixed.",
+      "file": "crates/pfarm/src/identity.rs"
+    },
+    {
+      "severity": "note",
+      "text": "All three run-1 notes are resolved: rename maxlength is 48, an old-merge approximate test was added, and the inventory fixture MACs are within 00:00:5e:00:53:00/24. Security: CSRF and session are checked first on both POST routes, the revert redirect goes to a parsed DeviceId (no open redirect), Askama escaping is in place (markup_in_a_label_is_text), and there are no shell or nft calls and no secrets. Privacy: only placeholders appear (00:00:5e:00:53:xx, 192.0.2.x, 2001:db8::); MAKERS holds public vendor domains only. Nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R4-2",
+  "time": "2026-12-14T16:54:09-08:00"
+}
