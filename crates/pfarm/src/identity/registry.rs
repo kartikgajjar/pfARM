@@ -1102,7 +1102,8 @@ mod tests {
 
     #[test]
     fn seed_makes_one_provisional_device_per_unicast_mac() {
-        // Multicast and broadcast addresses are built, not written out.
+        // Multicast and broadcast addresses are built, not written out. The multicast value is a
+        // special value under test (the multicast bit in the first octet), so it is not in the block.
         let multicast = Mac([0x03, 0, 0, 0, 0, 9]);
         let broadcast = Mac([0xff; 6]);
         let leases = crate::devices::parse_leases(&format!(
@@ -1547,7 +1548,7 @@ mod tests {
             // MAC history budget: 4 spans per device.
             for n in 0..4 {
                 d.mac_history.push_back(MacSpan {
-                    mac: Mac([0xfc; 6]),
+                    mac: m(256),
                     from: MAX_TIME - n,
                     to: MAX_TIME,
                 });
@@ -1571,10 +1572,10 @@ mod tests {
             }
             for j in 0..4 {
                 r.interfaces.push(Interface {
-                    // Volume fill (devices x 4): synthetic MACs, not a real address.
-                    mac: Mac([0xfc, 0xfd, 0xfe, 0xff, k as u8, j]),
+                    // Volume fill (devices x 4): distinct from m(256) above.
+                    mac: m(512 + (k * 4) as u32 + j as u32),
                     device: id,
-                    kind: MacBits::GlobalUnicast,
+                    kind: MacBits::LocalUnicast,
                     first_seen: MAX_TIME,
                     last_seen: MAX_TIME,
                     link: Link::Auto {

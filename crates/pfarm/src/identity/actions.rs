@@ -1172,6 +1172,17 @@ mod tests {
         Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n])
     }
 
+    /// A test MAC, distinct for every n. For n < 256 it is inside the documentation block
+    /// 00:00:5e:00:53:00/24; for larger n (volume tests) it is a synthetic locally administered
+    /// address (first octet 02, then 5e) carrying n in its last three octets.
+    fn m(n: u32) -> Mac {
+        if n < 256 {
+            Mac([0x00, 0x00, 0x5e, 0x00, 0x53, n as u8])
+        } else {
+            Mac([0x02, 0x00, 0x5e, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        }
+    }
+
     fn ip(n: u8) -> std::net::IpAddr {
         std::net::IpAddr::from([192, 0, 2, n])
     }
@@ -1336,11 +1347,11 @@ mod tests {
     #[test]
     fn reject_at_the_cap_gives_the_evicted_pair_back() {
         let (mut r, a, _) = lab();
-        // Volume fill: 256 synthetic MACs that must not collide with the documentation MACs of lab().
+        // Volume fill: m(256 + n) is above the documentation block, so it cannot collide with lab().
         for n in 0..Registry::MAX_REJECTED {
             r.rejected.push_back(RejectedPair {
                 device: a,
-                interface: Mac([2, 0, 0, 0, (n >> 8) as u8, n as u8]),
+                interface: m(256 + n as u32),
             });
         }
         let before = json(&r);
@@ -1487,8 +1498,8 @@ mod tests {
     fn a_merge_of_more_than_the_cap_of_interfaces_is_refused() {
         let (mut r, a, b) = lab();
         for n in 0..=MAX_MOVED_INTERFACES as u32 {
-            // Volume fill: synthetic locally administered MACs, distinct from the lab() ones.
-            let mac = Mac([2, 0, 0, 0, (n >> 8) as u8, n as u8]);
+            // Documentation MACs after the ones lab() uses (1..=3).
+            let mac = doc(16 + n as u8);
             assert!(r.attach(&a, mac, Link::Admin, 150));
         }
         let e = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap_err();
@@ -1925,8 +1936,8 @@ mod tests {
         let d = apply(&mut r, &a, &Action::Merge { into: b }, 500).unwrap();
         // The source ring fills up after the merge.
         for n in 0..Registry::MAC_HISTORY as u32 + 4 {
-            // Volume fill: synthetic locally administered MACs, distinct from the lab() ones.
-            r.record_mac(&a, Mac([2, 0, 0, 0, 7, n as u8]), 520 + u64::from(n));
+            // Documentation MACs after the ones lab() uses (1..=3).
+            r.record_mac(&a, doc(16 + n as u8), 520 + u64::from(n));
         }
         let rev = revert(&mut r, &d, 600).unwrap();
         let n = not_put_back(&rev);
