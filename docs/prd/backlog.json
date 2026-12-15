@@ -1912,7 +1912,7 @@
     {
       "id": "R090-1",
       "title": "Console: plain HTTP on the console port redirects to HTTPS (#13)",
-      "status": "in work",
+      "status": "built",
       "created": "2026-12-14",
       "rows": [
         {
@@ -1932,7 +1932,27 @@
             "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
           ],
           "human_look": false,
-          "brief": "docs/briefs/R090-1-R1.md"
+          "brief": "docs/briefs/R090-1-R1.md",
+          "timing": {
+            "wall_s": 452,
+            "first": "2026-12-14T21:13:04-08:00",
+            "last": "2026-12-14T21:20:36-08:00",
+            "steps": {
+              "status.ready": 0.7,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.1,
+              "verify.proof": 145.9,
+              "verify.verifier_call": 47.6,
+              "dispatch.verify": 194.5,
+              "integrate.gate": 0.7
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned"
+            ]
+          }
         }
       ]
     }
