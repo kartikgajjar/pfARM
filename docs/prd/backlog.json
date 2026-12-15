@@ -1808,7 +1808,30 @@
             "python tools/dev.py check passes"
           ],
           "human_look": true,
-          "brief": "docs/briefs/R080-1-R4.md"
+          "brief": "docs/briefs/R080-1-R4.md",
+          "timing": {
+            "wall_s": 7582,
+            "first": "2026-12-14T15:02:39-08:00",
+            "last": "2026-12-14T17:09:01-08:00",
+            "steps": {
+              "status.ready": 3.1,
+              "start.worktree_add": 0.3,
+              "dispatch.start": 1.6,
+              "verify.proof": 205.9,
+              "verify.verifier_call": 145.2,
+              "dispatch.verify": 354.2,
+              "dispatch.look": 0.1,
+              "integrate.gate": 0.9,
+              "dispatch.integrate": 7.1
+            },
+            "marks": [
+              "lead.brief_ready",
+              "lead.dev_spawned",
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned"
+            ]
+          }
         },
         {
           "id": "R5",
