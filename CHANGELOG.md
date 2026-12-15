@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.2 (2026-12-14)
+
+R091-1: Console: R090-1 follow-ups: one handshake deadline, close after the redirect, test fixes (#13)
+
+- One handshake deadline, close after the redirect, server test fixes, version 0.9.2
+- Test MACs in the documentation range
+
 ## v0.9.1 (2026-12-14)
 
 R090-1: Console: plain HTTP on the console port redirects to HTTPS (#13)
