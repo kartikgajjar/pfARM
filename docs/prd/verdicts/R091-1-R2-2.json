@@ -1,0 +1,65 @@
+{
+  "item": "R091-1",
+  "row": "R2",
+  "run": "2",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "01a5cbf248659ec0240bc7c7be218a83b43945996c020cf4b81aa6242045e5d8",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/identity/actions.rs": "925b78bf8f1d580b98802421b3444ac21543b89c",
+    "crates/pfarm/src/identity/correlate.rs": "80d132666097e94f4c518db4bd498e32249be7e1",
+    "crates/pfarm/src/identity/mac.rs": "ee5953af92ef4ea65545f4029ea16c84cf00eac4",
+    "crates/pfarm/src/identity/registry.rs": "f608cc6fe82a358b8a6ef1f79c1b190b4cecae70"
+  },
+  "head": "1f7b79c61311b619b5d8fdb73c0e6a81e434789a",
+  "checked": [
+    {
+      "bar": "registry.rs m(n) returns a MAC in 00:00:5e:00:53:00/24 for n < 256 and a synthetic locally administered MAC (02:00:5e + n) only above that, with a doc comment saying so, as collect.rs m(n) does",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity/registry.rs:1066-1075: the doc comment and the n < 256 branch give Mac([0x00,0x00,0x5e,0x00,0x53,n]) (line 1071); otherwise Mac([0x02,0x00,0x5e,..]) (line 1073). This is the same as collect.rs:562-570."
+    },
+    {
+      "bar": "Every other test MAC under crates/ is in 00:00:5e:00:53:00/24, except the special values under test (all zeros, broadcast), correlate.rs private(n) (local bit, said in its doc comment) and the F12 flood test in identity.rs (1000 distinct MACs, said in its comment)",
+      "result": "met",
+      "evidence": "A grep of the worktree's crates/ for Mac([ ... ]) arrays and xx:xx:xx:xx:xx:xx strings finds only:\n- 00:00:5e:00:53:xx values;\n- ff:ff:ff:ff:ff:ff and 00:00:00:00:00:00;\n- the above-256 branches of m(n) at actions.rs:1182, collect.rs:568 and registry.rs:1073 (volume fills larger than the block, as round 2 of the brief allows);\n- correlate.rs:838 private(n), with its doc comment at :835-836;\n- identity.rs:943, the F12 comment ('1000 distinct locally administered MACs');\n- mac.rs first(octet) and the registry.rs:1107 multicast value, both commented as special values;\n- mac.rs:103-107, first-octet table entries for the MacBits classifier, which are values under test.\nNo 0xfc or [2,0,...] MACs remain."
+    },
+    {
+      "bar": "No product code changes; no test is removed and no assertion is weakened",
+      "result": "met",
+      "evidence": "Every hunk is in a #[cfg(test)] module or a test doc comment, and no #[test] fn is removed. Assertions are unchanged, with one exception: in the registry.rs worst-case budget test, the expected kind goes from GlobalUnicast to LocalUnicast. The new MAC m(512+..) has the local bit set, so the expected value follows the data. This is not a weaker check (see note)."
+    },
+    {
+      "bar": "The diff of the packet is test code in crates/pfarm/src/identity.rs and crates/pfarm/src/identity/ only",
+      "result": "met",
+      "evidence": "The author's changes are in four files, all under crates/pfarm/src/identity/:\n- actions.rs\n- correlate.rs\n- mac.rs\n- registry.rs\nThe only other path is docs/prd/verdicts/R091-1-R2-1.json. That is the verifier record from run 1, which is committed on the packet branch by design, so it is not author scope."
+    },
+    {
+      "bar": "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)",
+      "result": "met",
+      "evidence": "Proof results given with the packet:\n- fmt: exit 0\n- clippy -D warnings: exit 0\n- cargo test --all: exit 0\n- linux_proof: exit 0, 543 passed, 0 failed"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/registry.rs",
+      "text": "Round 1 used fc:fd:fe:ff:k:j MACs, which have the global bit. They are replaced by m(512 + k*4 + j), which have the local bit, so the expected kind changes from MacBits::GlobalUnicast to LocalUnicast. The test still checks the full budget, but GlobalUnicast is no longer exercised at this worst-case size. Another test covers the kind classification itself (mac.rs:100-107)."
+    },
+    {
+      "severity": "note",
+      "text": "Bar 2's exception list does not name two values: the registry.rs multicast MAC and mac.rs first(octet). Round 2 of the brief treats both as special values under test, and both carry a comment saying so. Next time, the Bar line should list them."
+    },
+    {
+      "severity": "note",
+      "text": "git -C on the packet worktree was blocked by the environment, because git may only access the main repo path. The diff and proof results were taken from the packet material and checked by reading the worktree files directly."
+    },
+    {
+      "severity": "note",
+      "text": "Privacy and security: every MAC is from the documentation block or is synthetic and locally administered. No internal IPs or hostnames were added. There are no shell or nft calls, and nothing touches a live router."
+    }
+  ],
+  "evidence": ".factory/evidence/R091-1-R2-2",
+  "time": "2026-12-14T21:44:32-08:00"
+}

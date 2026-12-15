@@ -76,7 +76,8 @@ pub fn label(bits: MacBits) -> &'static str {
 mod tests {
     use super::*;
 
-    /// A MAC with the given first octet and the documentation tail 00:5e:00:53:01.
+    /// A MAC with the given first octet and the documentation tail 00:5e:00:53:01. The first octet
+    /// varies on purpose (the bits under test), so this is a special value, not a block MAC.
     fn first(octet: u8) -> Mac {
         Mac([octet, 0x00, 0x5e, 0x00, 0x53, 0x01])
     }
