@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.0 (2026-12-14)
+
+R080-1: Device identity Phase 3: inventory and detail pages, admin actions (#12)
+
+- Engine: admin actions with apply and revert, F11 flag, F19 exact merge keys, AdminSplit
+- Collector hardening: F12 rate cap, F13, F14, F16, F17, F20, F5
+- Inventory page replacing /devices, filters and pages; labels on Traffic and Trends
+- Detail page, action forms with CSRF and confirmations, possible-name hint, browser steps
+- Version 0.9.0, changelog, row timing
+- Revert hardening (security review H1-H7)
+
 ## v0.8.0 (2026-12-14)
 
 R070-1: Device identity and private MAC detection (#12)
