@@ -1912,9 +1912,29 @@
     {
       "id": "R090-1",
       "title": "Console: plain HTTP on the console port redirects to HTTPS (#13)",
-      "status": "decided",
+      "status": "in work",
       "created": "2026-12-14",
-      "rows": []
+      "rows": [
+        {
+          "id": "R1",
+          "title": "Plain HTTP on the console port redirects to HTTPS, version 0.9.1",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "A plain HTTP request (first byte an ASCII upper-case letter) on the console port gets HTTP/1.1 301 Moved Permanently with Location https://<host>/ (the Host value, port kept), Content-Length: 0 and Connection: close, then the connection is closed; a new test in server.rs shows this against accept_loop on 127.0.0.1:0.",
+            "A TLS client (first byte 0x16) is served as before: the existing server tests pass unchanged, and a test shows a TLS request still reaches the app after the peek; any other first byte is closed without a reply.",
+            "The plain path holds the same connection permit and per-address slot as TLS, and the peek and the head read both run under limits.handshake: a test shows a plain client that sends nothing, or never ends its head, is closed within the handshake timeout.",
+            "No request body is read and no app route runs on the plain path; the head is read up to at most 4096 bytes, and a head longer than that is closed (or answered 400) without a redirect.",
+            "The Host value goes into Location only when it is 1 to 255 bytes of ASCII letters, digits, '.', '-', ':', '[', ']'; otherwise the listen address is used, and when that is unspecified (0.0.0.0 or ::) the reply is a bare 400 with Connection: close. Tests show a Host with CR/LF, '/', '@', a space or 256 bytes never reaches Location.",
+            "Tests use only documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32) and 127.0.0.1 or ::1 for sockets.",
+            "The workspace version in Cargo.toml is 0.9.1 and Cargo.lock names 0.9.1 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper); no dependency is added and no dependency version changes in Cargo.lock.",
+            "The diff of the packet is crates/pfarm/src/server.rs, Cargo.toml and Cargo.lock only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R090-1-R1.md"
+        }
+      ]
     }
   ]
 }
