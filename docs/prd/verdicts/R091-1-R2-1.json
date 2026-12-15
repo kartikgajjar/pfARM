@@ -1,0 +1,72 @@
+{
+  "item": "R091-1",
+  "row": "R2",
+  "run": "1",
+  "verdict": "FAIL",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "c30966a1c06fb1425bc9fad14ed48406f51feba575bfeae92a6f8fd037c896d8",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "crates/pfarm/src/identity/actions.rs": "9200e0dd37af710bafc1566f0000b913a4a00c56",
+    "crates/pfarm/src/identity/correlate.rs": "80d132666097e94f4c518db4bd498e32249be7e1",
+    "crates/pfarm/src/identity/registry.rs": "425bc099f86c3a093461b8edc55ed42b989a5c35"
+  },
+  "head": "3abd30d9e7578398f3be1c80c04be0db7db3679e",
+  "checked": [
+    {
+      "bar": "registry.rs m(n) returns a MAC in 00:00:5e:00:53:00/24 for n < 256 and a synthetic locally administered MAC (02:00:5e + n) only above that, with a doc comment saying so, as collect.rs m(n) does.",
+      "result": "met",
+      "evidence": "crates/pfarm/src/identity/registry.rs:1066-1075 in the worktree: if n < 256 it returns Mac([0x00,0x00,0x5e,0x00,0x53,n]), otherwise Mac([0x02,0x00,0x5e,n>>16,n>>8,n]). The doc comment says this. It matches collect.rs:566-568."
+    },
+    {
+      "bar": "Every other test MAC under crates/ is in 00:00:5e:00:53:00/24, except the special values under test (all zeros, broadcast), correlate.rs private(n) (the local bit is the point, said in its doc comment) and the F12 flood test in identity.rs (1000 distinct MACs, said in its comment).",
+      "result": "not met",
+      "evidence": "Several test MACs are outside the documentation block and are not on the Bar's exception list. The packet only added comments to them: actions.rs:1343 Mac([2,0,0,0,n>>8,n]) (256 rejected pairs), actions.rs:1491 Mac([2,0,0,0,..]) (65 MACs, which would fit in the block), actions.rs:1929 Mac([2,0,0,0,7,n]) (68 MACs, which would fit in the block), registry.rs:1575 Mac([0xfc,0xfd,0xfe,0xff,k,j]) and registry.rs:1550 Mac([0xfc;6]) (no comment and not changed). registry.rs:1106 multicast Mac([0x03,0,0,0,0,9]) is arguably a special value under test, but the Bar does not list it."
+    },
+    {
+      "bar": "No product code changes; no test is removed and no assertion is weakened.",
+      "result": "met",
+      "evidence": "All hunks are inside mod tests (registry.rs mod tests starts at 1063; actions.rs hunks are at 1336 and later, inside its tests module). No assertion is removed. sanitize_bounds_a_hostile_registry changes m(1) to m(256) so the local bit stays, and the comment says why. 543 tests pass in linux_proof."
+    },
+    {
+      "bar": "The diff of the packet is test code in crates/pfarm/src/identity.rs and crates/pfarm/src/identity/ only.",
+      "result": "met",
+      "evidence": "The diff touches only crates/pfarm/src/identity/actions.rs, correlate.rs and registry.rs, all in test modules."
+    },
+    {
+      "bar": "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all).",
+      "result": "met",
+      "evidence": "Proof results: fmt exit 0; clippy -D warnings exit 0; cargo test --all exit 0; linux_proof exit 0 with 543 passed, 0 failed."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "Lines 1491 and 1929 still use the synthetic 02:00:00:00:xx:xx MACs. They need 65 and 68 distinct values, which fit in 00:00:5e:00:53:00/24 if they start after the indexes lab() uses (doc(1), doc(2), ...). The brief said 'Change what you find to the documentation block'; the packet only added a 'Volume fill' comment."
+    },
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/identity/actions.rs",
+      "text": "Line 1343 (reject_at_the_cap) needs MAX_REJECTED = 256 distinct MACs that must not collide with lab()'s documentation MACs. That cannot be done inside the 256-value block, so it needs an exception the Bar does not list. Either the Bar gets a 'volume fills over the block size' exception, or the test uses registry-style m(n) offsets (for example 256 + n)."
+    },
+    {
+      "severity": "blocker",
+      "file": "crates/pfarm/src/identity/registry.rs",
+      "text": "The worst-case budget test still uses Mac([0xfc;6]) at line 1550 (no comment, not changed) and Mac([0xfc,0xfd,0xfe,0xff,k,j]) at line 1575 (MAX_DEVICES x 4 values). Neither is a listed exception. These could use m(n) with n >= 256, or the Bar needs a volume-test exception."
+    },
+    {
+      "severity": "note",
+      "file": "crates/pfarm/src/identity/registry.rs",
+      "text": "Line 1106: the multicast test value Mac([0x03,0,0,0,0,9]) is a special value under test (the multicast bit), like zeros and broadcast. The Bar's exception list should name it too. mac.rs:81 Mac([octet,00,5e,00,53,01]) varies the first octet on purpose and fits the same exception."
+    },
+    {
+      "severity": "note",
+      "text": "Privacy: no home-network values in the diff; all values are synthetic or from the documentation range. No live-router contact, no shell or nft calls."
+    }
+  ],
+  "evidence": ".factory/evidence/R091-1-R2-1",
+  "time": "2026-12-14T21:41:04-08:00",
+  "cause": "bar-gap"
+}
