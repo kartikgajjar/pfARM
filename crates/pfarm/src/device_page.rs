@@ -1,7 +1,8 @@
 //! The device detail page (`/devices/<id>`), its confirmation page and its error page.
 //!
-//! The handler reads the registry once (`snapshot`, inside `with_registry`), then the leases,
-//! the ARP table, the DNS counts and the decision log outside the registry lock, and `build`
+//! The handler reads the leases, then the registry once (`snapshot`, inside `with_registry`; the
+//! leases give the names as the device list shows them), then the ARP table, the DNS counts and
+//! the decision log outside the registry lock, and `build`
 //! makes the page from owned rows. Nothing here changes the registry: the actions go through
 //! `IdentityState::act` and `revert` in `web.rs`.
 
@@ -20,7 +21,9 @@ use crate::identity::registry::{
     clean_text, Actor, Decision, Device, DeviceId, EvidenceKind, Interface, IpSource, Link,
     Registry, MAX_DECISION_TEXT, MAX_DISPLAY,
 };
-use crate::inventory::{approval_text, current_ip, identity_text, open_suggestions, UNNAMED};
+use crate::inventory::{
+    approval_text, current_ip, display_name, identity_text, lease_names, open_suggestions, UNNAMED,
+};
 
 /// Rows shown at most, per section (the registry keeps no more than these either).
 pub const MAX_MACS: usize = 64;
@@ -52,6 +55,8 @@ pub struct MatchRow {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub device: Device,
+    /// The device's name as the device list shows it (label, else lease name, else unnamed).
+    pub name: String,
     /// The device's interfaces, each with "joined automatically".
     pub interfaces: Vec<(Interface, bool)>,
     pub matches: Vec<MatchRow>,
@@ -59,20 +64,60 @@ pub struct Snapshot {
     pub targets: Vec<(String, String)>,
 }
 
-pub fn name_of(d: &Device) -> String {
-    d.label.clone().unwrap_or_else(|| UNNAMED.to_string())
+/// Device names as the device list gives them (`inventory::display_name`), for one registry and
+/// one set of leases: the interfaces are grouped by device once.
+struct Names<'a> {
+    reg: &'a Registry,
+    /// The MACs of each device's interfaces, newest first.
+    by_device: HashMap<DeviceId, Vec<Mac>>,
+    named: HashMap<Mac, &'a str>,
 }
 
-/// The name of the device `id` in `reg` (the unnamed text for an unknown id).
-pub fn name_in(reg: &Registry, id: &DeviceId) -> String {
-    reg.device(id)
-        .map(name_of)
-        .unwrap_or_else(|| UNNAMED.to_string())
+impl<'a> Names<'a> {
+    fn new(reg: &'a Registry, leases: &'a [Lease]) -> Names<'a> {
+        let mut seen: HashMap<DeviceId, Vec<(u64, Mac)>> = HashMap::new();
+        for i in &reg.interfaces {
+            seen.entry(i.device).or_default().push((i.last_seen, i.mac));
+        }
+        let by_device = seen
+            .into_iter()
+            .map(|(d, mut v)| {
+                v.sort_by_key(|k| std::cmp::Reverse(*k));
+                (d, v.into_iter().map(|(_, m)| m).collect())
+            })
+            .collect();
+        Names {
+            reg,
+            by_device,
+            named: lease_names(leases),
+        }
+    }
+
+    fn of(&self, d: &Device) -> String {
+        let macs = self.by_device.get(&d.id).into_iter().flatten().copied();
+        display_name(d.label.as_deref(), macs, &self.named)
+    }
+
+    fn of_id(&self, id: &DeviceId) -> String {
+        self.reg
+            .device(id)
+            .map(|d| self.of(d))
+            .unwrap_or_else(|| UNNAMED.to_string())
+    }
 }
 
-/// The snapshot of device `id`; None when it is not in the registry.
-pub fn snapshot(reg: &Registry, id: &DeviceId) -> Option<Snapshot> {
+/// The name of the device `id` in `reg`, as the device list shows it with these leases (the
+/// unnamed text for an unknown id).
+pub fn name_in(reg: &Registry, leases: &[Lease], id: &DeviceId) -> String {
+    Names::new(reg, leases).of_id(id)
+}
+
+/// The snapshot of device `id`; None when it is not in the registry. `leases` give the names
+/// of devices without a label, as on the device list.
+pub fn snapshot(reg: &Registry, id: &DeviceId, leases: &[Lease]) -> Option<Snapshot> {
     let device = reg.device(id)?.clone();
+    let names = Names::new(reg, leases);
+    let name = names.of(&device);
     let interfaces: Vec<(Interface, bool)> = reg
         .interfaces
         .iter()
@@ -112,9 +157,9 @@ pub fn snapshot(reg: &Registry, id: &DeviceId) -> Option<Snapshot> {
         }
         matches.push(MatchRow {
             interface: iface.to_string(),
-            owner: name_in(reg, &owner),
+            owner: names.of_id(&owner),
             owner_id: owner.to_string(),
-            target: name_in(reg, &target),
+            target: names.of_id(&target),
             target_id: target.to_string(),
             score,
         });
@@ -126,10 +171,11 @@ pub fn snapshot(reg: &Registry, id: &DeviceId) -> Option<Snapshot> {
         .devices
         .iter()
         .filter(|d| d.id != *id && !d.archived)
-        .map(|d| (d.id.to_string(), name_of(d)))
+        .map(|d| (d.id.to_string(), names.of(d)))
         .collect();
     Some(Snapshot {
         device,
+        name,
         interfaces,
         matches,
         targets,
@@ -481,7 +527,7 @@ pub fn build(snap: &Snapshot, out: &Outside) -> DevicePage {
     };
     DevicePage {
         id: dev.id.to_string(),
-        name: name_of(dev),
+        name: snap.name.clone(),
         label: dev.label.clone().unwrap_or_default(),
         identity: identity_text(dev.identity),
         approval: approval_text(dev.approval),
@@ -702,7 +748,7 @@ mod tests {
     }
 
     fn page_of(reg: &Registry, out: &Outside) -> DevicePage {
-        build(&snapshot(reg, &id(1)).unwrap(), out)
+        build(&snapshot(reg, &id(1), &out.leases).unwrap(), out)
     }
 
     /// The registry at the caps: 64 MAC history spans, 32 addresses on each of 16 interfaces,
@@ -776,7 +822,7 @@ mod tests {
         let mut best = u128::MAX;
         for _ in 0..5 {
             let t = Instant::now();
-            let snap = snapshot(&reg, &id(1)).unwrap();
+            let snap = snapshot(&reg, &id(1), &[]).unwrap();
             let html = build(&snap, &out).render().unwrap();
             best = best.min(t.elapsed().as_millis());
             assert!(html.contains("Device A"));
@@ -1044,6 +1090,51 @@ mod tests {
         assert_eq!(n.lease_expiry, "never");
         assert_eq!(n.arp, "Online on eth1");
         assert_eq!((n.queries, n.blocked), (9, 2));
+    }
+
+    fn lease(mac: Mac, name: &str) -> Lease {
+        Lease {
+            expiry: 0,
+            mac: mac.to_string(),
+            ip: IpAddr::from([192, 0, 2, 7]),
+            name: Some(name.to_string()),
+            client_id: None,
+        }
+    }
+
+    #[test]
+    fn names_follow_the_device_list() {
+        let mut reg = small();
+        // Device 1 has two interfaces; the newest one's lease name wins.
+        let mut newer = iface(1, hw(3));
+        newer.last_seen = NOW - 5;
+        reg.interfaces.push(newer);
+        reg.devices.push(device(3, None));
+        reg.interfaces.push(iface(3, hw(4)));
+        let leases = vec![
+            lease(hw(1), "host-old"),
+            lease(hw(3), "host-a"),
+            lease(hw(2), "host-b"),
+        ];
+        let out = Outside {
+            leases: leases.clone(),
+            ..Outside::default()
+        };
+        let page = page_of(&reg, &out);
+        assert_eq!(page.name, "host-a");
+        assert_eq!(page.label, "", "the rename field keeps the label only");
+        let targets: HashMap<String, String> = snapshot(&reg, &id(1), &leases)
+            .unwrap()
+            .targets
+            .into_iter()
+            .collect();
+        assert_eq!(targets[&id(2).to_string()], "Device B", "a label wins");
+        assert_eq!(targets[&id(3).to_string()], UNNAMED);
+        assert_eq!(name_in(&reg, &leases, &id(1)), "host-a");
+        assert_eq!(name_in(&reg, &leases, &id(3)), UNNAMED);
+        assert_eq!(name_in(&reg, &[], &id(1)), UNNAMED);
+        assert_eq!(name_in(&reg, &leases, &id(9)), UNNAMED);
+        assert_eq!(page_of(&reg, &Outside::default()).name, UNNAMED);
     }
 
     #[test]

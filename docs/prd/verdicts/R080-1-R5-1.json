@@ -1,0 +1,58 @@
+{
+  "item": "R080-1",
+  "row": "R5",
+  "run": "1",
+  "verdict": "PASS+NOTES",
+  "role": "verifier",
+  "model": "claude-opus-5-5",
+  "product_fingerprint": "ab9aa9fa2395613a3ea6885b1cbc955378f419619d61529f3e6a05d6c1f3bb07",
+  "support_fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "product_files": {
+    "Cargo.lock": "fbfd97e087238b3aa4eeb28bc807eac58424db47",
+    "Cargo.toml": "b3e814b895c94b1932b65ae34e10d518c43b94c1",
+    "crates/pfarm/src/device_page.rs": "d8ed4051f960ad6312dafe78e5cfa29065694d61",
+    "crates/pfarm/src/inventory.rs": "049f46be6a52c1d253346d740872d0badd2748e5",
+    "crates/pfarm/src/web.rs": "281f62977cd61a48b5865927f3a88c9bbf2097ae"
+  },
+  "head": "10ef3aa719231cb3b87afcc09e968c3b1af25328",
+  "checked": [
+    {
+      "bar": "The workspace version is 0.9.0 and the changelog has a 0.9.0 entry naming the Phase 3 changes",
+      "result": "met",
+      "evidence": "pf/R080-1-R5 Cargo.toml: version = \"0.9.0\" under [workspace.package]; Cargo.lock changes only the pfarm, pfarm-classify and pfarm-helper entries 0.8.0 -> 0.9.0, with no dependency moves (diff). The changelog entry is written by ship, not by this row: tools/ship.py:188-193 writes '## v<version>' with the item title and every row title of R080-1 (the Phase 3 rows). The brief says this row must not touch CHANGELOG.md or VERSION, and the diff leaves both untouched (git diff --stat main...pf/R080-1-R5: 5 files, none of them CHANGELOG/VERSION)."
+    },
+    {
+      "bar": "python tools/release_check.py R080-1 --version 0.9.0 reports no failure other than steps that wait for ship",
+      "result": "met",
+      "evidence": "Run from main, it refused with 5 problems: item in work not built, leftover branch pf/R080-1-R5, no standing PASS verdict for R5, no browser run docs/prd/browser/v0.9.0.md, and Cargo.toml version is 0.8.0. The first three clear when this verify and integrate finish. The browser run is the pre-ship browser_check step (tools/ship.py:73-78). The version one is fixed on the packet branch (0.9.0) and clears once it is merged. None of them is a defect in this packet."
+    },
+    {
+      "bar": "python tools/dev.py check passes",
+      "result": "met",
+      "evidence": "Proof: cargo fmt --all --check exit 0; cargo clippy --all-targets -- -D warnings exit 0; cargo test --all exit 0; linux_proof exit 0 (533 passed, 0 failed; 4 Linux test binaries, 0 failed)."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "note",
+      "text": "This Bar line says the changelog \"has a 0.9.0 entry\", but the brief (and its own Bar) gives that entry to ship.py, which writes it from the row titles (tools/ship.py:188-193). Until ship runs, the branch has no 0.9.0 entry (CHANGELOG.md top is v0.8.0). Future version rows should word this line as \"ship writes it\" so it can be checked at verify time.",
+      "file": "CHANGELOG.md"
+    },
+    {
+      "severity": "note",
+      "text": "The scope holds: only Cargo.toml, Cargo.lock and crates/pfarm/src/{device_page,inventory,web}.rs change, in one commit (10ef3aa). The name rule now lives once, in inventory::display_name. inventory build() calls it in the same order as before: interfaces sorted by Reverse((last_seen, mac)). device_page::Names uses the same sort. The rename field still holds only the label, which the tests check (value=\"\" without a label, value=\"Device A\" with one).",
+      "file": "crates/pfarm/src/inventory.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Security and privacy: lease host names are untrusted. They are cleaned with clean_text to MAX_DISPLAY and rendered by the escaping templates. Leases are read outside the registry lock, in the handlers that already need a session and CSRF. No shell or nft calls are added. Test data uses only 00:00:5e:00:53:0x, 192.0.2.x and host-a/host-b/host-old.",
+      "file": "crates/pfarm/src/web.rs"
+    },
+    {
+      "severity": "note",
+      "text": "Before ship, the browser run docs/prd/browser/v0.9.0.md must exist and pass, because console files changed. The lead must run tools/browser_check.py --version 0.9.0."
+    }
+  ],
+  "evidence": ".factory/evidence/R080-1-R5-1",
+  "time": "2026-12-14T17:19:23-08:00"
+}
