@@ -184,6 +184,13 @@ console); a malicious dependency (supply chain); a contributor (public repo).
   answer.
 - Information disclosure: the 301 has no body and no server version.
 
+## R091-1: one handshake deadline, close after the redirect
+- Denial of service: the TLS handshake after the first-byte peek now ends at the same deadline as the peek, so one
+  connection holds its permit and per-address slot for at most one handshake limit (it was up to about two). After
+  the plain-HTTP reply the server shuts its write side and reads and discards at most 64 KiB, still within that
+  deadline and still holding the same permit and slot; the discarded bytes are never parsed.
+- Tampering, spoofing, information disclosure: unchanged from R090-1; the reply bytes are the same.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
