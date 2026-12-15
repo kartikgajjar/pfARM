@@ -34,7 +34,8 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    that every label lies inside the viewBox (R052-1: two verify FAILs on exactly these).
    Pin `Fact:` lines at the current `main` after the previous row integrates, not at an older sha (R080-1: Facts
    pinned before R3 merged no longer matched). Ask pf-dev to report which test covers each `Interface:` line
-   (R080-1 F13: half-fixed after verify passed). Fixture MACs come from `00:00:5e:00:53:00/24` only.
+   (R080-1 F13: half-fixed after verify passed). Fixture MACs come from `00:00:5e:00:53:00/24` only; a Bar that limits values names its exceptions (fills larger than
+   the range, special values under test such as multicast), or it cannot be met literally (R091-1 R2: one FAIL).
    A brief that bounds a size at the caps (file, memory) computes the worst case itself first: every cap x every
    ring x the largest entry; when it does not fit, add registry-wide budgets before the author starts (R070-1 R2:
    rings at the caps came to about 6 MB against a 1 MiB bound, the author stopped after 80 s). A brief for a row that computes on request over cached or
