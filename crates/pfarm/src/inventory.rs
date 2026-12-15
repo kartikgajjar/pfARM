@@ -411,6 +411,27 @@ pub(crate) fn lease_names(leases: &[Lease]) -> HashMap<Mac, &str> {
     best.into_iter().map(|(m, (_, n))| (m, n)).collect()
 }
 
+/// A device's display name, the one rule for the device list and the device page: the label
+/// (cleaned) when it is set and not empty, else the first lease host name among its interfaces
+/// (`newest_first`: the MACs of its interfaces, newest first; `named` from `lease_names`), else
+/// the unnamed text.
+pub(crate) fn display_name(
+    label: Option<&str>,
+    newest_first: impl IntoIterator<Item = Mac>,
+    named: &HashMap<Mac, &str>,
+) -> String {
+    label
+        .map(|l| clean_text(l, MAX_LABEL))
+        .filter(|l| !l.is_empty())
+        .or_else(|| {
+            newest_first.into_iter().find_map(|mac| {
+                let n = clean_text(named.get(&mac)?, MAX_DISPLAY);
+                (!n.is_empty()).then_some(n)
+            })
+        })
+        .unwrap_or_else(|| UNNAMED.to_string())
+}
+
 /// The open suggestions as (interface, device) pairs, each once: a suggestion is open while its
 /// interface is not linked to the suggested device (confirmed) and the pair was not rejected.
 pub fn open_suggestions(reg: &Registry) -> HashSet<(Mac, DeviceId)> {
@@ -443,18 +464,7 @@ fn facts<'a>(reg: &'a Registry, leases: &'a [Lease], now: u64) -> Vec<Fact<'a>> 
             ifaces.sort_by_key(|i| std::cmp::Reverse((i.last_seen, i.mac)));
             let newest = ifaces.first().copied();
             let last = newest.map_or(dev.last_seen, |i| i.last_seen);
-            let name = dev
-                .label
-                .as_deref()
-                .map(|l| clean_text(l, MAX_LABEL))
-                .filter(|l| !l.is_empty())
-                .or_else(|| {
-                    ifaces.iter().find_map(|i| {
-                        let n = clean_text(named.get(&i.mac)?, MAX_DISPLAY);
-                        (!n.is_empty()).then_some(n)
-                    })
-                })
-                .unwrap_or_else(|| UNNAMED.to_string());
+            let name = display_name(dev.label.as_deref(), ifaces.iter().map(|i| i.mac), &named);
             let joined = ifaces.iter().any(|i| {
                 matches!(i.link, Link::Auto { decision, .. } if decision != 0)
                     && joined_automatically(reg, &i.mac)

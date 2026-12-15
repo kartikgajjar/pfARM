@@ -688,11 +688,13 @@ async fn device_detail(
     let devices = s.0.devices.clone();
     let traffic = s.0.traffic.clone();
     let built = tokio::task::spawn_blocking(move || {
-        let snap = identity.with_registry(|reg| crate::device_page::snapshot(reg, &id))?;
+        // The leases are read before the lock: they name the devices as the device list does.
+        let leases = devices.leases();
+        let snap = identity.with_registry(|reg| crate::device_page::snapshot(reg, &id, &leases))?;
         let ips = snap.current_ips();
         let (counts, hint) = traffic.dns_for(&ips, crate::identity::now_secs());
         let out = crate::device_page::Outside {
-            leases: devices.leases(),
+            leases,
             arp: crate::devices::read_arp()
                 .map(|t| crate::devices::parse_arp(&t))
                 .unwrap_or_default(),
@@ -776,16 +778,19 @@ async fn device_action(
     let back = format!("/devices/{id}");
     let into = form.into.as_deref().map(DeviceId::parse);
     let interface = form.interface.as_deref().map(Mac::parse);
-    // The names for the confirmation page, read under the lock and copied out.
+    // The names for the confirmation page, as the device list shows them: the leases are read
+    // first, the names under the lock and copied out.
     let lookup = {
         let identity = identity.clone();
+        let devices = s.0.devices.clone();
         let into = into.flatten();
         tokio::task::spawn_blocking(move || {
+            let leases = devices.leases();
             identity.with_registry(|reg| {
                 reg.device(&id).map(|_| {
-                    let other = into
-                        .and_then(|o| reg.device(&o).map(|_| crate::device_page::name_in(reg, &o)));
-                    (crate::device_page::name_in(reg, &id), other)
+                    let name = |d: &DeviceId| crate::device_page::name_in(reg, &leases, d);
+                    let other = into.and_then(|o| reg.device(&o).map(|_| name(&o)));
+                    (name(&id), other)
                 })
             })
         })
@@ -2526,7 +2531,8 @@ mod tests {
             .with_hash_file(hash_file)
             .unwrap()
             .with_identity(identity.clone())
-            .unwrap();
+            .unwrap()
+            .with_devices(crate::devices::DevicesState::new(p("dhcp.leases")));
         ResetFixture {
             root,
             app: router(state),
@@ -3476,6 +3482,72 @@ mod tests {
             (a, b)
         });
         DeviceFixture { f, a, b }
+    }
+
+    /// The detail page and the merge confirmation name a device the way the device list does:
+    /// the label, else the lease name of its newest interface, else "Unnamed device". The rename
+    /// field holds the label only.
+    #[tokio::test]
+    async fn detail_name_matches_the_device_list() {
+        let d = device_fixture();
+        // Device A has :01 (older) and :03 (newer); device B (:02) has no lease name.
+        std::fs::write(
+            d.f.path("dhcp.leases"),
+            "4102444800 00:00:5e:00:53:01 192.0.2.11 host-old *\n\
+             4102444800 00:00:5e:00:53:03 192.0.2.12 host-a *\n",
+        )
+        .unwrap();
+        let app = &d.f.app;
+        let cookie = logged_in(app).await;
+        let page = |id: crate::identity::registry::DeviceId| {
+            let cookie = cookie.clone();
+            async move {
+                text_of(send(app, get_with(&format!("/devices/{id}"), Some(&cookie))).await).await
+            }
+        };
+        let list = text_of(send(app, get_with("/devices", Some(&cookie))).await).await;
+        assert!(list.contains("host-a"), "{list}");
+        let text = page(d.a).await;
+        assert!(text.contains("<title>host-a - pfARM</title>"), "{text}");
+        assert!(text.contains("<h1>host-a</h1>"), "{text}");
+        assert!(text.contains("name=\"label\" value=\"\""), "{text}");
+        let text = page(d.b).await;
+        assert!(
+            text.contains("<title>Unnamed device - pfARM</title>"),
+            "{text}"
+        );
+        assert!(text.contains("<h1>Unnamed device</h1>"), "{text}");
+        // The merge confirmation names the target the same way.
+        let token = token_of(app, &cookie).await;
+        let res = send(
+            app,
+            post_form(
+                &format!("/devices/{}/merge", d.b),
+                Some(&cookie),
+                &with_csrf(&token, &format!("into={}", d.a)),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = text_of(res).await;
+        assert!(text.contains("Merge Unnamed device into host-a?"), "{text}");
+        // A label wins over the lease name, and the rename field holds it.
+        let res = send(
+            app,
+            post_form(
+                &format!("/devices/{}/rename", d.a),
+                Some(&cookie),
+                &with_csrf(&token, "label=Device+A"),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let text = page(d.a).await;
+        assert!(text.contains("<title>Device A - pfARM</title>"), "{text}");
+        assert!(text.contains("<h1>Device A</h1>"), "{text}");
+        assert!(text.contains("name=\"label\" value=\"Device A\""), "{text}");
     }
 
     /// The registry as JSON; the decision counter is left out (an undo cannot give it back).
