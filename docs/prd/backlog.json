@@ -1955,6 +1955,47 @@
           }
         }
       ]
+    },
+    {
+      "id": "R091-1",
+      "title": "Console: R090-1 follow-ups: one handshake deadline, close after the redirect, test fixes (#13)",
+      "status": "in work",
+      "created": "2026-12-14",
+      "rows": [
+        {
+          "id": "R1",
+          "title": "One handshake deadline, close after the redirect, server test fixes, version 0.9.2",
+          "model": "strong",
+          "where": "lane",
+          "bar": [
+            "The TLS accept after the peek runs under the same deadline as the peek (timeout_at with the deadline taken before the peek), not a fresh timeout; a test shows a client that sends 0x16 after about 0.7 of the handshake limit and then stalls is closed before 1.5 limits from connect.",
+            "After the plain-HTTP reply (301 or 400) the server shuts down its write side and discards what the client still sends until EOF, the same deadline, or 64 KiB, then closes; a test that sends a POST with a 16 KiB body reads the complete 301 reply followed by EOF.",
+            "ninth_connection_from_one_address_is_refused decides that the freed slot is usable by an observable answer (a plain request gets the 301), not by a fixed short read window, and is bounded in total time.",
+            "Tests that assert a close within the handshake limit bound it by the limit plus at most 1 s; the #[allow(deprecated)] in the TLS-after-peek test is removed or carries a comment naming the deprecated item.",
+            "No new dependency and no new Cargo feature; the workspace version in Cargo.toml is 0.9.2 and Cargo.lock names 0.9.2 for the three workspace crates (pfarm, pfarm-classify, pfarm-helper), with no other change in Cargo.lock.",
+            "Tests use only 127.0.0.1 or ::1 for sockets and documentation addresses elsewhere.",
+            "The diff of the packet is crates/pfarm/src/server.rs, Cargo.toml and Cargo.lock only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R091-1-R1.md"
+        },
+        {
+          "id": "R2",
+          "title": "Test MACs in the documentation range",
+          "model": "standard",
+          "where": "lane",
+          "bar": [
+            "registry.rs m(n) returns a MAC in 00:00:5e:00:53:00/24 for n < 256 and a synthetic locally administered MAC (02:00:5e + n) only above that, with a doc comment saying so, as collect.rs m(n) does.",
+            "Every other test MAC under crates/ is in 00:00:5e:00:53:00/24, except the special values under test (all zeros, broadcast), correlate.rs private(n) (the local bit is the point, said in its doc comment) and the F12 flood test in identity.rs (1000 distinct MACs, said in its comment).",
+            "No product code changes; no test is removed and no assertion is weakened.",
+            "The diff of the packet is test code in crates/pfarm/src/identity.rs and crates/pfarm/src/identity/ only.",
+            "python tools/dev.py check passes (cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test --all)."
+          ],
+          "human_look": false,
+          "brief": "docs/briefs/R091-1-R2.md"
+        }
+      ]
     }
   ]
 }
