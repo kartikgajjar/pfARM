@@ -171,6 +171,19 @@ console); a malicious dependency (supply chain); a contributor (public repo).
 - Elevation: actions change pfARM's own state only; no firewall, DHCP or DNS state changes (invariant 5), no root
   helper change.
 
+## R090-1: plain HTTP on the console port redirects to HTTPS
+- Spoofing: the redirect is sent over plain TCP before any TLS, so an on-path attacker can rewrite it; that was
+  already true of any plain `http://` request, and the redirect carries no cookie, token or page content. The
+  browser still checks the certificate on the `https://` connection it opens next.
+- Tampering / injection: the `Host` value of the plain request goes into `Location`. Only a host made of letters,
+  digits, `.`, `-`, `:`, `[` and `]`, at most 255 bytes, is used; anything else (CR, LF, spaces, `/`, `@`,
+  a missing header) falls back to the listen address. So no header can be split and no redirect points at another path or
+  user part.
+- Denial of service: the plain path holds the same connection permit and per-address slot as a TLS connection,
+  reads at most a few KiB of the request head within the handshake timeout, never reads a body, and closes after the
+  answer.
+- Information disclosure: the 301 has no body and no server version.
+
 ## Factory
 - Private values leaking into the public repo -> guard, pre-commit hook and gate privacy scans (U4).
 - Unverified code reaching main -> gate with verdict coverage, rulesets on `main` (U37: no rewrite or deletion; pull request and green checks for everyone but the maintainer).
