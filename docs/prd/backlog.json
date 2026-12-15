@@ -1844,7 +1844,27 @@
             "python tools/dev.py check passes"
           ],
           "human_look": false,
-          "brief": "docs/briefs/R080-1-R5.md"
+          "brief": "docs/briefs/R080-1-R5.md",
+          "timing": {
+            "wall_s": 538,
+            "first": "2026-12-14T17:10:36-08:00",
+            "last": "2026-12-14T17:19:34-08:00",
+            "steps": {
+              "status.ready": 0.7,
+              "start.worktree_add": 0.2,
+              "dispatch.start": 0.8,
+              "verify.proof": 135.0,
+              "verify.verifier_call": 72.8,
+              "dispatch.verify": 208.7,
+              "integrate.gate": 1.0,
+              "dispatch.integrate": 6.9
+            },
+            "marks": [
+              "lead.dev_spawned",
+              "lead.dev_done",
+              "lead.dev_returned"
+            ]
+          }
         },
         {
           "id": "R6",
