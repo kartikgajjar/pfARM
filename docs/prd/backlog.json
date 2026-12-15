@@ -1912,7 +1912,7 @@
     {
       "id": "R090-1",
       "title": "Console: plain HTTP on the console port redirects to HTTPS (#13)",
-      "status": "built",
+      "status": "shipped",
       "created": "2026-12-14",
       "rows": [
         {

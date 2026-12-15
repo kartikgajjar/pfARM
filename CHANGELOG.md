@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.1 (2026-12-14)
+
+R090-1: Console: plain HTTP on the console port redirects to HTTPS (#13)
+
+- Plain HTTP on the console port redirects to HTTPS, version 0.9.1
+
 ## v0.9.1 (2026-12-15)
 
 R090-1: Console: plain HTTP on the console port redirects to HTTPS (#13)
