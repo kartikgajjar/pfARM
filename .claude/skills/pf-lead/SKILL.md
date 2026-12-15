@@ -40,6 +40,10 @@ The user's checkout stays on `main` (U19); packets live in side worktrees.
    rings at the caps came to about 6 MB against a 1 MiB bound, the author stopped after 80 s). A brief for a row that computes on request over cached or
    in-memory data carries a Bar line bounding that work (passes over the data, not over devices x data) with a test
    that counts it (R060-1 R1: verify passed a per-request O(devices x hours x devices); the security review found it).
+   A Bar line that needs browser evidence names the record file the packet commits (the verifier sees only committed
+   files; R080-1 R4 failed verify once without it). When two pages show the same thing (a device name on the list and
+   on its detail page), the brief names the one function both use and asks for a test that they match (R080-1 R4:
+   the detail heading showed "Unnamed device" where the list showed the lease name; found at look, not verify).
 5. **Start.** `python tools/dispatch.py start <item> <row>` (at most 3 at once), then spawn pf-dev with the worktree
    path, the bar and the brief. About ten minutes after each spawn (when the author is not done by then), and again whenever you wake while a
    packet runs, run `python tools/dispatch.py stalled`: it lists each running packet with the minutes since a
